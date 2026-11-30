@@ -233,6 +233,22 @@ object OfficeView {
      * berjalan bersamaan dengan penguraian — bukan sesudahnya.
      */
     @SuppressLint("SetJavaScriptEnabled")
+    /**
+     * Kebijakan keamanan isi untuk HTML dokumen: hanya sumber https://doc.local (gambar & font dokumen) dan skrip
+     * tata letak sebaris milik kita; koneksi keluar (fetch/XHR/WebSocket), bingkai & formulir ditutup. Pertahanan
+     * berlapis: aplikasi kini punya izin INTERNET (unduh dari link), jadi isi dokumen tidak boleh bisa mengirim data.
+     */
+    private const val CSP = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; " +
+        "img-src https://doc.local data: blob:; font-src https://doc.local data:; style-src 'unsafe-inline' https://doc.local; " +
+        "script-src 'unsafe-inline'; media-src https://doc.local data: blob:; connect-src 'none'; frame-src 'none'; " +
+        "form-action 'none'; base-uri 'none'\">"
+
+    private fun withCsp(html: String): String {
+        val i = html.indexOf("<head>")
+        return if (i >= 0) StringBuilder(html.length + CSP.length).append(html, 0, i + 6).append(CSP).append(html, i + 6, html.length).toString()
+        else CSP + html
+    }
+
     fun newWebView(ctx: Context, kind: String): WebView {
         val wv = WebView(ctx)
         wv.settings.apply {
@@ -303,7 +319,9 @@ object OfficeView {
                 val u = req.url
                 if (u.host == "doc.local") return true
                 // tautan di dokumen dibuka di aplikasi lain (browser / email), bukan di dalam pembaca
-                if (u.scheme == "http" || u.scheme == "https" || u.scheme == "mailto" || u.scheme == "tel") {
+                // hanya bila pengguna benar-benar mengetuk tautan — skrip (mis. dari dokumen jahat) tidak bisa
+                // membuka alamat luar sendiri
+                if (req.hasGesture() && (u.scheme == "http" || u.scheme == "https" || u.scheme == "mailto" || u.scheme == "tel")) {
                     try { ctx.startActivity(Intent(Intent.ACTION_VIEW, u).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {}
                 }
                 return true
@@ -314,7 +332,7 @@ object OfficeView {
             val w = m.groupValues[1].toFloatOrNull(); val h = m.groupValues[2].toFloatOrNull()
             if (w != null && h != null) wv.setTag(R.id.page_pt, floatArrayOf(w, h))
         }
-        wv.loadDataWithBaseURL("https://doc.local/", doc.html, "text/html", "utf-8", null)
+        wv.loadDataWithBaseURL("https://doc.local/", withCsp(doc.html), "text/html", "utf-8", null)
         doc.dropHtml()          // HTML sudah disalin ke WebView: string besar ini tidak perlu ditahan
         return wv
     }
