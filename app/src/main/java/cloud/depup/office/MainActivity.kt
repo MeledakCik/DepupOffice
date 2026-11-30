@@ -111,6 +111,8 @@ class MainActivity : AppCompatActivity(), ThemeFade.Host {
         // Tombol Kembali di tab selain Beranda: pulang ke Beranda dulu; baru di Beranda tombol Kembali keluar aplikasi.
         onBackPressedDispatcher.addCallback(this, backToHome)
         prefetchSizes()
+        // sampul isi dokumen "Baru dibuka" disiapkan di latar sejak aplikasi dibuka (bukan saat Beranda tampil)
+        Thumbs.prewarm(this, Recent.load(this).take(8))
         restoreY = savedInstanceState?.getInt("scrollY", 0) ?: 0
         val root = buildUi()
         splashing = savedInstanceState == null && Motion.on()
@@ -179,6 +181,7 @@ class MainActivity : AppCompatActivity(), ThemeFade.Host {
         if (::content.isInitialized) content.removeCallbacks(prebuild)
         swapGen++; swapping = false; titleAnim = false; splashing = false
         for (i in pages.indices) { pages[i] = null; pageKey[i] = null }
+        startupDone = false   // tema baru: semua tab lobi dibangun ulang sekaligus
         orphans.clear()
         sv = null; renderedTab = -1; docsList = null; docsSearch = null; continueKey = null; scrollRun = 0
         contentJob?.cancel(); contentJob = null
@@ -807,7 +810,11 @@ class MainActivity : AppCompatActivity(), ThemeFade.Host {
             afterShow(i)
             return
         }
-        if (!fresh(i)) install(i, buildPage(i), shown = false)
+        // halaman yang sudah ada (meski basi) langsung dipakai — tidak membangun saat pindah tab; disegarkan sesudah mendarat
+        val stale = pages[i] != null && !fresh(i)
+        if (pages[i] == null) install(i, buildPage(i), shown = false)
+        if (stale) content.postDelayed({ if (tab == i && !fresh(i) && !isFinishing) { if (swapping) schedulePrebuild() else render() } },
+            Motion.SPRING_SOFT_MS + 300L)
         val to = pages[i] ?: return
         if (from == null) {
             if (restoreY > 0) { val y = restoreY; restoreY = 0; to.beforeDraw { to.scrollTo(0, y) } }
@@ -926,8 +933,10 @@ class MainActivity : AppCompatActivity(), ThemeFade.Host {
     }
 
     private val prebuild = Runnable { prebuildNext() }
+    /** Semua tab lobi sudah dibangun sekali sejak aplikasi dibuka. */
+    private var startupDone = false
 
-    private fun schedulePrebuild(delay: Long = 700L) {
+    private fun schedulePrebuild(delay: Long = if (startupDone) 700L else 16L) {
         if (!::content.isInitialized) return
         content.removeCallbacks(prebuild)
         content.postDelayed(prebuild, delay)
@@ -936,14 +945,16 @@ class MainActivity : AppCompatActivity(), ThemeFade.Host {
     /** Saat menganggur: siapkan satu halaman tab lain yang belum ada/basi (satu per giliran — tidak menyendat). */
     private fun prebuildNext() {
         if (isFinishing || isDestroyed) return
-        if (splashing || busy()) { schedulePrebuild(450L); return }
-        val t = (0..3).firstOrNull { it != tab && !fresh(it) } ?: run { warmCamera(); return }
+        // Semua halaman lobi disiapkan saat aplikasi dibuka (di balik layar pembuka, satu per frame) — bukan saat
+        // pindah tab. Sesudahnya halaman basi disegarkan saat menganggur.
+        if (swapping || (startupDone && busy())) { schedulePrebuild(if (startupDone) 450L else 16L); return }
+        val t = (0..3).firstOrNull { it != tab && !fresh(it) } ?: run { startupDone = true; warmCamera(); return }
         val s = buildPage(t)
         install(t, s, shown = true)
         // tampil transparan sekejap agar tampilannya sudah "terekam" — saat pertama ditampilkan tidak menyendat
         s.alpha = 0f
         s.postOnAnimation { s.postOnAnimation { if (sv !== s && pages[t] === s && !swapping) { s.visibility = View.INVISIBLE; s.alpha = 1f } } }
-        schedulePrebuild(240L)
+        schedulePrebuild(if (startupDone) 240L else 16L)
     }
 
     /**
@@ -1375,7 +1386,9 @@ class MainActivity : AppCompatActivity(), ThemeFade.Host {
                 val (label, fg, _) = typeOf(e[2], e[1])
                 val ic = when (label) { "PDF" -> R.drawable.ic_pdf; "DOCX" -> R.drawable.ic_doc; "XLSX" -> R.drawable.ic_sheet; "IMG" -> R.drawable.ic_image; else -> R.drawable.ic_folder }
                 val meta = Files.relTime(e[3].toLongOrNull() ?: 0L)
-                coverCard(cover(fg, ic, label), e[1], if (meta.isBlank()) readableType(label) else meta, 156,
+                // sampul = isi dokumen terkini (halaman pertama PDF, foto, cuplikan DOCX, tabel XLSX); ikon bila tidak bisa
+                val cv = cover(fg, ic, label).also { Thumbs.attach(it, e[0], e[2], e[1], dp(14).toFloat()) }
+                coverCard(cv, e[1], if (meta.isBlank()) readableType(label) else meta, 156,
                     "${e[1]}, ${readableType(label)}. Ketuk untuk membuka") {
                     try { Files.open(this, Uri.parse(e[0]), e[2]) } catch (_: Exception) { toast("File tidak lagi tersedia") }
                 }
