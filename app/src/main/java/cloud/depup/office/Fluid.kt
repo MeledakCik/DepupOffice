@@ -84,6 +84,9 @@ class PillIndicator(private val host: View) {
      * solid. Bentuknya tidak dibatasi tinggi [host]; pemanggil menggambar lensa di lapisan yang tidak terpotong.
      */
     var pop = false
+        set(v) { field = v; if (v && x.isNaN()) l = 1f }   // diam pun lensa tetap kaca terangkat
+    /** Keadaan angkat saat diam: mode meletup = kaca penuh (berhenti DI LUAR bilah), selain itu pil solid. */
+    private val restLift: Float get() = if (pop) 1f else 0f
 
     private val dp = host.resources.displayMetrics.density
     private val to = RectF()
@@ -142,7 +145,7 @@ class PillIndicator(private val host: View) {
         if (lf > 0f) {
             if (pop) {
                 // membesar ke atas-bawah (±1,44× tinggi pil, sedikit keluar dari kapsul navigasi), lebar hampir tetap
-                now.inset(-h * 0.05f * lf, -h * 0.22f * lf)
+                now.inset(-h * 0.18f * lf, -h * 0.22f * lf)
             } else { val g = h * 0.11f * lf; now.inset(-g, -g) }   // lensa terangkat sedikit lebih besar
         }
         if (pulse != 0f) {
@@ -151,8 +154,9 @@ class PillIndicator(private val host: View) {
             now.left -= dx; now.right += dx; now.top -= dx; now.bottom += dx
         }
         if (host.width > 0) {
-            if (now.left < edge) now.left = edge
-            if (now.right > host.width - edge) now.right = host.width - edge
+            // mode meletup: lensa boleh menonjol keluar bilah di tab pertama/terakhir (seperti desain)
+            if (!pop && now.left < edge) now.left = edge
+            if (!pop && now.right > host.width - edge) now.right = host.width - edge
             if (!pop && now.top < 0f) now.top = 0f
             if (!pop && now.bottom > host.height) now.bottom = host.height.toFloat()
         }
@@ -238,7 +242,7 @@ class PillIndicator(private val host: View) {
         if (!x.isNaN()) kick()
     }
 
-    private fun rest() { x = Float.NaN; vx = 0f; vw = 0f; l = 0f; vl = 0f }
+    private fun rest() { x = Float.NaN; vx = 0f; vw = 0f; l = restLift; vl = 0f }
 
     private fun kick() {
         if (running) return
@@ -268,10 +272,11 @@ class PillIndicator(private val host: View) {
             vx += (kx * (gx - x) - cx * vx) * h; x += vx * h
             vw += (K * (gw - w) - cw * vw) * h; w += vw * h
             // lensa terangkat selama diseret / masih jauh dari tujuan, turun lembut saat mendekat
-            val lt = if (dragging) 1f else min(abs(gx - x) / ((if (pop) 6f else 28f) * dp), 1f)
+            // (mode meletup: selalu kaca penuh; dorongan di moveTo membuatnya berdenyut lebih besar lalu mengendap)
+            val lt = if (dragging || pop) 1f else min(abs(gx - x) / 28f / dp, 1f)
             vl += (kl * (lt - l) - cl * vl) * h; l += vl * h
         }
-        val lGoal = if (dragging) 1f else 0f
+        val lGoal = if (dragging) 1f else restLift
         val still = abs(gx - x) < 0.4f && abs(vx) < 4f * dp && abs(gw - w) < 0.4f && abs(vw) < 4f * dp &&
             abs(lGoal - l) < 0.004f && abs(vl) < 0.02f
         if (still) {
@@ -717,13 +722,21 @@ class TabBar(ctx: Context) : LinearLayout(ctx), GlassScaffold.Minimizable {
     private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val clipPath = android.graphics.Path()
 
+    private var glassHost: GlassSurface? = null
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         val root = rootView
         if (root !== this) { root.overlay.add(lensLayer); layerRoot = root }
+        // lensa diam di atas kaca navigasi: ikut digambar ulang tiap kaca itu berubah (halaman bergulir di belakang)
+        var p = parent
+        while (p is View && p !is GlassSurface) p = p.parent
+        glassHost = (p as? GlassSurface)?.also { it.onDrawn = { lensLayer.invalidateSelf() } }
     }
 
     override fun onDetachedFromWindow() {
+        glassHost?.onDrawn = null
+        glassHost = null
         layerRoot?.overlay?.remove(lensLayer)
         layerRoot = null
         super.onDetachedFromWindow()
