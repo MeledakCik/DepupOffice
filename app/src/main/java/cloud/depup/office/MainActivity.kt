@@ -1452,7 +1452,7 @@ class MainActivity : AppCompatActivity(), ThemeFade.Host {
             notes.take(8).forEach { n ->
                 cards.add(noteCard(n, 156, 6, onOpen = { openNote(n.id) }, onLong = { noteActions(n.id, { render() }, { render() }) }))
             }
-            val nc = carousel(cards)
+            val nc = carousel(cards, sameHeight = true)
             p.add(nc, top = 6); bleed(nc)
         }
 
