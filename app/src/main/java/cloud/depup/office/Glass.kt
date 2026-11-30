@@ -604,7 +604,11 @@ open class GlassSurface(ctx: Context) : FrameLayout(ctx) {
         }
         drawHairline(canvas, top, dark, mat)
         super.dispatchDraw(canvas)
+        onDrawn?.invoke()
     }
+
+    /** Dipanggil tiap kaca ini selesai digambar (mis. lensa tab di lapisan atas ikut diperbarui). */
+    var onDrawn: (() -> Unit)? = null
 
     /**
      * Garis luar abu sangat tipis (±0,5 dp) di sekeliling kaca berbentuk kapsul — kaca cair maupun biasa — supaya
