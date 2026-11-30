@@ -25,6 +25,20 @@ class NotesTest {
     }
 
     @Test
+    fun boldItalicMarksRoundTripAndAreValidated() {
+        val n = Note(3L, body = "Halo dunia tebal", marks = mutableListOf(intArrayOf(0, 4, Note.BOLD), intArrayOf(5, 10, Note.ITALIC or Note.BOLD)))
+        val back = NoteCodec.decode(NoteCodec.encode(listOf(n)))[0]
+        assertEquals(listOf(listOf(0, 4, 1), listOf(5, 10, 3)), back.marks.map { it.toList() })
+        // rentang di luar isi / gaya tak dikenal dibuang
+        val bad = """{"v":1,"notes":[{"id":1,"b":"abc","m":[[0,9,1],[2,1,1],[0,2,8],[0,2,2]]}]}"""
+        assertEquals(listOf(listOf(0, 2, 2)), NoteCodec.decode(bad)[0].marks.map { it.toList() })
+        // salinan dalam & daftar centang tanpa format
+        val c = n.copy(); c.marks[0][1] = 2
+        assertEquals(4, n.marks[0][1])
+        n.toChecklist(); assertTrue(n.marks.isEmpty())
+    }
+
+    @Test
     fun decodeSkipsBrokenEntriesAndClampsColor() {
         val json = """{"v":1,"notes":[{"t":"tanpa id"},{"id":5,"t":"ok","k":99,"i":[{"x":"a","d":true},"rusak"]},7]}"""
         val l = NoteCodec.decode(json)
