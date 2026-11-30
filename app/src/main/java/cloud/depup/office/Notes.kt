@@ -30,8 +30,11 @@ class Note(
     var pinned: Boolean = false,
     val created: Long = System.currentTimeMillis(),
     var updated: Long = created,
+    /** Format isi teks: [awal, akhir, gaya] — gaya bit [BOLD] / [ITALIC]. Kosong untuk daftar centang. */
+    var marks: MutableList<IntArray> = mutableListOf(),
 ) {
-    fun copy(): Note = Note(id, title, body, items.mapTo(mutableListOf()) { it.copy() }, checklist, color, pinned, created, updated)
+    fun copy(): Note = Note(id, title, body, items.mapTo(mutableListOf()) { it.copy() }, checklist, color, pinned, created, updated,
+        marks.mapTo(mutableListOf()) { it.copyOf() })
 
     /** Tanpa judul dan tanpa isi (item kosong tidak dihitung). */
     val blank: Boolean
@@ -50,6 +53,7 @@ class Note(
         body.lines().map { it.trim() }.filter { it.isNotEmpty() }.forEach { items.add(parseLine(it)) }
         if (items.isEmpty()) items.add(NoteItem(""))
         body = ""
+        marks.clear()
         checklist = true
     }
 
@@ -70,6 +74,8 @@ class Note(
     }
 
     companion object {
+        const val BOLD = 1
+        const val ITALIC = 2
         private val BOX = Regex("""^[-*•]?\s*\[([ xX])]\s*""")
         private val BULLET = Regex("""^[-*•]\s+""")
 
@@ -109,6 +115,18 @@ object NoteColors {
 
 /** Simpan/baca catatan sebagai JSON (format v1). Murni — diuji di JVM ([NotesTest]). */
 object NoteCodec {
+    /** Format teks tersimpan → daftar [awal, akhir, gaya] yang valid untuk panjang isi [len]. */
+    private fun marks(a: JSONArray?, len: Int): MutableList<IntArray> {
+        val out = mutableListOf<IntArray>()
+        if (a == null) return out
+        for (i in 0 until a.length()) {
+            val m = a.optJSONArray(i) ?: continue
+            val s = m.optInt(0, -1); val e = m.optInt(1, -1); val f = m.optInt(2, 0) and (Note.BOLD or Note.ITALIC)
+            if (s in 0 until e && e <= len && f != 0) out.add(intArrayOf(s, e, f))
+        }
+        return out
+    }
+
     fun encode(list: List<Note>): String {
         val a = JSONArray()
         list.forEach { a.put(toJson(it)) }
@@ -120,6 +138,7 @@ object NoteCodec {
         n.items.forEach { items.put(JSONObject().put("x", it.text).put("d", it.done)) }
         return JSONObject().put("id", n.id).put("t", n.title).put("b", n.body).put("c", n.checklist).put("i", items)
             .put("k", n.color).put("p", n.pinned).put("cr", n.created).put("up", n.updated)
+            .apply { if (n.marks.isNotEmpty()) put("m", JSONArray().apply { n.marks.forEach { m -> put(JSONArray().put(m[0]).put(m[1]).put(m[2])) } }) }
     }
 
     /** Entri rusak dilewati; berkas rusak total → daftar kosong (pemanggil menyimpan cadangannya). */
@@ -137,7 +156,8 @@ object NoteCodec {
                 val created = o.optLong("cr", System.currentTimeMillis())
                 out.add(Note(
                     o.getLong("id"), o.optString("t"), o.optString("b"), items, o.optBoolean("c"),
-                    o.optInt("k").coerceIn(0, NoteColors.ALL.size - 1), o.optBoolean("p"), created, o.optLong("up", created)
+                    o.optInt("k").coerceIn(0, NoteColors.ALL.size - 1), o.optBoolean("p"), created, o.optLong("up", created),
+                    marks(o.optJSONArray("m"), o.optString("b").length)
                 ))
             } catch (_: Exception) {}
         }

@@ -3,12 +3,15 @@ package cloud.depup.office
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Paint
+import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.Editable
 import android.text.InputType
+import android.text.Spanned
+import android.text.style.StyleSpan
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.KeyEvent
@@ -61,6 +64,21 @@ private class ItemEdit(ctx: Context) : EditText(ctx) {
         return super.onKeyUp(keyCode, event)
     }
 }
+
+/** Isi catatan teks: memberi tahu saat kursor/pilihan pindah (tombol Tebal/Miring ikut menyala). */
+@SuppressLint("ViewConstructor", "AppCompatCustomView")
+private class BodyEdit(ctx: Context) : EditText(ctx) {
+    var onSel: (() -> Unit)? = null
+    override fun onSelectionChanged(selStart: Int, selEnd: Int) {
+        super.onSelectionChanged(selStart, selEnd)
+        onSel?.invoke()
+    }
+}
+
+private val BULLET_LINE = Regex("""^(\s*)\u2022 (.*)$""")
+private val NUMBER_LINE = Regex("""^(\s*)(\d{1,3})([.)]) (.*)$""")
+private val BULLET_PREFIX = Regex("""^\s*\u2022 """)
+private val NUMBER_PREFIX = Regex("""^\s*\d{1,3}[.)] """)
 
 private fun watch(f: (String) -> Unit) = object : TextWatcher {
     override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
@@ -257,7 +275,9 @@ class NoteEditActivity : AppCompatActivity() {
 
         scroll = ScrollView(this).apply { isFillViewport = true; addView(col) }
         root.add(scroll, h = 0, weight = 1f)
+        if (!note.checklist) root.add(formatBar())   // jadi bilah kaca bawah (di atas papan ketik)
         setContentView(Glass.scaffold(root, floatTop = true))
+        paintFormat()
         // jendela & bilah sistem berwarna kertas catatan (bilah status/navigasi transparan di Android 15+)
         paintBars(pageColor)
         paintMeta()
@@ -285,15 +305,214 @@ class NoteEditActivity : AppCompatActivity() {
     }
 
     private fun buildBody(col: LinearLayout) {
-        val et = plainEdit("Tulis catatan…", 16f).apply {
-            setText(note.body)
+        val body = BodyEdit(this)
+        val et = plainEdit("Tulis catatan…", 16f, edit = body).apply {
+            // isi + format tebal/miring tersimpan
+            val sb = android.text.SpannableStringBuilder(note.body)
+            for (m in note.marks) {
+                val a = m[0].coerceIn(0, sb.length); val b = m[1].coerceIn(a, sb.length)
+                if (b <= a) continue
+                if (m[2] and Note.BOLD != 0) sb.setSpan(StyleSpan(Typeface.BOLD), a, b, Spanned.SPAN_EXCLUSIVE_INCLUSIVE)
+                if (m[2] and Note.ITALIC != 0) sb.setSpan(StyleSpan(Typeface.ITALIC), a, b, Spanned.SPAN_EXCLUSIVE_INCLUSIVE)
+            }
+            setText(sb)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             gravity = Gravity.TOP or Gravity.START
             minHeight = dp(160)
-            addTextChangedListener(watch { t -> if (!muting) { note.body = t; changed() } })
+            addTextChangedListener(BodyWatcher())
         }
+        body.onSel = { paintFormat() }
         bodyEt = et
         col.add(et, top = 8, h = 0, weight = 1f)
+    }
+
+    // ------------------------------------------------------------------ format teks: poin, nomor, tebal, miring
+
+    private var fmtBold: View? = null
+    private var fmtItalic: View? = null
+
+    /**
+     * Daftar otomatis: "- " / "* " di awal baris → "• "; Enter di baris berpoin/bernomor ("1. ", "2) ") melanjutkan
+     * poin / nomor berikutnya; Enter di poin kosong mengakhiri daftar.
+     */
+    private inner class BodyWatcher : TextWatcher {
+        private var at = -1
+        private var count = 0
+        override fun beforeTextChanged(s: CharSequence?, start: Int, c: Int, after: Int) {}
+        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, c: Int) { if (!muting) { at = start; count = c } }
+        override fun afterTextChanged(e: Editable?) {
+            if (e == null || muting) return
+            if (count == 1 && at in 0 until e.length) {
+                muting = true
+                try { if (e[at] == ' ') autoBullet(e, at) else if (e[at] == '\n') autoContinue(e, at) } finally { muting = false }
+            }
+            at = -1
+            syncBody(e)
+        }
+    }
+
+    private fun syncBody(e: Editable) {
+        note.body = e.toString()
+        note.marks = collectMarks(e)
+        changed()
+    }
+
+    private fun autoBullet(e: Editable, sp: Int) {
+        val ls = e.lastIndexOf('\n', sp - 1) + 1
+        val pre = e.subSequence(ls, sp + 1).toString()
+        if (pre.trimStart() == "- " || pre.trimStart() == "* ") {
+            val ind = pre.length - pre.trimStart().length
+            e.replace(ls + ind, sp + 1, "\u2022 ")
+        }
+    }
+
+    private fun autoContinue(e: Editable, nl: Int) {
+        val ls = e.lastIndexOf('\n', nl - 1) + 1
+        val line = e.subSequence(ls, nl).toString()
+        val b = BULLET_LINE.matchEntire(line)
+        val n = NUMBER_LINE.matchEntire(line)
+        val (ind, rest, next) = when {
+            b != null -> Triple(b.groupValues[1], b.groupValues[2], "\u2022 ")
+            n != null -> Triple(n.groupValues[1], n.groupValues[4], "${(n.groupValues[2].toIntOrNull() ?: 0) + 1}${n.groupValues[3]} ")
+            else -> return
+        }
+        if (rest.isBlank()) e.delete(ls, nl + 1)          // poin kosong + Enter = selesai daftar
+        else e.insert(nl + 1, ind + next)
+    }
+
+    /** Poin / nomor untuk baris-baris yang dipilih (atau baris kursor): dipasang, atau dilepas bila sudah. */
+    private fun toggleList(numbered: Boolean) {
+        val et = bodyEt ?: return
+        val e = et.text
+        val a = minOf(et.selectionStart, et.selectionEnd).coerceAtLeast(0)
+        val z = maxOf(et.selectionStart, et.selectionEnd).coerceAtLeast(0)
+        val start = e.lastIndexOf('\n', a - 1) + 1
+        val lines = ArrayList<Int>()
+        var p = start
+        while (true) {
+            lines.add(p)
+            val nl = e.indexOf('\n', p)
+            if (nl < 0 || nl >= z) break
+            p = nl + 1
+        }
+        fun lineText(ls: Int) = e.subSequence(ls, e.indexOf('\n', ls).let { if (it < 0) e.length else it }).toString()
+        val already = lines.all { lt -> if (numbered) NUMBER_LINE.matches(lineText(lt)) else BULLET_LINE.matches(lineText(lt)) }
+        muting = true
+        try {
+            // dari baris terakhir ke pertama: posisi baris sebelumnya tidak bergeser oleh perubahan
+            for ((k, ls) in lines.withIndex().reversed()) {
+                val t = lineText(ls)
+                val old = (BULLET_PREFIX.find(t) ?: NUMBER_PREFIX.find(t))?.value?.length ?: 0
+                val ind = t.length - t.trimStart().length
+                val repl = if (already) "" else if (numbered) "${k + 1}. " else "\u2022 "
+                if (old > 0) e.replace(ls + ind, ls + old, repl) else e.insert(ls + ind, repl)
+            }
+        } finally { muting = false }
+        haptic(et)
+        syncBody(e)
+    }
+
+    private fun hasStyle(e: Spanned, at: Int, style: Int): Boolean =
+        e.getSpans(maxOf(0, at - 1), at, StyleSpan::class.java).any {
+            it.style == style && e.getSpanStart(it) <= maxOf(0, at - 1) && e.getSpanEnd(it) >= at &&
+                (e.getSpanEnd(it) > e.getSpanStart(it) || e.getSpanFlags(it) and Spanned.SPAN_INCLUSIVE_INCLUSIVE == Spanned.SPAN_INCLUSIVE_INCLUSIVE)
+        } || e.getSpans(at, at, StyleSpan::class.java).any { it.style == style && e.getSpanStart(it) == at && e.getSpanEnd(it) == at }
+
+    /** Tebal / miring: untuk teks terpilih (dipasang, atau dilepas bila seluruhnya sudah), atau untuk ketikan berikutnya. */
+    private fun toggleStyle(style: Int) {
+        val et = bodyEt ?: return
+        val e = et.text
+        val a = minOf(et.selectionStart, et.selectionEnd)
+        val z = maxOf(et.selectionStart, et.selectionEnd)
+        if (a < 0) return
+        val spans = e.getSpans(a, z, StyleSpan::class.java).filter { it.style == style }
+        if (a == z) {
+            val on = hasStyle(e, a, style)
+            if (on) {
+                // pisah span di kursor: ketikan berikutnya tidak lagi bergaya ini
+                for (sp in e.getSpans(a, a, StyleSpan::class.java).filter { it.style == style }) {
+                    val s0 = e.getSpanStart(sp); val e0 = e.getSpanEnd(sp)
+                    e.removeSpan(sp)
+                    if (s0 < a) e.setSpan(StyleSpan(style), s0, a, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    if (e0 > a) e.setSpan(StyleSpan(style), a, e0, Spanned.SPAN_EXCLUSIVE_INCLUSIVE)
+                }
+            } else e.setSpan(StyleSpan(style), a, a, Spanned.SPAN_INCLUSIVE_INCLUSIVE)
+        } else {
+            val covered = BooleanArray(z - a)
+            for (sp in spans) for (i in maxOf(a, e.getSpanStart(sp)) until minOf(z, e.getSpanEnd(sp))) covered[i - a] = true
+            val all = covered.all { it }
+            for (sp in spans) {
+                val s0 = e.getSpanStart(sp); val e0 = e.getSpanEnd(sp)
+                e.removeSpan(sp)
+                if (s0 < a) e.setSpan(StyleSpan(style), s0, a, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                if (e0 > z) e.setSpan(StyleSpan(style), z, e0, Spanned.SPAN_EXCLUSIVE_INCLUSIVE)
+            }
+            if (!all) e.setSpan(StyleSpan(style), a, z, Spanned.SPAN_EXCLUSIVE_INCLUSIVE)
+        }
+        haptic(et)
+        syncBody(e)
+        paintFormat()
+    }
+
+    private fun collectMarks(e: Spanned): MutableList<IntArray> {
+        // per karakter → rentang bergaya sama (tumpang tindih / bersebelahan digabung)
+        val n = e.length
+        if (n == 0) return mutableListOf()
+        val f = IntArray(n)
+        for (sp in e.getSpans(0, n, StyleSpan::class.java)) {
+            val bit = when (sp.style) { Typeface.BOLD -> Note.BOLD; Typeface.ITALIC -> Note.ITALIC; Typeface.BOLD_ITALIC -> Note.BOLD or Note.ITALIC; else -> 0 }
+            if (bit == 0) continue
+            for (i in e.getSpanStart(sp).coerceAtLeast(0) until e.getSpanEnd(sp).coerceAtMost(n)) f[i] = f[i] or bit
+        }
+        val out = mutableListOf<IntArray>()
+        var i = 0
+        while (i < n) {
+            if (f[i] == 0) { i++; continue }
+            var j = i
+            while (j < n && f[j] == f[i]) j++
+            out.add(intArrayOf(i, j, f[i]))
+            i = j
+        }
+        return out
+    }
+
+    private fun paintFormat() {
+        val et = bodyEt ?: return
+        val at = maxOf(0, minOf(et.selectionStart, et.selectionEnd))
+        fun paint(v: View?, on: Boolean) {
+            v ?: return
+            v.background = rippleBg(100, if (on) C.PRIMARY_C else null)
+            v.isActivated = on
+            (v as? TextView)?.setTextColor(if (on) C.PRIMARY else C.TEXT)
+        }
+        paint(fmtBold, hasStyle(et.text, at, Typeface.BOLD))
+        paint(fmtItalic, hasStyle(et.text, at, Typeface.ITALIC))
+    }
+
+    /** Bilah format di bawah (kaca, di atas papan ketik): tebal, miring, poin, nomor. */
+    private fun formatBar(): View {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+        }
+        fun glyph(t: String, desc: String, style: Int, serif: Boolean = false, onClick: () -> Unit): TextView = TextView(this).apply {
+            text = t; textSize = 18f; setTextColor(C.TEXT); gravity = Gravity.CENTER
+            typeface = Typeface.create(if (serif) Typeface.SERIF else Typeface.SANS_SERIF, style)
+            includeFontPadding = false
+            contentDescription = desc; tooltipText = desc
+            background = rippleBg(100)
+            isClickable = true; isFocusable = true
+            setOnClickListener { onClick() }
+        }
+        fmtBold = glyph("B", "Tebal", Typeface.BOLD) { toggleStyle(Typeface.BOLD) }
+        fmtItalic = glyph("I", "Miring", Typeface.BOLD_ITALIC, serif = true) { toggleStyle(Typeface.ITALIC) }
+        bar.add(fmtBold!!, w = dp(48), h = dp(44))
+        bar.add(fmtItalic!!, w = dp(48), h = dp(44))
+        bar.add(View(this).apply { setBackgroundColor(C.LINE) }, w = dp(1), h = dp(22), side = 8)
+        bar.add(glyph("\u2022", "Daftar berpoin", Typeface.BOLD) { toggleList(false) }, w = dp(48), h = dp(44))
+        bar.add(glyph("1.", "Daftar bernomor", Typeface.BOLD) { toggleList(true) }, w = dp(48), h = dp(44))
+        return bar
     }
 
     private fun buildItems(col: LinearLayout) {
