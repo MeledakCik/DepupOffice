@@ -186,8 +186,10 @@ object Springs {
  * Pemicu lewat StateListAnimator (status "ditekan") — TIDAK memasang pendengar sentuh, jadi aman dipakai bersama
  * ketukan, seret, tekan lama & ripple apa pun, dan tetap menghormati jeda tekan di dalam daftar gulir.
  */
-fun View.springPress(to: Float = 0.97f) {
+fun View.springPress(to: Float = 0.97f, inner: View? = null, innerTo: Float = 0.88f) {
     val sp = ViewSprings.of(this)
+    // [inner] (mis. lencana ikon) ikut tertekan lebih dalam → kesan berlapis / ada kedalaman
+    val ip = inner?.let { ViewSprings.of(it) }
     fun trigger(f: () -> Unit) = ValueAnimator.ofFloat(0f, 1f).apply {
         duration = 0L
         addListener(object : AnimatorListenerAdapter() {
@@ -196,8 +198,10 @@ fun View.springPress(to: Float = 0.97f) {
     }
     stateListAnimator = android.animation.StateListAnimator().apply {
         // ditekan: cepat & kenyal (lewat ±15% lalu mengendap); dilepas: lebih lentur. Kecepatan selalu terbawa.
-        addState(intArrayOf(android.R.attr.state_pressed, android.R.attr.state_enabled), trigger { sp.to(sp.sc, to, 900f, 0.5f) })
-        addState(intArrayOf(), trigger { sp.to(sp.sc, 1f, 480f, 0.45f) })
+        addState(intArrayOf(android.R.attr.state_pressed, android.R.attr.state_enabled), trigger {
+            sp.to(sp.sc, to, 900f, 0.5f); ip?.to(ip.sc, innerTo, 700f, 0.5f)
+        })
+        addState(intArrayOf(), trigger { sp.to(sp.sc, 1f, 480f, 0.45f); ip?.to(ip.sc, 1f, 420f, 0.4f) })
     }
 }
 
@@ -274,6 +278,14 @@ fun View.shake(ampDp: Int = 10) {
     a.start()
 }
 
+/** Tahan lama dikenali: kartu "menyelam" sebentar lalu memantul kembali — tanda menu opsi akan muncul. */
+fun View.squish(depth: Float = 0.93f) {
+    if (!Motion.on()) return
+    val sp = ViewSprings.of(this)
+    sp.to(sp.sc, depth, 1400f, 0.7f)
+    postDelayed({ sp.to(sp.sc, 1f, Springs.K_BOING, 0.42f) }, 90L)
+}
+
 /** Muncul memantul dari [from] ke ukuran asli (ikon, lencana, tanda sukses). */
 fun View.boing(from: Float = 0.82f, delay: Long = 0L) {
     if (!Motion.on()) return
@@ -300,6 +312,7 @@ fun ViewGroup.cascadeIn(dyDp: Int = 16, dxDp: Int = 0, fade: Boolean = false, de
         val sp = ViewSprings.of(c)
         sp.to(sp.tx, 0f, Springs.K_CASCADE, Springs.Z_CASCADE, from = dp(dxDp).toFloat(), delayMs = d)
         sp.to(sp.ty, 0f, Springs.K_CASCADE, Springs.Z_CASCADE, from = dp(dyDp).toFloat(), delayMs = d)
+        sp.to(sp.sc, 1f, Springs.K_CASCADE, Springs.Z_CASCADE, from = 0.965f, delayMs = d)   // sedikit zoom-in
         sp.onRest = { c.invalidate(); c.glassAncestor()?.invalidate() }   // kaca di atasnya ikut memperbarui latar
         if (a0 >= 0f) {
             c.noLayer(); c.alpha = 0f

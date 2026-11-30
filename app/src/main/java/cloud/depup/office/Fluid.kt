@@ -582,6 +582,7 @@ class TabBar(ctx: Context) : LinearLayout(ctx), GlassScaffold.Minimizable {
         for (x in tabs) x.pill.isSelected = x.index == i
         ind.moveTo(t.pill, anim)
         openTo(i, anim)
+        if (anim) t.label.boing(0.8f)   // nama tab tujuan "melompat" kecil (skala ikon dipegang lensa)
         if (collapse > 0f) applyCollapse()
     }
 

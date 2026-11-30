@@ -1135,7 +1135,7 @@ class MainActivity : AppCompatActivity(), ThemeFade.Host {
             contentDescription = "${e[1]}, ${readableType(label)}, disematkan. Ketuk untuk membuka, tahan untuk opsi lain"
             setOnClickListener { haptic(this); openIt() }
             setOnLongClickListener { v ->
-                haptic(v)
+                haptic(v); v.squish()
                 val pm = android.widget.PopupMenu(this@MainActivity, v)
                 pm.menu.add(0, 1, 0, "Buka")
                 pm.menu.add(0, 2, 1, "Bagikan")
@@ -1427,6 +1427,7 @@ class MainActivity : AppCompatActivity(), ThemeFade.Host {
             setImageResource(R.drawable.art_scan_hero)
             scaleType = ImageView.ScaleType.FIT_CENTER
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            post { pop(0.9f, 120L) }   // ilustrasi "mendarat" sedikit membesar saat Beranda tampil
         }, w = dp(88), h = dp(119), side = 6)
         h.add(hr)
         p.add(h, top = 16)

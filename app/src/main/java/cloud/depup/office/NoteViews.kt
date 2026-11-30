@@ -107,7 +107,7 @@ fun AppCompatActivity.noteCard(n: Note, widthDp: Int = 0, lines: Int = 10, onOpe
         if (onLong != null) append(". Tekan lama untuk opsi")
     }
     box.setOnClickListener { haptic(box); onOpen() }
-    if (onLong != null) box.setOnLongClickListener { haptic(box); onLong(); true }
+    if (onLong != null) box.setOnLongClickListener { haptic(box); box.squish(); onLong(); true }
     box.springPress(0.97f)
 
     val titled = n.title.isNotBlank()
