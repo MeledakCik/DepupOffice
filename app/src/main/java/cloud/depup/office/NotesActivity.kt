@@ -68,7 +68,7 @@ class NotesActivity : AppCompatActivity() {
         root.add(bar)
 
         val page = vbox().apply { setPadding(dp(16), dp(6), dp(16), dp(28)) }
-        search = EditText(this).apply {
+        search = GlassEdit(this).apply {
             hint = "Cari catatan"
             setHintTextColor(C.MUTED)
             setTextColor(C.TEXT)

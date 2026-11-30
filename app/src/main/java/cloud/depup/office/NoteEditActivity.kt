@@ -33,7 +33,7 @@ import androidx.appcompat.app.AppCompatActivity
  * layar (lewat InputConnection, karena banyak papan ketik tidak mengirim tombol hapus sebagai KeyEvent) maupun fisik.
  */
 @SuppressLint("ViewConstructor", "AppCompatCustomView")
-private class ItemEdit(ctx: Context) : EditText(ctx) {
+private class ItemEdit(ctx: Context) : GlassEdit(ctx) {
     /** true = sudah ditangani (baris digabung/dihapus). */
     var onBackAtStart: (() -> Boolean)? = null
 
@@ -65,15 +65,9 @@ private class ItemEdit(ctx: Context) : EditText(ctx) {
     }
 }
 
-/** Isi catatan teks: memberi tahu saat kursor/pilihan pindah (tombol Tebal/Miring ikut menyala). */
+/** Isi catatan teks (menu seleksi kaca dari [GlassEdit]; onSel menyalakan tombol Tebal/Miring). */
 @SuppressLint("ViewConstructor", "AppCompatCustomView")
-private class BodyEdit(ctx: Context) : EditText(ctx) {
-    var onSel: (() -> Unit)? = null
-    override fun onSelectionChanged(selStart: Int, selEnd: Int) {
-        super.onSelectionChanged(selStart, selEnd)
-        onSel?.invoke()
-    }
-}
+private class BodyEdit(ctx: Context) : GlassEdit(ctx)
 
 private val BULLET_LINE = Regex("""^(\s*)\u2022 (.*)$""")
 private val NUMBER_LINE = Regex("""^(\s*)(\d{1,3})([.)]) (.*)$""")
@@ -273,7 +267,10 @@ class NoteEditActivity : AppCompatActivity() {
         col.add(meta, top = 0)
         if (note.checklist) buildItems(col) else buildBody(col)
 
-        scroll = ScrollView(this).apply { isFillViewport = true; addView(col) }
+        scroll = ScrollView(this).apply {
+            isFillViewport = true; addView(col)
+            setOnScrollChangeListener { v, _, _, _, _ -> SelectionGlass.scrolled(v) }   // menu seleksi kaca menyingkir
+        }
         root.add(scroll, h = 0, weight = 1f)
         if (!note.checklist) root.add(formatBar())   // jadi bilah kaca bawah (di atas papan ketik)
         setContentView(Glass.scaffold(root, floatTop = true))
@@ -292,7 +289,7 @@ class NoteEditActivity : AppCompatActivity() {
         if (!Edge.on(this)) window.navigationBarColor = c
     }
 
-    private fun plainEdit(hint: String, sp: Float, bold: Boolean = false, edit: EditText = EditText(this)): EditText = edit.apply {
+    private fun plainEdit(hint: String, sp: Float, bold: Boolean = false, edit: EditText = GlassEdit(this)): EditText = edit.apply {
         this.hint = hint
         setHintTextColor(NoteViews.muted(note.color))
         setTextColor(C.TEXT)
