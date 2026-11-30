@@ -25,6 +25,8 @@ import kotlin.math.roundToInt
  *   muncul memantul ([boing]), isi tab/lembar masuk bertahap dalam gelombang singkat ([cascadeIn]), lembar & dialog
  *   mendarat dengan pantulan lembut. Pegas selalu berakhir TEPAT di nilai tujuan.
  * - Pil penanda / lensa tab ([PillIndicator]) digerakkan pegas fisika sungguhan — mengikuti kecepatan & jari.
+ * - Geser masuk, gelombang, pop, boing, tekan & menu seleksi memakai [ViewSprings]: pegas fisika yang bisa
+ *   di-retarget (kecepatan terbawa, tidak pernah mulai ulang), waktu nyata per frame, berhenti di ambang diam.
  *
  * Aturan penting di dalam wadah kaca: animasi transparansi selalu TANPA lapisan offscreen ([noLayer]) —
  * lebih ringan, dan aman untuk blur waktu-nyata.
@@ -83,53 +85,99 @@ class SpringInterpolator(private val zeta: Float, private val omega: Float) : an
 }
 
 /**
- * Pegas fisika untuk [springPress]: skala bergerak sebagai massa-pegas sungguhan (bukan kurva berdurasi tetap), jadi
- * kecepatannya terbawa saat arah berubah — tekan lalu cepat dilepas tetap mulus, seperti di iPhone.
+ * Pegas fisika per tampilan (geser X/Y & skala) — sesuai pedoman animasi smooth:
+ * - state = {posisi, kecepatan, target}; m·x″ + c·x′ + k(x − target) = 0 dengan c = 2ζ√k (m = 1).
+ * - RETARGET: target baru di tengah gerak hanya mengganti target — posisi & kecepatan TIDAK direset, jadi gerak yang
+ *   dibalik / disela tetap menyambung mulus (C¹), tidak mulai dari awal.
+ * - Waktu dari cap frame Choreographer yang sebenarnya, diintegrasikan semi-implicit Euler dengan langkah kecil
+ *   (≤ 2 ms) → hasil sama di 60/90/120/144 Hz dan tetap stabil saat ada frame yang terlewat.
+ * - Berhenti hanya bila |kecepatan| < restSpeed DAN |posisi − target| < restDelta, lalu dikunci tepat di target.
+ * - "Hapus animasi" aktif / tampilan tidak terpasang → langsung ke target.
  */
-private class PressSpring(private val v: View) : android.view.Choreographer.FrameCallback {
-    private var x = 1f
-    private var vel = 0f
-    private var target = 1f
-    private var k = 1f
-    private var zeta = 1f
+internal class ViewSprings(private val v: View) : android.view.Choreographer.FrameCallback {
+    class S(val restDelta: Float, val restSpeed: Float) {
+        var x = 0f; var vel = 0f; var target = 0f
+        var k = 300f; var c = 34f
+        var startAt = 0L
+        var active = false
+    }
+    val tx = S(0.05f, 0.5f)          // px
+    val ty = S(0.05f, 0.5f)
+    val sc = S(2e-4f, 3e-3f)         // skala (X & Y bersama)
+    private val all = arrayOf(tx, ty, sc)
     private var last = 0L
     private var running = false
+    var onFrame: (() -> Unit)? = null
+    var onRest: (() -> Unit)? = null
 
-    fun go(t: Float, stiffness: Float, damping: Float) {
-        target = t; k = stiffness; zeta = damping
-        if (!Motion.on() || !v.isAttachedToWindow) {
-            stop(); x = t; vel = 0f; v.scaleX = t; v.scaleY = t; return
-        }
-        if (!running) {
-            x = v.scaleX
-            running = true
-            last = 0L
-            android.view.Choreographer.getInstance().postFrameCallback(this)
-        }
+    fun read(s: S) = when (s) { tx -> v.translationX; ty -> v.translationY; else -> v.scaleX }
+    private fun write(s: S, x: Float) {
+        when (s) { tx -> v.translationX = x; ty -> v.translationY = x; else -> { v.scaleX = x; v.scaleY = x } }
     }
 
-    private fun stop() {
-        running = false
-        android.view.Choreographer.getInstance().removeFrameCallback(this)
+    /** Arahkan [s] ke [target]. [from] ≠ null = mulai dari sana (hanya bila sedang diam — gerak berjalan tidak dilompatkan). */
+    fun to(s: S, target: Float, stiffness: Float, zeta: Float, from: Float? = null, delayMs: Long = 0L) {
+        if (!Motion.on() || !v.isAttachedToWindow) { s.active = false; s.vel = 0f; s.target = target; write(s, target); return }
+        if (!s.active) { s.x = from ?: read(s); s.vel = 0f; write(s, s.x) }
+        s.target = target; s.k = stiffness; s.c = 2f * zeta * kotlin.math.sqrt(stiffness)
+        s.startAt = if (delayMs > 0) System.nanoTime() + delayMs * 1_000_000L else 0L
+        s.active = true
+        if (!running) { running = true; last = System.nanoTime(); android.view.Choreographer.getInstance().postFrameCallback(this) }
     }
+
+    /** Hentikan & kunci semua di target. */
+    fun finish() {
+        for (s in all) if (s.active) { s.active = false; s.vel = 0f; write(s, s.target) }
+        stop()
+    }
+
+    private fun stop() { running = false; android.view.Choreographer.getInstance().removeFrameCallback(this) }
 
     override fun doFrame(now: Long) {
         if (!running) return
-        var dt = if (last == 0L) 1f / 60f else ((now - last) / 1e9f).coerceIn(0f, 1f / 30f)
+        val dt = ((now - last) / 1e9f).coerceIn(0f, 0.1f)   // waktu nyata; jeda sangat panjang dibatasi 100 ms
         last = now
-        val c = 2f * zeta * kotlin.math.sqrt(k)
-        while (dt > 0f) {   // langkah kecil (2 ms) supaya stabil di layar 60–144 Hz
-            val h = minOf(dt, 0.002f)
-            vel += (-k * (x - target) - c * vel) * h
-            x += vel * h
-            dt -= h
+        var any = false
+        for (s in all) {
+            if (!s.active) continue
+            if (s.startAt > now) { any = true; continue }          // masih menunggu giliran (gelombang)
+            var t = if (s.startAt > 0L) minOf(dt, (now - s.startAt) / 1e9f) else dt
+            s.startAt = 0L
+            while (t > 0f) {
+                val h = minOf(t, 0.002f)
+                s.vel += (-s.k * (s.x - s.target) - s.c * s.vel) * h    // semi-implicit Euler
+                s.x += s.vel * h
+                t -= h
+            }
+            if (kotlin.math.abs(s.vel) < s.restSpeed && kotlin.math.abs(s.x - s.target) < s.restDelta) {
+                s.x = s.target; s.vel = 0f; s.active = false
+            } else any = true
+            write(s, s.x)
         }
-        if (kotlin.math.abs(x - target) < 4e-4f && kotlin.math.abs(vel) < 4e-3f) {
-            x = target; vel = 0f; running = false
-        }
-        v.scaleX = x; v.scaleY = x
-        if (running) android.view.Choreographer.getInstance().postFrameCallback(this)
+        onFrame?.invoke()
+        if (any) android.view.Choreographer.getInstance().postFrameCallback(this)
+        else { running = false; val r = onRest; onRest = null; r?.invoke() }
     }
+
+    companion object {
+        fun of(v: View): ViewSprings =
+            (v.getTag(R.id.view_springs) as? ViewSprings) ?: ViewSprings(v).also { v.setTag(R.id.view_springs, it) }
+        fun peek(v: View): ViewSprings? = v.getTag(R.id.view_springs) as? ViewSprings
+        /** Kekakuan agar pegas ζ≈1 mengendap (< 0,5%) dalam [ms] — pengganti durasi lama. */
+        fun stiffnessFor(ms: Long): Float { val w = 7.4f / (ms.coerceAtLeast(80L) / 1000f); return w * w }
+    }
+}
+
+/** Konstanta pegas bersama (k = kekakuan, Z = rasio redaman ζ). */
+object Springs {
+    /** Isi bergeser masuk / pindah: hampir kritis (ζ 0,98), tanpa pantulan terlihat — "mendarat" pelan. */
+    const val K_SHIFT = 300f; const val Z_SHIFT = 0.98f
+    /** Gelombang masuk: sedikit lebih lentur. */
+    const val K_CASCADE = 230f; const val Z_CASCADE = 0.92f
+    /** Muncul (pop): pantulan sangat tipis. */
+    const val K_POP = 260f; const val Z_POP = 0.8f
+    /** Ikon/lencana memantul (boing). */
+    const val K_BOING = 480f; const val Z_BOING = 0.52f
 }
 
 /**
@@ -139,7 +187,7 @@ private class PressSpring(private val v: View) : android.view.Choreographer.Fram
  * ketukan, seret, tekan lama & ripple apa pun, dan tetap menghormati jeda tekan di dalam daftar gulir.
  */
 fun View.springPress(to: Float = 0.97f) {
-    val spring = (getTag(R.id.press_spring) as? PressSpring) ?: PressSpring(this).also { setTag(R.id.press_spring, it) }
+    val sp = ViewSprings.of(this)
     fun trigger(f: () -> Unit) = ValueAnimator.ofFloat(0f, 1f).apply {
         duration = 0L
         addListener(object : AnimatorListenerAdapter() {
@@ -147,9 +195,9 @@ fun View.springPress(to: Float = 0.97f) {
         })
     }
     stateListAnimator = android.animation.StateListAnimator().apply {
-        // ditekan: cepat & kenyal (lewat ±15% lalu mengendap); dilepas: lebih lentur, pantulan ±20%
-        addState(intArrayOf(android.R.attr.state_pressed, android.R.attr.state_enabled), trigger { spring.go(to, 900f, 0.5f) })
-        addState(intArrayOf(), trigger { spring.go(1f, 480f, 0.45f) })
+        // ditekan: cepat & kenyal (lewat ±15% lalu mengendap); dilepas: lebih lentur. Kecepatan selalu terbawa.
+        addState(intArrayOf(android.R.attr.state_pressed, android.R.attr.state_enabled), trigger { sp.to(sp.sc, to, 900f, 0.5f) })
+        addState(intArrayOf(), trigger { sp.to(sp.sc, 1f, 480f, 0.45f) })
     }
 }
 
@@ -229,10 +277,8 @@ fun View.shake(ampDp: Int = 10) {
 /** Muncul memantul dari [from] ke ukuran asli (ikon, lencana, tanda sukses). */
 fun View.boing(from: Float = 0.82f, delay: Long = 0L) {
     if (!Motion.on()) return
-    animate().cancel()
-    scaleX = from; scaleY = from
-    animate().scaleX(1f).scaleY(1f).setStartDelay(delay).setDuration(Motion.SPRING_MS).setInterpolator(Motion.SPRING)
-        .setUpdateListener(null).withEndAction { scaleX = 1f; scaleY = 1f }.start()
+    val sp = ViewSprings.of(this)
+    sp.to(sp.sc, 1f, Springs.K_BOING, Springs.Z_BOING, from = from, delayMs = delay)
 }
 
 /**
@@ -248,22 +294,18 @@ fun ViewGroup.cascadeIn(dyDp: Int = 16, dxDp: Int = 0, fade: Boolean = false, de
         if (c.visibility != View.VISIBLE) continue
         val d = delay + minOf(k, Motion.CASCADE_MAX) * Motion.CASCADE_STEP
         k++
-        val n = Motion.next(c)
+        Motion.next(c)
         c.animate().cancel()
         val a0 = if (fade) c.alpha else -1f            // transparansi asli (mis. tombol nonaktif) dipertahankan
-        val done = {
-            if (Motion.gen[c] == n) {
-                c.animate().cancel(); c.translationX = 0f; c.translationY = 0f
-                if (a0 >= 0f) c.alpha = a0
-                c.invalidate(); c.glassAncestor()?.invalidate()   // kaca di atasnya ikut memperbarui latar
-            }
+        val sp = ViewSprings.of(c)
+        sp.to(sp.tx, 0f, Springs.K_CASCADE, Springs.Z_CASCADE, from = dp(dxDp).toFloat(), delayMs = d)
+        sp.to(sp.ty, 0f, Springs.K_CASCADE, Springs.Z_CASCADE, from = dp(dyDp).toFloat(), delayMs = d)
+        sp.onRest = { c.invalidate(); c.glassAncestor()?.invalidate() }   // kaca di atasnya ikut memperbarui latar
+        if (a0 >= 0f) {
+            c.noLayer(); c.alpha = 0f
+            c.animate().alpha(a0).setStartDelay(d).setDuration(Motion.MED).setInterpolator(Motion.STANDARD)
+                .setUpdateListener(null).withEndAction { c.alpha = a0 }.start()
         }
-        c.translationX = dp(dxDp).toFloat(); c.translationY = dp(dyDp).toFloat()
-        val anim = c.animate().translationX(0f).translationY(0f)
-        if (a0 >= 0f) { c.noLayer(); c.alpha = 0f; anim.alpha(a0) }
-        anim.setStartDelay(d).setDuration(Motion.SPRING_SOFT_MS).setInterpolator(Motion.SPRING_SOFT).setUpdateListener(null)
-            .withEndAction(done).start()
-        c.postDelayed(done, d + Motion.SPRING_SOFT_MS + 150L)
     }
 }
 
@@ -275,6 +317,7 @@ fun View.collapseOut(then: () -> Unit) {
     if (!Motion.on() || !isAttachedToWindow || height == 0) { then(); return }
     isEnabled = false
     val h0 = height
+    ViewSprings.peek(this)?.finish()
     animate().cancel()
     noLayer()
     var done = false
@@ -372,15 +415,14 @@ fun ViewGroup.clearGhosts() {
  */
 fun View.shiftIn(dxDp: Int = 0, dyDp: Int = Motion.SHIFT_DP, delay: Long = 0L, duration: Long = Motion.SLOW) {
     if (!Motion.on()) return
-    val n = Motion.next(this)
+    Motion.next(this)
     animate().cancel()
-    translationX = dp(dxDp).toFloat()
-    translationY = dp(dyDp).toFloat()
-    animate().translationX(0f).translationY(0f)
-        .setStartDelay(delay).setDuration(duration).setInterpolator(Motion.STANDARD)
-        .setUpdateListener(null).withEndAction { if (Motion.gen[this] == n) settle() }
-        .start()
-    postDelayed({ if (Motion.gen[this] == n) settle() }, delay + duration + 150L)
+    // [duration] kini menentukan kekakuan pegas (mengendap ± dalam durasi itu); gerak yang sedang jalan tidak dilompatkan
+    val k = if (duration == Motion.SLOW) Springs.K_SHIFT else ViewSprings.stiffnessFor(duration)
+    val sp = ViewSprings.of(this)
+    sp.to(sp.tx, 0f, k, Springs.Z_SHIFT, from = dp(dxDp).toFloat(), delayMs = delay)
+    sp.to(sp.ty, 0f, k, Springs.Z_SHIFT, from = dp(dyDp).toFloat(), delayMs = delay)
+    sp.onRest = { invalidate(); glassAncestor()?.invalidate() }
 }
 
 /** Meluncur ke tempatnya tanpa menghilang dulu (nama lama, kini sama dengan [shiftIn]). */
@@ -389,14 +431,13 @@ fun View.glide(delay: Long = 0L, dyDp: Int = Motion.SHIFT_DP, dxDp: Int = 0) = s
 /** Muncul dengan sedikit membesar ke ukuran asli, mendarat dengan pantulan lembut. */
 fun View.pop(from: Float = 0.92f, delay: Long = 0L) {
     if (!Motion.on()) return
-    animate().cancel()
-    scaleX = from; scaleY = from
-    animate().scaleX(1f).scaleY(1f).setStartDelay(delay).setDuration(Motion.SPRING_SOFT_MS).setInterpolator(Motion.SPRING_SOFT)
-        .setUpdateListener(null).withEndAction { scaleX = 1f; scaleY = 1f }.start()
+    val sp = ViewSprings.of(this)
+    sp.to(sp.sc, 1f, Springs.K_POP, Springs.Z_POP, from = from, delayMs = delay)
 }
 
 /** Paksa ke keadaan akhir (terlihat penuh, posisi asli) dan gambar ulang wadah kaca di atasnya. */
 fun View.settle() {
+    ViewSprings.peek(this)?.finish()
     if (alpha != 1f || translationX != 0f || translationY != 0f) {
         animate().cancel()
         alpha = 1f; translationX = 0f; translationY = 0f
@@ -448,14 +489,16 @@ fun TextView.morphText(t: CharSequence) {
     if (!Motion.on() || !isAttachedToWindow || !isShown) { text = t; return }
     val n = Motion.next(this)
     val d = dp(6).toFloat()
+    val sp = ViewSprings.of(this)
     animate().cancel()
-    animate().alpha(0f).translationY(-d).setStartDelay(0).setDuration(Motion.FAST - 40).setInterpolator(Motion.EXIT)
+    sp.to(sp.ty, -d, 900f, 1f)   // naik keluar: pegas cepat, menyambung bila teks sedang bergulir
+    animate().alpha(0f).setStartDelay(0).setDuration(Motion.FAST - 40).setInterpolator(Motion.EXIT)
         .setUpdateListener(null).withEndAction {
             if (Motion.gen[this] != n) return@withEndAction
             text = t
-            translationY = d
-            animate().alpha(1f).translationY(0f).setDuration(Motion.SPRING_SOFT_MS).setInterpolator(Motion.SPRING_SOFT)
-                .withEndAction { alpha = 1f; translationY = 0f }.start()
+            sp.finish()               // tak terlihat (alpha 0): aman pindah ke bawah
+            animate().alpha(1f).setDuration(Motion.MED).setInterpolator(Motion.STANDARD).withEndAction { alpha = 1f }.start()
+            sp.to(sp.ty, 0f, Springs.K_SHIFT, Springs.Z_SHIFT, from = d)
         }.start()
     postDelayed({ if (Motion.gen[this] == n && text.toString() != t.toString()) { text = t; alpha = 1f; translationY = 0f } },
         Motion.FAST + Motion.SPRING_SOFT_MS + 150L)
