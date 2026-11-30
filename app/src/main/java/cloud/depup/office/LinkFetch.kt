@@ -24,7 +24,8 @@ object LinkFetch {
         PPTX("pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation")
     }
 
-    class Result(val bytes: ByteArray, val kind: Kind, val name: String)
+    /** Hasil unduhan: isinya sudah ditulis ke berkas [file] (bukan ditahan di memori). */
+    class Result(val file: java.io.File, val kind: Kind, val name: String)
 
     /** Link https pertama di teks bagikan ("Judul https://…"); null bila tidak ada. */
     fun extractUrl(text: String?): String? {
@@ -91,7 +92,7 @@ object LinkFetch {
     }
 
     /** Unduh [link] (ikuti pengalihan https saja, maks. [MAX_BYTES]). Jalankan di luar thread utama. */
-    fun download(link: String, title: String = ""): Result {
+    fun download(link: String, title: String = "", dest: java.io.File): Result {
         var url = directUrl(link)
         if (!url.startsWith("https://")) throw LinkException("Hanya link https yang bisa dibuka.")
         repeat(MAX_HOPS) {
@@ -114,12 +115,29 @@ object LinkFetch {
                 if (code == 401 || code == 403) throw LinkException(NEED_LOGIN)
                 if (code !in 200..299) throw LinkException("Server menjawab $code. Coba buka link di browser.")
                 if (c.contentLengthLong > MAX_BYTES) throw LinkException("Berkas lebih dari ${MAX_BYTES shr 20} MB.")
-                val bytes = try { c.inputStream.use { Files.readCapped(it, MAX_BYTES) } }
-                    catch (_: Files.TooLargeException) { throw LinkException("Berkas lebih dari ${MAX_BYTES shr 20} MB.") }
+                // dialirkan langsung ke berkas: berkas besar (s.d. 100 MB) tidak ditahan utuh di memori (HP RAM kecil
+                // bisa kehabisan memori); 64 KB pertama disimpan untuk mengenali jenisnya
+                val head = java.io.ByteArrayOutputStream(64 * 1024)
+                try {
+                    c.inputStream.use { inp ->
+                        dest.outputStream().use { out ->
+                            val buf = ByteArray(64 * 1024)
+                            var total = 0L
+                            while (true) {
+                                val n = inp.read(buf)
+                                if (n < 0) break
+                                total += n
+                                if (total > MAX_BYTES) throw LinkException("Berkas lebih dari ${MAX_BYTES shr 20} MB.")
+                                if (head.size() < 64 * 1024) head.write(buf, 0, minOf(n, 64 * 1024 - head.size()))
+                                out.write(buf, 0, n)
+                            }
+                        }
+                    }
+                } catch (e: Exception) { dest.delete(); throw e }
                 val name = fileName(c.getHeaderField("Content-Disposition"), url, title)
-                val kind = sniff(bytes, name) ?: throw LinkException(NEED_LOGIN)
+                val kind = sniff(head.toByteArray(), name) ?: run { dest.delete(); throw LinkException(NEED_LOGIN) }
                 val base = name.substringBeforeLast('.').ifBlank { "dokumen" }
-                return Result(bytes, kind, "$base.${kind.ext}")
+                return Result(dest, kind, "$base.${kind.ext}")
             } finally { c.disconnect() }
         }
         throw LinkException("Terlalu banyak pengalihan.")
