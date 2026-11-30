@@ -1373,8 +1373,8 @@ object Glass {
     @Volatile var blurAmt = BLUR_DEFAULT
         private set
     const val DEFAULT = 0.5f
-    /** Blur bawaan: 30% — kaca tetap terasa bening, isi di belakangnya masih terbaca samar. */
-    const val BLUR_DEFAULT = 0.3f
+    /** Blur bawaan: 50%. */
+    const val BLUR_DEFAULT = 0.5f
 
     /** Penggeser transparansi/blur bermakna di HP ini: blur menyala & benar-benar dirender (GPU, atau perangkat lunak
      *  di Android 10–11 yang bukan kelas bawah). Selain itu kaca selalu pekat. */
@@ -1420,10 +1420,11 @@ object Glass {
         BLUR = p.getBoolean("blur", !Perf.low)
         tone = p.getFloat("tone", DEFAULT).coerceIn(0f, 1f)
         blurAmt = p.getFloat("blurAmt", BLUR_DEFAULT).coerceIn(0f, 1f)
-        // sekali saja: blur yang masih di bawaan lama (50%) pindah ke bawaan baru (30%); setelan pilihan pengguna tetap
-        if (!p.getBoolean("blur30", false)) {
-            if (blurAmt == DEFAULT) blurAmt = BLUR_DEFAULT
-            p.edit().putBoolean("blur30", true).putFloat("blurAmt", blurAmt).apply()
+        // sekali saja: yang sempat dipindah otomatis ke 30% (versi sebelumnya) kembali ke bawaan 50%;
+        // setelan lain pilihan pengguna tetap
+        if (!p.getBoolean("blur50", false)) {
+            if (p.getBoolean("blur30", false) && blurAmt == 0.3f) blurAmt = BLUR_DEFAULT
+            p.edit().putBoolean("blur50", true).putFloat("blurAmt", blurAmt).apply()
         }
         if (p.getBoolean("autoOff", false)) { autoDisabled = true; p.edit().remove("autoOff").apply() }
         // Galat yang berasal langsung dari kode kaca → dimatikan bertahap sebelum aplikasi tertutup: galat shader lensa
