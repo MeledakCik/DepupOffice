@@ -1370,9 +1370,11 @@ object Glass {
     @Volatile var tone = DEFAULT
         private set
     /** Kekuatan blur: 0 = hampir tanpa blur (kaca bening tajam) … 1 = sangat buram. [DEFAULT] = 16 dp seperti dulu. */
-    @Volatile var blurAmt = DEFAULT
+    @Volatile var blurAmt = BLUR_DEFAULT
         private set
     const val DEFAULT = 0.5f
+    /** Blur bawaan: 30% — kaca tetap terasa bening, isi di belakangnya masih terbaca samar. */
+    const val BLUR_DEFAULT = 0.3f
 
     /** Penggeser transparansi/blur bermakna di HP ini: blur menyala & benar-benar dirender (GPU, atau perangkat lunak
      *  di Android 10–11 yang bukan kelas bawah). Selain itu kaca selalu pekat. */
@@ -1417,7 +1419,12 @@ object Glass {
         val p = sp(app)
         BLUR = p.getBoolean("blur", !Perf.low)
         tone = p.getFloat("tone", DEFAULT).coerceIn(0f, 1f)
-        blurAmt = p.getFloat("blurAmt", DEFAULT).coerceIn(0f, 1f)
+        blurAmt = p.getFloat("blurAmt", BLUR_DEFAULT).coerceIn(0f, 1f)
+        // sekali saja: blur yang masih di bawaan lama (50%) pindah ke bawaan baru (30%); setelan pilihan pengguna tetap
+        if (!p.getBoolean("blur30", false)) {
+            if (blurAmt == DEFAULT) blurAmt = BLUR_DEFAULT
+            p.edit().putBoolean("blur30", true).putFloat("blurAmt", blurAmt).apply()
+        }
         if (p.getBoolean("autoOff", false)) { autoDisabled = true; p.edit().remove("autoOff").apply() }
         // Galat yang berasal langsung dari kode kaca → dimatikan bertahap sebelum aplikasi tertutup: galat shader lensa
         // hanya mematikan kaca cair (blur biasa tetap), galat kaca lainnya mematikan blur.
@@ -1484,12 +1491,8 @@ object Glass {
         if (ci < 0) return root
         root.removeAllViews()
         val sc = GlassScaffold(root.context, kids[ci], floatBottom, floatTop)
-        // Bilah atas: blur progresif ala iOS — penuh di belakang tombol & judul, menipis di ekor 16 dp, tanpa garis
-        // pemisah (Beranda memakai versi tanpa ekor: bilahnya kosong). Kapsul melayang memakai kaca cair biasa.
-        if (!floatTop) {
-            sc.topBar.fade = true
-            sc.topBar.fadeTail = root.context.dp(16)
-        }
+        // Bilah atas = KACA penuh di semua alat (sama dengan navigasi bawah), bukan blur progresif. Pengecualian
+        // hanya Beranda yang bilah atasnya kosong (MainActivity menyalakan fade sendiri). Kapsul melayang: kaca cair.
         sc.background = root.background
         (root.background as? ColorDrawable)?.color?.let { sc.topBar.baseColor = it; sc.bottomBar.baseColor = it; sc.miniBar.baseColor = it }
         val thin = root.context.dp(2)
