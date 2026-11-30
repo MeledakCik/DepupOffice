@@ -1392,7 +1392,12 @@ class MainActivity : AppCompatActivity(), ThemeFade.Host {
         hl.add(tv("Foto kertas jadi PDF rapi. Sudut otomatis diluruskan.", 14f, C.ON_PANEL_MUTED), top = 4)
         hl.add(heroBtn("Mulai Scan", R.drawable.ic_camera) { startScan() }, top = 14, w = WRAP)
         hr.add(hl, w = 0, weight = 1f)
-        hr.add(ScanFrameView(this), w = dp(92), h = dp(112), side = 6)
+        // ilustrasi desain pengguna (291x393): HP memotret kertas di dalam bingkai pindai
+        hr.add(ImageView(this).apply {
+            setImageResource(R.drawable.art_scan_hero)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, w = dp(88), h = dp(119), side = 6)
         h.add(hr)
         p.add(h, top = 16)
 
