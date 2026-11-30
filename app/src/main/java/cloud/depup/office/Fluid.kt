@@ -84,9 +84,6 @@ class PillIndicator(private val host: View) {
      * solid. Bentuknya tidak dibatasi tinggi [host]; pemanggil menggambar lensa di lapisan yang tidak terpotong.
      */
     var pop = false
-        set(v) { field = v; if (v && x.isNaN()) l = 1f }   // diam pun lensa tetap kaca terangkat
-    /** Keadaan angkat saat diam: mode meletup = kaca penuh (berhenti DI LUAR bilah), selain itu pil solid. */
-    private val restLift: Float get() = if (pop) 1f else 0f
 
     private val dp = host.resources.displayMetrics.density
     private val to = RectF()
@@ -154,7 +151,7 @@ class PillIndicator(private val host: View) {
             now.left -= dx; now.right += dx; now.top -= dx; now.bottom += dx
         }
         if (host.width > 0) {
-            // mode meletup: lensa boleh menonjol keluar bilah di tab pertama/terakhir (seperti desain)
+            // mode meletup: lensa yang diseret boleh menonjol keluar ujung bilah (seperti desain)
             if (!pop && now.left < edge) now.left = edge
             if (!pop && now.right > host.width - edge) now.right = host.width - edge
             if (!pop && now.top < 0f) now.top = 0f
@@ -242,7 +239,7 @@ class PillIndicator(private val host: View) {
         if (!x.isNaN()) kick()
     }
 
-    private fun rest() { x = Float.NaN; vx = 0f; vw = 0f; l = restLift; vl = 0f }
+    private fun rest() { x = Float.NaN; vx = 0f; vw = 0f; l = 0f; vl = 0f }
 
     private fun kick() {
         if (running) return
@@ -272,11 +269,10 @@ class PillIndicator(private val host: View) {
             vx += (kx * (gx - x) - cx * vx) * h; x += vx * h
             vw += (K * (gw - w) - cw * vw) * h; w += vw * h
             // lensa terangkat selama diseret / masih jauh dari tujuan, turun lembut saat mendekat
-            // (mode meletup: selalu kaca penuh; dorongan di moveTo membuatnya berdenyut lebih besar lalu mengendap)
-            val lt = if (dragging || pop) 1f else min(abs(gx - x) / 28f / dp, 1f)
+            val lt = if (dragging) 1f else min(abs(gx - x) / ((if (pop) 6f else 28f) * dp), 1f)
             vl += (kl * (lt - l) - cl * vl) * h; l += vl * h
         }
-        val lGoal = if (dragging) 1f else restLift
+        val lGoal = if (dragging) 1f else 0f
         val still = abs(gx - x) < 0.4f && abs(vx) < 4f * dp && abs(gw - w) < 0.4f && abs(vw) < 4f * dp &&
             abs(lGoal - l) < 0.004f && abs(vl) < 0.02f
         if (still) {
@@ -454,9 +450,18 @@ class TabBar(ctx: Context) : LinearLayout(ctx), GlassScaffold.Minimizable {
     /** Lensa mengikuti jari, dibatasi antara tab pertama & terakhir. */
     private fun dragTo(x: Float) {
         if (tabs.isEmpty()) return
-        val lo = centerOf(tabs.first())
-        val hi = centerOf(tabs.last())
-        ind.drag(x.coerceIn(min(lo, hi), max(lo, hi)))
+        val lo = min(centerOf(tabs.first()), centerOf(tabs.last()))
+        val hi = max(centerOf(tabs.first()), centerOf(tabs.last()))
+        // lewat tab pertama/terakhir: lensa ikut keluar ujung navigasi dengan tahanan karet (makin jauh makin berat,
+        // maks. ±28 dp), lalu memantul kembali saat dilepas
+        val lim = 28f * resources.displayMetrics.density
+        fun rubber(d: Float) = lim * (1f - 1f / (d / lim * 0.55f + 1f))
+        val px = when {
+            x < lo -> lo - rubber(lo - x)
+            x > hi -> hi + rubber(x - hi)
+            else -> x
+        }
+        ind.drag(px)
         val t = nearest(x) ?: return
         if (t.index != hover) { hover = t.index; performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
     }
