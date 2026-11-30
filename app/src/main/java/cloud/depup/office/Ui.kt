@@ -934,10 +934,11 @@ fun Context.coverCard(cover: View, title: String, sub: String, sizeDp: Int = 148
     }
 
 /** Korsel mendatar yang menjorok melewati tepi halaman (isi "mengintip" di kanan), jarak antar kartu 12dp. */
-fun Context.carousel(cards: List<View>, bleedDp: Int = 20): View {
+/** [sameHeight] = semua kartu setinggi kartu tertinggi (LinearLayout menyamakan anak MATCH_PARENT). */
+fun Context.carousel(cards: List<View>, bleedDp: Int = 20, sameHeight: Boolean = false): View {
     val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(bleedDp), 0, dp(bleedDp), 0) }
     cards.forEachIndexed { i, c ->
-        row.addView(c, LinearLayout.LayoutParams(WRAP, WRAP).apply { if (i > 0) marginStart = dp(12) })
+        row.addView(c, LinearLayout.LayoutParams(WRAP, if (sameHeight) MATCH else WRAP).apply { if (i > 0) marginStart = dp(12) })
     }
     // seluruh deret kartu bergeser masuk dari kanan sebagai satu blok (tanpa hilang dulu, tanpa bergantian)
     row.glide(60L, 0, Motion.SHIFT_DP)

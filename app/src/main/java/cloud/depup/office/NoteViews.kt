@@ -139,6 +139,8 @@ fun AppCompatActivity.noteCard(n: Note, widthDp: Int = 0, lines: Int = 10, onOpe
         }, top = if (titled) 4 else 0, w = cw)
         else if (!titled) box.add(tv("Catatan kosong", 13f, mu), w = cw)
     }
+    // korsel: kartu disamakan tingginya → sisa ruang di atas kaki, waktu ubah selalu di dasar kartu
+    if (widthDp > 0) box.add(View(this), w = dp(1), h = 0, weight = 1f)
     val foot = hbox()
     foot.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
     if (n.pinned) {
