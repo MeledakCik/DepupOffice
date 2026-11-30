@@ -163,6 +163,9 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
 
     private val mergesInView = ArrayList<CellRange>()
 
+    /** Tata letak sel teks terbungkus (gaya sel di-intern, jadi identitasnya stabil). */
+    private val wrapCache = android.util.LruCache<String, StaticLayout>(256)
+
     override fun onDraw(canvas: Canvas) {
         metrics()
         val sh = sheet
@@ -283,7 +286,11 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
         if (st.wrap) {
             canvas.clipRect(x, y, x + cw, y + rh)
             val la = when (align) { HAlign.CENTER -> Layout.Alignment.ALIGN_CENTER; HAlign.RIGHT -> Layout.Alignment.ALIGN_OPPOSITE; else -> Layout.Alignment.ALIGN_NORMAL }
-            val sl = StaticLayout.Builder.obtain(text, 0, text.length, cellP, inner.toInt().coerceAtLeast(1)).setAlignment(la).build()
+            val w = inner.toInt().coerceAtLeast(1)
+            val k = "$text\u0000$w\u0000${System.identityHashCode(st)}\u0000${la.ordinal}\u0000${cellP.textSize}"
+            // tata letak teks terbungkus disimpan: dulu dibuat ulang tiap frame untuk tiap sel terbungkus yang tampak
+            val sl = wrapCache.get(k) ?: StaticLayout.Builder.obtain(text, 0, text.length, cellP, w).setAlignment(la).build()
+                .also { wrapCache.put(k, it) }
             canvas.translate(x + textPad, y + max(textPad / 2, (rh - sl.height) / 2f))
             sl.draw(canvas)
             canvas.restore()

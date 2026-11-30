@@ -298,6 +298,10 @@ class MainActivity : AppCompatActivity(), ThemeFade.Host {
         override fun run() {
             if (isFinishing || isDestroyed) return
             if (busy()) { content.postDelayed(this, 300L); return }
+            // data lobi tidak berubah sejak halaman dibangun → tidak membangun ulang (hemat CPU/baterai, tanpa
+            // sendatan sesaat setiap kembali ke aplikasi); sampul dokumen tetap diperiksa versinya di latar
+            val sig = dataSig()
+            if (pages[tab] != null && sig == builtSig) { refreshContinueBar(); Thumbs.refresh(); return }
             render()
         }
     }
@@ -889,8 +893,21 @@ class MainActivity : AppCompatActivity(), ThemeFade.Host {
      * Data halaman yang sedang tampil berubah: bangun ulang & gantikan tanpa kedip (versi baru menebal di atas versi
      * lama, posisi gulir — termasuk korsel — dipertahankan). Halaman tab lain ditandai basi.
      */
+    /** Sidik data yang ditampilkan lobi: setelan (riwayat, sematan, catatan …), hasil olahan, brankas, catatan, jam. */
+    private var builtSig: String? = null
+
+    private fun dataSig(): String {
+        fun newest(d: File?): Long = d?.listFiles()?.maxOfOrNull { it.lastModified() } ?: 0L
+        val prefs = newest(File(applicationInfo.dataDir, "shared_prefs"))
+        val out = Files.outFiles(this).let { "${it.size}:${it.maxOfOrNull { f -> f.lastModified() } ?: 0L}" }
+        val notes = File(filesDir, "notes.json").lastModified()
+        val hour = System.currentTimeMillis() / 3_600_000L   // "2 jam lalu", salam pagi/siang ikut segar
+        return "$prefs|$out|$notes|${Vault.list(this).size}|$hour"
+    }
+
     private fun render() {
         if (!::content.isInitialized) return
+        builtSig = dataSig()
         val t = tab
         val old = pages[t]
         val s = buildPage(t)

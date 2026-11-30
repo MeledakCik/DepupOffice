@@ -71,6 +71,7 @@ object Thumbs {
         // di atas ikon, di bawah label jenis berkas
         cover.addView(iv, minOf(1, cover.childCount), FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         lastKey[uri]?.let { mem.get(it) }?.let { iv.setImageBitmap(it) }
+        synchronized(live) { live.removeAll { it.iv.get() == null }; live.add(Live(java.lang.ref.WeakReference(iv), uri, mime, name)) }
         val app = cover.context.applicationContext
         exec.execute {
             val bmp = get(app, uri, mime, name)
@@ -80,6 +81,22 @@ object Thumbs {
                 if (cur === bmp) return@post
                 iv.setImageBitmap(bmp)
                 if (cur == null && Motion.on() && iv.isAttachedToWindow) { iv.alpha = 0f; iv.animate().alpha(1f).setDuration(Motion.FAST).start() }
+            }
+        }
+    }
+
+    private class Live(val iv: java.lang.ref.WeakReference<ImageView>, val uri: String, val mime: String, val name: String)
+    private val live = java.util.Collections.synchronizedList(ArrayList<Live>())
+
+    /** Periksa ulang sampul yang sedang tampil (berkas bisa diubah aplikasi lain): yang berubah diganti. */
+    fun refresh() {
+        val l = synchronized(live) { live.removeAll { it.iv.get()?.isAttachedToWindow != true }; live.toList() }
+        for (e in l) {
+            val iv = e.iv.get() ?: continue
+            val app = iv.context.applicationContext
+            exec.execute {
+                val bmp = get(app, e.uri, e.mime, e.name) ?: return@execute
+                main.post { if (iv.tag == e.uri && (iv.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap !== bmp) iv.setImageBitmap(bmp) }
             }
         }
     }
