@@ -203,10 +203,10 @@ class MainActivity : AppCompatActivity(), ThemeFade.Host {
         (sv?.getChildAt(0))?.shiftIn(dyDp = 16, duration = dur)   // isi sudah utuh di balik layar pembuka, hanya bergeser naik
         listOfNotNull(glass?.bottomBar, glass?.miniBar?.takeIf { it.visibility == View.VISIBLE }).forEach { b ->
             b.animate().cancel()
-            b.translationY = dp(24).toFloat()
-            // kaca digambar ulang tiap frame selama naik: isi buram di dalamnya tetap selaras dengan layar
-            b.animate().translationY(0f).setStartDelay(0).setDuration(dur).setInterpolator(Motion.STANDARD)
-                .setUpdateListener { b.invalidate() }.start()
+            // pegas yang sama dengan isi (satu kurva); kaca digambar ulang tiap frame agar isi buramnya selaras
+            val sp = ViewSprings.of(b)
+            sp.onFrame = { b.invalidate() }
+            sp.to(sp.ty, 0f, ViewSprings.stiffnessFor(dur), Springs.Z_SHIFT, from = dp(24).toFloat())
         }
     }
 

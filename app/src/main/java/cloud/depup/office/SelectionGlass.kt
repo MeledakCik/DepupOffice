@@ -122,29 +122,32 @@ object SelectionGlass {
 
         val lp = FrameLayout.LayoutParams(w, h, Gravity.TOP or Gravity.START).apply { leftMargin = 0; topMargin = 0 }
         if (!existing) {
+            ViewSprings.peek(surface)?.finish()
             surface.translationX = x; surface.translationY = y
             sc.addFloating(surface, lp)
             cap = surface; owner = anchor
             if (Motion.on()) {
                 // kaca mewujud ala Liquid Glass (pembiasan & blur tumbuh dari nol) sambil membesar dengan pegas
                 surface.materializeNow(0f); lr.alpha = 0f
-                surface.scaleX = 0.88f; surface.scaleY = 0.88f
                 surface.pivotX = w / 2f; surface.pivotY = if (y > r.top) 0f else h.toFloat()
                 sc.holdWhole(Motion.SPRING_MS + 200L)
-                surface.animate().scaleX(1f).scaleY(1f).setDuration(Motion.SPRING_MS).setInterpolator(Motion.SPRING).start()
+                val sp = ViewSprings.of(surface)
+                sp.to(sp.sc, 1f, Springs.K_BOING, 0.6f, from = 0.88f)
                 surface.materializeTo(1f, Motion.MED + 120L, Motion.STANDARD, lr)
             }
         } else {
             surface.layoutParams = lp
             owner = anchor
             surface.animate().cancel()
-            surface.alpha = 1f; surface.scaleX = 1f; surface.scaleY = 1f
+            surface.alpha = 1f
             surface.materializeNow(1f); lr.alpha = 1f
-            // sudah tampil: meluncur ke posisi baru (kata → kalimat, pindah paragraf)
-            if (Motion.on()) {
-                sc.holdWhole(Motion.SPRING_SOFT_MS + 200L)
-                surface.animate().translationX(x).translationY(y).setDuration(Motion.SPRING_SOFT_MS).setInterpolator(Motion.SPRING_SOFT).start()
-            } else { surface.translationX = x; surface.translationY = y }
+            // sudah tampil: meluncur ke posisi baru (kata → kalimat, pindah paragraf). Pegas di-RETARGET: bila menu
+            // masih bergerak / mengecil, kecepatannya terbawa — tidak melompat atau mulai ulang.
+            val sp = ViewSprings.of(surface)
+            if (Motion.on()) sc.holdWhole(Motion.SPRING_SOFT_MS + 200L)
+            sp.to(sp.sc, 1f, Springs.K_BOING, 0.6f)
+            sp.to(sp.tx, x, Springs.K_SHIFT, Springs.Z_SHIFT)
+            sp.to(sp.ty, y, Springs.K_SHIFT, Springs.Z_SHIFT)
         }
     }
 
@@ -159,8 +162,9 @@ object SelectionGlass {
         if (!Motion.on() || sc == null) { gone(); return }
         sc.holdWhole(Motion.FAST + 200L)
         c.animate().cancel()
-        // kaca melebur (kebalikan mewujud) sambil mengecil sedikit
-        c.animate().scaleX(0.94f).scaleY(0.94f).setDuration(Motion.FAST + 60L).setInterpolator(Motion.EXIT).start()
+        // kaca melebur (kebalikan mewujud) sambil mengecil sedikit — pegas, jadi menyambung dari gerak yang sedang jalan
+        val sp = ViewSprings.of(c)
+        sp.to(sp.sc, 0.94f, 700f, 1f)
         c.materializeTo(0f, Motion.FAST + 60L, Motion.EXIT, c.getChildAt(0)) { gone() }
         c.postDelayed({ gone() }, Motion.FAST + 200L)
     }
