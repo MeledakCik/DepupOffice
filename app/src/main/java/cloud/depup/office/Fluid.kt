@@ -151,11 +151,17 @@ class PillIndicator(private val host: View) {
             now.left -= dx; now.right += dx; now.top -= dx; now.bottom += dx
         }
         if (host.width > 0) {
-            // mode meletup: lensa yang diseret boleh menonjol keluar ujung bilah (seperti desain)
             if (!pop && now.left < edge) now.left = edge
             if (!pop && now.right > host.width - edge) now.right = host.width - edge
             if (!pop && now.top < 0f) now.top = 0f
             if (!pop && now.bottom > host.height) now.bottom = host.height.toFloat()
+            if (pop) {
+                // mentok di ujung: lensa boleh keluar dari samping navigasi SEJAUH ia keluar dari atas/bawahnya
+                // (jarak sama di semua sisi, seperti desain) — digeser utuh, tidak dipipihkan, tidak "bablas"
+                val ov = max(0f, (now.height() - host.height) / 2f)
+                if (now.left < -ov) now.offset(-ov - now.left, 0f)
+                if (now.right > host.width + ov) now.offset(host.width + ov - now.right, 0f)
+            }
         }
         return now
     }
