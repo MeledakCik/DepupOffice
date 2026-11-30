@@ -136,7 +136,9 @@ class ParaEdit(ctx: Context, private val host: DocEditorActivity) : androidx.app
 
     internal val blink: Runnable = object : Runnable {
         override fun run() {
-            if (!isFocused || !isAttachedToWindow) return
+            // jendela tak berfokus (aplikasi di latar / layar mati / dialog): berhenti berkedip — tidak membangunkan
+            // thread UI tiap ±0,5 dtk tanpa ada yang melihat; dilanjutkan lagi di onWindowFocusChanged
+            if (!isFocused || !isAttachedToWindow || !hasWindowFocus()) return
             caretOn = !caretOn
             fadeCaret(if (caretOn) 1f else 0f)
             postDelayed(this, if (caretOn) 530L else 380L)
@@ -751,6 +753,12 @@ class ParaEdit(ctx: Context, private val host: DocEditorActivity) : androidx.app
         SelectionKit.refresh()       // pegangan mengikuti (seleksi lepas → pegangan seleksi tidak digambar)
         wakeCaret()
         if (::para.isInitialized && !suppress) { lastChange = android.os.SystemClock.uptimeMillis(); host.onSel(this) }
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (hasWindowFocus && isFocused) { caretOn = true; caretA = 1f; removeCallbacks(blink); postDelayed(blink, 530); invalidate() }
+        else if (!hasWindowFocus) removeCallbacks(blink)
     }
 
     override fun onFocusChanged(focused: Boolean, direction: Int, previouslyFocusedRect: android.graphics.Rect?) {
