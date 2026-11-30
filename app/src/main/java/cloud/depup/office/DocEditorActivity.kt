@@ -170,6 +170,8 @@ class DocEditorActivity : AppCompatActivity() {
     private val imgCache = object : android.util.LruCache<String, Bitmap>((Runtime.getRuntime().maxMemory() / 8).coerceIn(8L shl 20, 48L shl 20).toInt()) {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount
     }
+    /** Memori menipis / aplikasi ke latar: bitmap gambar dilepas (dibaca ulang saat dibutuhkan lagi). */
+    private val trimImages: () -> Unit = { runOnUiThread { imgCache.evictAll() } }
     /** Gambar yang memang tidak bisa dibaca (tidak dicoba ulang tiap render). */
     private val imgFailed = HashSet<String>()
     private var printView: WebView? = null
@@ -189,6 +191,7 @@ class DocEditorActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Perf.onTrim(trimImages)
         Theme.apply(this)
         // Membaca & mengurai .docx bisa makan waktu (dokumen puluhan halaman) — dikerjakan di latar,
         // layar memuat tampil seketika alih-alih aplikasi terlihat membeku.
@@ -637,6 +640,7 @@ class DocEditorActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        Perf.removeTrim(trimImages)
         DocDrafts.markLive(draftId, false)
         if (isFinishing) DocDrafts.clear(this, draftId)
         guard.disable()

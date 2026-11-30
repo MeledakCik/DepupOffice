@@ -134,8 +134,9 @@ class MainActivity : AppCompatActivity(), ThemeFade.Host {
                 }
             }
             // layar pembuka memudar sementara isi beranda & navigasi naik bersama ke tempatnya (satu gerakan)
-            splash.postDelayed({ intro(); splash.animate().alpha(0f).setDuration(Motion.MED).setInterpolator(Motion.STANDARD).withEndAction { finishSplash() }.start() }, 550L)
-            splash.postDelayed({ finishSplash() }, 1200L)   // pengaman bila animasi tidak selesai
+            // ditahan 250 ms (dulu 550 ms): cukup untuk terlihat sebagai peralihan, Beranda bisa dipakai ±0,3 dtk lebih cepat
+            splash.postDelayed({ intro(); splash.animate().alpha(0f).setDuration(Motion.MED).setInterpolator(Motion.STANDARD).withEndAction { finishSplash() }.start() }, 250L)
+            splash.postDelayed({ finishSplash() }, 900L)   // pengaman bila animasi tidak selesai
         } else {
             Theme.apply(this)
             window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(C.BG))
