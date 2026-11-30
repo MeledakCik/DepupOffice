@@ -363,11 +363,15 @@ open class GlassSurface(ctx: Context) : FrameLayout(ctx) {
      */
     private fun rimBlur(): Float {
         val d = resources.displayMetrics.density
-        if (Perf.low || GlassPerf.level >= 1 || radius < 6f * d) return -1f
+        if (Perf.low || GlassPerf.level >= 1) return -1f
         // Setelan blur di atas bawaan → tepi ikut makin buram; blur maksimal = seluruh kaca buram rata (tanpa tepi
         // bening), jadi pilihan "blur maksimal" benar-benar maksimal sampai ke pinggir.
         val more = ((Glass.blurAmt - Glass.DEFAULT) / (1f - Glass.DEFAULT)).coerceIn(0f, 1f)
-        val r = min(radius * 0.3f, 5f * d) + (radius - min(radius * 0.3f, 5f * d)) * more
+        // Blur kecil (≤ 6 dp) = satu lapisan rata. Dulu di 6 dp tepi langsung melompat ke blur ringan (penggeser
+        // 16% → 17%: pinggiran kapsul mendadak tajam, tengah tetap buram); kini tepi berpindah bertahap antara 6–12 dp.
+        val small = ((12f * d - radius) / (6f * d)).coerceIn(0f, 1f)
+        val base = min(radius * 0.3f, 5f * d)
+        val r = base + (radius - base) * max(more, small)
         return if (r >= radius * 0.95f) -1f else r
     }
 
