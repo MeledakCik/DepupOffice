@@ -676,9 +676,10 @@ fun Context.actionRow(
         isFocusable = true
         contentDescription = if (sub.isBlank()) title else "$title. $sub"
         setOnClickListener { onClick() }
-        springPress(0.975f)
     }
-    r.add(iconBadge(iconRes, tint, tintBg, 12), w = dp(40), h = dp(40))
+    val badge = iconBadge(iconRes, tint, tintBg, 12)
+    r.springPress(0.975f, badge)
+    r.add(badge, w = dp(40), h = dp(40))
     val col = vbox()
     col.add(tv(title, 16f, C.TEXT, true).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END })
     if (sub.isNotBlank()) col.add(tv(sub, 13f, C.MUTED).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }, top = 2)
@@ -752,7 +753,6 @@ fun Context.tile(
     val box = vbox(14)
     box.background = rippleCard(16)
     box.minimumHeight = dp(132)
-    box.springPress(0.97f)
     box.isClickable = true
     box.isFocusable = true
     box.contentDescription = listOfNotNull(title, sub, tag).joinToString(". ")
@@ -761,7 +761,9 @@ fun Context.tile(
     val head = LinearLayout(ctx)
     head.orientation = LinearLayout.HORIZONTAL
     head.gravity = Gravity.CENTER_VERTICAL
-    head.add(iconBadge(iconRes, tint, tintBg, 12, 22), w = dp(42), h = dp(42))
+    val badge = iconBadge(iconRes, tint, tintBg, 12, 22)
+    box.springPress(0.97f, badge)
+    head.add(badge, w = dp(42), h = dp(42))
     head.add(View(ctx), w = 0, h = dp(1), weight = 1f)
     if (tag != null) {
         val muted = tagFg == C.MUTED

@@ -478,6 +478,7 @@ class NoteEditActivity : AppCompatActivity() {
         val at = maxOf(0, minOf(et.selectionStart, et.selectionEnd))
         fun paint(v: View?, on: Boolean) {
             v ?: return
+            if (on && !v.isActivated && v.isShown) v.boing(0.8f)   // tombol menyala: memantul kecil
             v.background = rippleBg(100, if (on) C.PRIMARY_C else null)
             v.isActivated = on
             (v as? TextView)?.setTextColor(if (on) C.PRIMARY else C.TEXT)
@@ -574,7 +575,7 @@ class NoteEditActivity : AppCompatActivity() {
         row.add(et, w = 0, weight = 1f)
         row.add(del, w = dp(44), h = dp(44))
         val r = Row(item, row, box, et, del)
-        box.setOnClickListener { toggleItem(r) }
+        box.setOnClickListener { toggleItem(r); box.boing(if (r.item.done) 0.6f else 0.8f) }
         del.setOnClickListener { removeRow(r) }
         et.onBackAtStart = { backAtStart(r) }
         et.setOnEditorActionListener { _, action, ev ->
