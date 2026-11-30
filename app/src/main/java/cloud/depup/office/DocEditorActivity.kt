@@ -358,9 +358,6 @@ class DocEditorActivity : AppCompatActivity() {
         root.add(statusBar().also { statusBarV = it })
         val screen = Glass.scaffold(root)
         glass = screen as? GlassScaffold
-        // bilah atas editor (judul, tab pita, alat) = kaca penuh seperti navigasi bawah, bukan blur progresif yang
-        // memudar putih: isi dokumen tetap tampak samar & terbias di belakangnya
-        glass?.topBar?.fade = false
         setContentView(screen)
         // dari layar "Membuka dokumen…" ke editor: halaman bergeser naik sedikit ke tempatnya, bukan berkedip
         pageCard.glide(0, Motion.SHIFT_DP + 2)

@@ -1553,8 +1553,8 @@ class MainActivity : AppCompatActivity(), ThemeFade.Host {
             setPadding(0, 0, dp(12), 0)
             tappable("Kembalikan tampilan kaca bawaan") {
                 haptic(this)
-                tone.progress = 50; blur.progress = 50
-                Glass.setLook(this@MainActivity, Glass.DEFAULT, Glass.DEFAULT, save = true)
+                tone.progress = 50; blur.progress = (Glass.BLUR_DEFAULT * 100).toInt()
+                Glass.setLook(this@MainActivity, Glass.DEFAULT, Glass.BLUR_DEFAULT, save = true)
             }
         }, w = WRAP, top = 4)
         return box

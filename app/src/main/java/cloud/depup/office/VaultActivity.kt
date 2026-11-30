@@ -147,7 +147,21 @@ class VaultActivity : AppCompatActivity() {
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
         tmpDir().deleteRecursively()
         holder = vbox(18)
-        setContentView(ScrollView(this).apply { setBackgroundColor(C.BG); addView(holder) })
+        // bilah atas kaca (sama dengan alat lain): kembali + judul + keterangan langkah; isi bergulir di belakangnya
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(C.BG) }
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+        }
+        bar.add(icon(R.drawable.ic_back, C.TEXT, 24).asButton("Kembali").apply { setOnClickListener { finish() } }, w = dp(48), h = dp(48))
+        val c = vbox()
+        c.add(tv("Vault Brankas", 18f, C.TEXT, true))
+        barSub = tv("", 12f, C.MUTED)
+        c.add(barSub)
+        bar.add(c, w = 0, weight = 1f, side = 8)
+        root.add(bar)
+        root.add(ScrollView(this).apply { addView(holder) }, h = 0, weight = 1f)
+        setContentView(Glass.scaffold(root))
         if (Vault.hasPin(this)) showLogin() else showCreate()
     }
 
@@ -156,15 +170,11 @@ class VaultActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
+    private lateinit var barSub: android.widget.TextView
+
     private fun header(sub: String) {
         holder.removeAllViews()
-        val h = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL }
-        h.add(icon(R.drawable.ic_back, C.TEXT, 24).asButton("Kembali").apply { setOnClickListener { finish() } }, w = dp(48), h = dp(48))
-        val c = vbox()
-        c.add(tv("Vault Brankas", 20f, C.TEXT, true))
-        c.add(tv(sub, 12f, C.MUTED))
-        h.add(c, w = 0, weight = 1f)
-        holder.add(h, top = 8)
+        barSub.text = sub
     }
 
     private fun showCreate() {
@@ -244,7 +254,7 @@ class VaultActivity : AppCompatActivity() {
             authenticateBiometric()
         }, w = 0, weight = 1.2f, side = 8)
         holder.add(row, top = 14)
-        holder.cascadeIn(dyDp = 14, skip = 1)
+        holder.cascadeIn(dyDp = 14, skip = 0)
     }
 
     private val rowOf = HashMap<File, android.view.View>()
@@ -263,7 +273,7 @@ class VaultActivity : AppCompatActivity() {
             rowOf[f] = r
             holder.add(r, top = 10)
         }
-        if (enter) holder.cascadeIn(dyDp = 16, skip = 1)
+        if (enter) holder.cascadeIn(dyDp = 16, skip = 0)
     }
 
     private fun addFiles(list: List<Uri>) {
