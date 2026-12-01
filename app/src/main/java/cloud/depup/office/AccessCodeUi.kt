@@ -33,7 +33,7 @@ object AccessCodeUi {
     }
 
     /** Kolom kode akses yang sudah terisi kode acak; guru boleh menggantinya. */
-    fun codeField(a: Activity, initial: String): EditText = EditText(a).apply {
+    fun codeField(a: Activity, initial: String): EditText = EditText(a).glassMenu().apply {
         setText(initial)
         hint = "Kode akses (min. ${SecurePackage.MIN_CODE_LENGTH} karakter)"
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
@@ -66,7 +66,7 @@ object AccessCodeUi {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f)
             typeface = android.graphics.Typeface.MONOSPACE
             gravity = Gravity.CENTER
-            setTextIsSelectable(true)
+            setTextIsSelectable(true); glassMenu()
             setPadding(0, px(a, 16), 0, px(a, 8))
         })
         box.addView(text(a, "Dokumen bisa dibuka di DepUp Office Android maupun iPhone dengan kode ini.", 12f))

@@ -2854,7 +2854,7 @@ class MainActivity : AppCompatActivity(), ThemeFade.Host {
                 textSize = 14f
                 setTextColor(C.TEXT)
                 typeface = Fonts.body(this@MainActivity)
-                setTextIsSelectable(true)
+                setTextIsSelectable(true); glassMenu()
             }, top = 8)
             box.add(c, top = if (results.indexOf(result) == 0) 6 else 8)
         }

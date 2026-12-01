@@ -76,6 +76,17 @@ object SelectionKit {
         o.invalidate()
     }
 
+    /**
+     * Fokus pindah ke paragraf lain tetapi seleksinya tetap sama (seleksi lintas paragraf): pegangan tetap tampil,
+     * kini milik [p]. Dipanggil SEBELUM [p] mengambil fokus, supaya paragraf lama yang kehilangan fokus tidak
+     * menyembunyikannya.
+     */
+    fun retarget(p: ParaEdit) {
+        if (mode == NONE || para === p) return
+        para = p
+        overlay?.invalidate()
+    }
+
     /** Sembunyikan semua pegangan & loupe. [only] = hanya bila milik paragraf ini. */
     fun hide(only: ParaEdit? = null) {
         if (only != null && para !== only) return
@@ -136,25 +147,36 @@ object SelectionKit {
     /** Butir & garis pegangan dalam koordinat scaffold — dihitung tiap kali digambar. */
     private class Knobs(val ax: Float, val aTop: Float, val aBot: Float, val bx: Float, val bTop: Float, val bBot: Float)
 
-    private fun knobs(sc: View): Knobs? {
-        val p = para ?: return null
-        if (!p.isAttachedToWindow || !p.isFocused) return null
-        val l = p.layout ?: return null
-        val n = p.text?.length ?: 0
-        val a = p.selectionStart.coerceIn(0, n); val b = p.selectionEnd.coerceIn(0, n)
-        if (mode == SELECT && a == b) return null
+    /** Titik [off] di paragraf [p] dalam koordinat scaffold: x, atas baris, bawah baris (NaN bila tak tergambar). */
+    private fun posIn(p: ParaEdit, off: Int, sc: View): FloatArray {
+        val l = p.layout
+        if (l == null || !p.isAttachedToWindow) return floatArrayOf(Float.NaN, Float.NaN, Float.NaN)
+        val o = off.coerceIn(0, p.text?.length ?: 0)
         val m = localToSc(p, sc)
         val ox = (p.totalPaddingLeft - p.scrollX).toFloat(); val oy = (p.totalPaddingTop - p.scrollY).toFloat()
         val cw = 2f * p.resources.displayMetrics.density       // lebar kursor ParaEdit
-        fun pos(off: Int): FloatArray {
-            val line = l.getLineForOffset(off)
-            var x = l.getPrimaryHorizontal(off) + ox
-            // butir kursor sejajar garis kursor yang digeser masuk di tepi paragraf (lihat ParaEdit.drawCaret)
-            if (mode == CARET) x = x.coerceIn(cw / 2f, maxOf(cw / 2f, p.width - cw / 2f))
-            val t = map(m, x, l.getLineTop(line) + oy); val bt = map(m, x, l.getLineBottom(line) + oy)
-            return floatArrayOf(t[0], t[1], bt[1])
+        val line = l.getLineForOffset(o)
+        var x = l.getPrimaryHorizontal(o) + ox
+        // butir kursor sejajar garis kursor yang digeser masuk di tepi paragraf (lihat ParaEdit.drawCaret)
+        if (mode == CARET) x = x.coerceIn(cw / 2f, maxOf(cw / 2f, p.width - cw / 2f))
+        val t = map(m, x, l.getLineTop(line) + oy); val bt = map(m, x, l.getLineBottom(line) + oy)
+        return floatArrayOf(t[0], t[1], bt[1])
+    }
+
+    private fun knobs(sc: View): Knobs? {
+        val p = para ?: return null
+        if (!p.isAttachedToWindow || !p.isFocused) return null
+        // seleksi lintas paragraf: tiap ujung dihitung di paragrafnya sendiri
+        val ends = if (mode == SELECT) p.host.spanEnds() else null
+        if (ends != null) {
+            val s = posIn(ends.a, ends.ao, sc); val e = posIn(ends.b, ends.bo, sc)
+            return Knobs(s[0], s[1], s[2], e[0], e[1], e[2])
         }
-        val s = pos(minOf(a, b)); val e = pos(maxOf(a, b))
+        if (p.layout == null) return null
+        val n = p.text?.length ?: 0
+        val a = p.selectionStart.coerceIn(0, n); val b = p.selectionEnd.coerceIn(0, n)
+        if (mode == SELECT && a == b) return null
+        val s = posIn(p, minOf(a, b), sc); val e = posIn(p, maxOf(a, b), sc)
         return Knobs(s[0], s[1], s[2], e[0], e[1], e[2])
     }
 
@@ -166,6 +188,8 @@ object SelectionKit {
         private val r = 6f * d
         private var grab = 0          // 0 tidak ada, 1 awal, 2 akhir, 3 kursor
         private var fixed = 0         // ujung seleksi yang diam saat menggeser
+        private var fixedEd: ParaEdit? = null   // paragraf ujung yang diam (seleksi bisa melintas ke paragraf lain)
+        private var dragFrom: ParaEdit? = null  // paragraf pemegang pegangan saat mulai digeser
         private var grabDy = 0f
 
         private val scrollL = ViewTreeObserver.OnScrollChangedListener { if (mode != NONE) invalidate() }
@@ -197,10 +221,15 @@ object SelectionKit {
             val s = appear
             bar.color = C.ACCENT
             if (mode == SELECT) {
-                c.drawLine(k.ax, k.aTop, k.ax, k.aBot, bar)
-                c.drawLine(k.bx, k.bTop, k.bx, k.bBot, bar)
-                bead(c, k.ax, k.aTop - r * 0.6f, s * (if (grab == 1) 1.25f else 1f))
-                bead(c, k.bx, k.bBot + r * 0.6f, s * (if (grab == 2) 1.25f else 1f))
+                // ujung yang paragrafnya sedang tidak tergambar (jauh di luar layar) dilewati
+                if (!k.ax.isNaN()) {
+                    c.drawLine(k.ax, k.aTop, k.ax, k.aBot, bar)
+                    bead(c, k.ax, k.aTop - r * 0.6f, s * (if (grab == 1) 1.25f else 1f))
+                }
+                if (!k.bx.isNaN()) {
+                    c.drawLine(k.bx, k.bTop, k.bx, k.bBot, bar)
+                    bead(c, k.bx, k.bBot + r * 0.6f, s * (if (grab == 2) 1.25f else 1f))
+                }
             } else if (mode == CARET) {
                 bead(c, k.ax, k.aBot + r * 1.1f, s * (if (grab == 3) 1.25f else 1f))
             }
@@ -224,7 +253,15 @@ object SelectionKit {
                     if (grab == 0) return false            // bukan pegangan: sentuhan diteruskan ke isi
                     // jari menyentuh butir; yang dipindah adalah titik di tengah baris → simpan selisihnya
                     grabDy = when (grab) { 1 -> (k.aTop + k.aBot) / 2f - e.y; 2 -> (k.bTop + k.bBot) / 2f - e.y; else -> (k.aTop + k.aBot) / 2f - e.y }
-                    fixed = if (grab == 1) maxOf(p.selectionStart, p.selectionEnd) else minOf(p.selectionStart, p.selectionEnd)
+                    val ends = if (mode == SELECT) p.host.spanEnds() else null
+                    if (ends != null) {
+                        fixedEd = if (grab == 1) ends.b else ends.a
+                        fixed = if (grab == 1) ends.bo else ends.ao
+                    } else {
+                        fixedEd = p
+                        fixed = if (grab == 1) maxOf(p.selectionStart, p.selectionEnd) else minOf(p.selectionStart, p.selectionEnd)
+                    }
+                    dragFrom = p
                     main.removeCallbacks(caretTimeout)
                     p.handleDragging(true)
                     parent?.requestDisallowInterceptTouchEvent(true)
@@ -235,17 +272,26 @@ object SelectionKit {
                 MotionEvent.ACTION_MOVE -> {
                     if (grab == 0) return false
                     val sc = parent as? View ?: return true
-                    val inv = Matrix(); localToSc(p, sc).invert(inv)
+                    // pegangan seleksi boleh ditarik ke paragraf lain (seleksi lintas paragraf); kursor tetap di paragrafnya
+                    val fe = fixedEd ?: p
+                    val tgt = if (grab == 3) p else p.host.editorAt(fe, sc, e.x, e.y + grabDy) ?: fe
+                    val inv = Matrix(); localToSc(tgt, sc).invert(inv)
                     val pt = map(inv, e.x, e.y + grabDy)
-                    val off = p.getOffsetForPosition(pt[0], pt[1])
+                    val off = tgt.getOffsetForPosition(pt[0], pt[1])
                     if (grab == 3) p.setSelection(off)
-                    else if (off != fixed) p.setSelection(minOf(fixed, off), maxOf(fixed, off))
+                    else if (tgt === fe) {
+                        if (p.host.spanActive()) p.host.clearSpan()
+                        if (!fe.isFocused) { retarget(fe); fe.requestFocus() }
+                        if (off != fixed) fe.setSelection(minOf(fixed, off), maxOf(fixed, off))
+                    } else p.host.setSpan(fe, fixed, tgt, off)
+                    // pemegang fokus yang baru juga dalam keadaan "digeser" (menu kaca menunggu jari lepas)
+                    para?.let { if (!it.dragging) it.handleDragging(true) }
                     // loupe mengikuti jari mendatar, tegak dikunci ke tengah baris teks
-                    val l = p.layout
+                    val l = tgt.layout
                     if (l != null) {
                         val line = l.getLineForOffset(off)
-                        val cy = (l.getLineTop(line) + l.getLineBottom(line)) / 2f + p.totalPaddingTop - p.scrollY
-                        showLoupe(p, pt[0], cy)
+                        val cy = (l.getLineTop(line) + l.getLineBottom(line)) / 2f + tgt.totalPaddingTop - tgt.scrollY
+                        showLoupe(tgt, pt[0], cy)
                     }
                     invalidate()
                     return true
@@ -255,6 +301,9 @@ object SelectionKit {
                     val was = grab
                     grab = 0
                     hideLoupe()
+                    // fokus bisa sudah pindah selama menggeser: paragraf awal dilepas diam-diam, menu milik pemegang fokus
+                    dragFrom?.let { if (it !== p) it.handleDragging(false, quiet = true) }
+                    dragFrom = null; fixedEd = null
                     p.handleDragging(false)
                     if (was == 3) main.postDelayed(caretTimeout, 4000)
                     invalidate()

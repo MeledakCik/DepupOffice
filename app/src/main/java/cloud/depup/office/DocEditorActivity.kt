@@ -1177,6 +1177,7 @@ class DocEditorActivity : AppCompatActivity() {
     private fun renderAll(focus: EPara? = null, focusPos: Int = -1) {
         val gen = ++renderGen
         flushRender = null
+        clearSpan()
         pageBox.removeAllViews()
         rows.clear(); owners.clear()
         current = null
@@ -1520,6 +1521,280 @@ class DocEditorActivity : AppCompatActivity() {
         rows[p]?.editor?.let { current = it; refreshTools() }
     }
 
+
+    // =========================================================================================
+    // Seleksi lintas paragraf. Tiap paragraf adalah kolom teks sendiri, dan seleksi bawaan Android hanya bisa hidup
+    // di satu kolom — dulu seleksi berhenti di batas paragraf. Kini rentang [Span] milik editor: tiap paragraf yang
+    // tercakup menyorot bagiannya ([ParaEdit.spanLight]), pegangan [SelectionKit] menempel di kedua ujungnya, dan
+    // Potong / Salin / Tempel / ketikan bekerja pada seluruh rentang. Fokus (papan ketik) dipegang paragraf awal.
+    // Rentang tidak keluar dari wadahnya: isi dokumen utama, atau satu sel tabel.
+    // =========================================================================================
+    private class Span(val owner: Owner, val a: EPara, val ao: Int, val b: EPara, val bo: Int)
+
+    private var span: Span? = null
+    private val spanLit = ArrayList<ParaEdit>()
+    /** Seleksi sedang dipasang oleh kode (perubahan kursor di paragraf awal bukan dari pengguna). */
+    var spanSetting = false; private set
+    /** Perintah yang berjalan tidak melepas seleksi lintas paragraf (format untuk seluruh rentang). */
+    private var keepSpan = false
+
+    fun spanActive() = span != null
+
+    fun spanEnds(): SelEnds? {
+        val s = span ?: return null
+        val ea = rows[s.a]?.editor ?: return null
+        val eb = rows[s.b]?.editor ?: return null
+        return SelEnds(ea, s.ao, eb, s.bo)
+    }
+
+    /** [x] terletak sebelum [y] dalam urutan dokumen (wadah yang sama). */
+    fun isBefore(x: ParaEdit, y: ParaEdit): Boolean {
+        val o = owners[x.para] ?: return false
+        return o.list.indexOf(x.para) < o.list.indexOf(y.para)
+    }
+
+    /**
+     * Paragraf (sewadah dengan [from]) di bawah titik [sx],[sy] koordinat scaffold [sc] — yang terdekat secara tegak
+     * bila titik jatuh di sela antarparagraf / di luar teks.
+     */
+    fun editorAt(from: ParaEdit, sc: View, sx: Float, sy: Float): ParaEdit? {
+        val o = owners[from.para] ?: return null
+        if (!o.box.isAttachedToWindow) return null
+        val m = SelectionKit.localToSc(o.box, sc)
+        val r = android.graphics.RectF()
+        var best: ParaEdit? = null
+        var bestD = Float.MAX_VALUE
+        for (blk in o.list) {
+            val p = blk as? EPara ?: continue
+            val row = rows[p] ?: continue
+            val v = row.root
+            if (v.parent !== o.box || v.visibility != View.VISIBLE || !row.editor.isAttachedToWindow) continue
+            r.set(v.left.toFloat(), v.top.toFloat(), v.right.toFloat(), v.bottom.toFloat())
+            r.offset(v.translationX, v.translationY)
+            m.mapRect(r)
+            val d = if (sy < r.top) r.top - sy else if (sy > r.bottom) sy - r.bottom else 0f
+            if (d < bestD) { bestD = d; best = row.editor }
+            if (d == 0f) break
+        }
+        return best
+    }
+
+    /** Pasang seleksi dari [fixed]/[fo] (ujung yang diam) sampai [moving]/[mo]. Paragraf yang sama → tidak berlaku. */
+    fun setSpan(fixed: ParaEdit, fo: Int, moving: ParaEdit, mo: Int) {
+        if (fixed === moving) return
+        val o = owners[fixed.para] ?: return
+        if (owners[moving.para] !== o) return
+        val i = o.list.indexOf(fixed.para); val j = o.list.indexOf(moving.para)
+        if (i < 0 || j < 0) return
+        val s = if (i < j) Span(o, fixed.para, fo.coerceIn(0, fixed.length()), moving.para, mo.coerceIn(0, moving.length()))
+        else Span(o, moving.para, mo.coerceIn(0, moving.length()), fixed.para, fo.coerceIn(0, fixed.length()))
+        span = s
+        paintSpan()
+        val ea = rows[s.a]?.editor ?: return
+        // fokus & kursor terlipat di awal rentang: ketikan menggantikan seluruh seleksi
+        spanSetting = true
+        try {
+            SelectionKit.retarget(ea)
+            if (!ea.isFocused) ea.requestFocus()
+            if (ea.selectionStart != s.ao || ea.selectionEnd != s.ao) ea.setSelection(s.ao)
+        } finally { spanSetting = false }
+        current = ea
+        SelectionKit.refresh()
+    }
+
+    fun clearSpan() {
+        if (span == null) return
+        span = null
+        paintSpan()
+        SelectionGlass.hide()
+        SelectionKit.refresh()
+    }
+
+    /** Jalankan [f] untuk tiap paragraf dalam rentang (termasuk paragraf sel tabel di antaranya) beserta bagiannya. */
+    private fun forSpan(s: Span, f: (p: EPara, from: Int, to: Int, last: Boolean) -> Unit) {
+        val i = s.owner.list.indexOf(s.a); val j = s.owner.list.indexOf(s.b)
+        if (i < 0 || j < i) return
+        for (k in i..j) when (val b = s.owner.list[k]) {
+            is EPara -> {
+                val n = rows[b]?.editor?.length() ?: b.text.length
+                f(b, if (b === s.a) s.ao.coerceIn(0, n) else 0, if (b === s.b) s.bo.coerceIn(0, n) else n, b === s.b)
+            }
+            is ETable -> b.rows.forEach { r -> r.cells.forEach { c -> c.paras.forEach { cp -> f(cp, 0, rows[cp]?.editor?.length() ?: cp.text.length, false) } } }
+            else -> {}
+        }
+    }
+
+    private fun paintSpan() {
+        val lit = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<ParaEdit, Boolean>())
+        span?.let { s ->
+            forSpan(s) { p, from, to, last ->
+                val ed = rows[p]?.editor ?: return@forSpan
+                ed.spanLight(from, to, !last)
+                lit.add(ed)
+            }
+        }
+        for (e in spanLit) if (e !in lit) e.spanLight(-1, -1, false)
+        spanLit.clear(); spanLit.addAll(lit)
+    }
+
+    /** Teks rentang (paragraf dipisah baris baru, sel tabel dipisah tab). */
+    private fun spanText(s: Span): String {
+        syncAll()
+        val sb = StringBuilder()
+        val i = s.owner.list.indexOf(s.a); val j = s.owner.list.indexOf(s.b)
+        var first = true
+        fun sep() { if (!first) sb.append('\n'); first = false }
+        for (k in i..j) when (val b = s.owner.list[k]) {
+            is EPara -> {
+                val t = b.text
+                val from = if (b === s.a) s.ao.coerceIn(0, t.length) else 0
+                val to = if (b === s.b) s.bo.coerceIn(from, t.length) else t.length
+                sep(); sb.append(t, from, to)
+            }
+            is ETable -> b.rows.forEach { r -> sep(); sb.append(r.cells.joinToString("\t") { c -> c.paras.joinToString(" ") { it.text } }) }
+            else -> {}
+        }
+        return sb.toString()
+    }
+
+    fun spanCopy(): Boolean {
+        val s = span ?: return false
+        if (secureMode) { secureBlocked(); return false }
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("DepUp", spanText(s)))
+        return true
+    }
+
+    fun spanCut() {
+        if (span == null) return
+        if (secureMode) { secureBlocked(); return }
+        if (spanCopy()) spanDelete()
+    }
+
+    /** Tempel: rentang dihapus dulu, lalu isi papan klip masuk di posisinya (baris baru → paragraf baru). */
+    fun spanPaste() {
+        if (span == null) return
+        val ea = spanEnds()?.a
+        if (!spanDelete()) return
+        (cur() ?: ea)?.onTextContextMenuItem(android.R.id.paste)
+    }
+
+    /**
+     * Hapus isi rentang: ujung awal & akhir digabung jadi satu paragraf, blok di antaranya dibuang. Satu langkah
+     * urungkan. false = tidak bisa (bagian terkunci).
+     */
+    fun spanDelete(): Boolean {
+        val s = span ?: return false
+        val o = s.owner
+        val i = o.list.indexOf(s.a); val j = o.list.indexOf(s.b)
+        if (i < 0 || j <= i) { clearSpan(); return false }
+        if (o.cell?.locked == true || (i + 1..j).any { (o.list[it] as? EPara)?.locked == true }) {
+            toast("Bagian ini memuat pemisah bagian dokumen — tidak bisa dihapus sekaligus"); return false
+        }
+        clearSpan()
+        SelectionKit.hide()
+        command {
+            syncAll()
+            val a = s.a; val b = s.b
+            val ao = s.ao.coerceIn(0, a.text.length); val bo = s.bo.coerceIn(0, b.text.length)
+            fun fm(p: EPara, from: Int, to: Int) = Array(to - from) { k -> p.fmts.getOrNull(from + k) ?: CharFmt.EMPTY }
+            // paragraf akhir berisi gambar/objek tidak digabung (posisi gambar terikat teksnya): hanya awalnya dipotong
+            val merge = b.images.isEmpty() && !b.hasObject && !b.locked
+            if (merge) {
+                a.text = a.text.substring(0, ao) + b.text.substring(bo)
+                a.fmts = fm(a, 0, ao) + fm(b, bo, b.text.length)
+            } else {
+                a.text = a.text.substring(0, ao); a.fmts = fm(a, 0, ao)
+                b.text = b.text.substring(bo); b.fmts = fm(b, bo, b.text.length + bo)
+            }
+            val last = if (merge) j else j - 1
+            for (k in last downTo i + 1) {
+                val blk = o.list.removeAt(k)
+                val v = (blk as? EPara)?.let { rows[it]?.root }
+                if (v != null && v.parent === o.box) o.box.removeView(v) else if (k < o.box.childCount) o.box.removeViewAt(k)
+                when (blk) {
+                    is EPara -> { rows.remove(blk); owners.remove(blk) }
+                    is ETable -> blk.rows.forEach { r -> r.cells.forEach { c -> c.paras.forEach { cp -> rows.remove(cp); owners.remove(cp) } } }
+                    else -> {}
+                }
+            }
+            if (!merge) rows[b]?.editor?.let { ed -> applyParaLook(b, relayout = false); ed.bind(b) }
+            rows[a]?.editor?.let { ed ->
+                applyParaLook(a, relayout = false)
+                ed.bind(a)
+                current = ed
+                focusEditor(ed, ao)
+            }
+        }
+        return true
+    }
+
+    /**
+     * Pilih semua: seluruh isi wadah (dokumen, atau sel tabel) — melintasi semua paragraf. false = wadah hanya satu
+     * paragraf (Pilih semua bawaan kolom teks dipakai).
+     */
+    fun selectAllFrom(e: ParaEdit): Boolean {
+        val o = owners[e.para] ?: return false
+        ensureRendered()
+        val paras = o.list.filterIsInstance<EPara>()
+        val first = paras.firstOrNull() ?: return false
+        val last = paras.last()
+        if (first === last) { clearSpan(); return false }
+        val ef = rows[first]?.editor ?: return false
+        val el = rows[last]?.editor ?: return false
+        setSpan(el, el.length(), ef, 0)
+        ef.spanShown()
+        return true
+    }
+
+    /** Masih ada yang bisa ditambahkan "Pilih semua" (seleksi belum mencakup seluruh wadah). */
+    fun canSelectMore(e: ParaEdit): Boolean {
+        val o = owners[e.para] ?: return false
+        val paras = o.list.filterIsInstance<EPara>()
+        if (paras.size > 1) {
+            val s = span ?: return true
+            return !(s.a === paras.first() && s.ao == 0 && s.b === paras.last() && s.bo >= (rows[s.b]?.editor?.length() ?: s.b.text.length))
+        }
+        val n = e.length()
+        return n > 0 && !(minOf(e.selectionStart, e.selectionEnd) == 0 && maxOf(e.selectionStart, e.selectionEnd) == n)
+    }
+
+    /** Menu kaca untuk seleksi lintas paragraf, di atas (atau di bawah) bagian rentang yang terlihat. */
+    fun showSpanMenu(anchor: ParaEdit) {
+        val ends = spanEnds() ?: return
+        val sc = SelectionKit.scaffoldOf(anchor) ?: return
+        val r = android.graphics.RectF()
+        var has = false
+        val path = android.graphics.Path()
+        fun part(ed: ParaEdit, from: Int, to: Int) {
+            if (!ed.isAttachedToWindow) return
+            val l = ed.layout ?: return
+            val n = ed.length(); val a = from.coerceIn(0, n); val b = to.coerceIn(a, n)
+            val pr = android.graphics.RectF()
+            if (b > a) { path.reset(); l.getSelectionPath(a, b, path); path.computeBounds(pr, true) }
+            else { val line = l.getLineForOffset(a); val x = l.getPrimaryHorizontal(a); pr.set(x - 1f, l.getLineTop(line).toFloat(), x + 1f, l.getLineBottom(line).toFloat()) }
+            pr.offset((ed.totalPaddingLeft - ed.scrollX).toFloat(), (ed.totalPaddingTop - ed.scrollY).toFloat())
+            SelectionKit.localToSc(ed, sc).mapRect(pr)
+            if (has) r.union(pr) else { r.set(pr); has = true }
+        }
+        part(ends.a, ends.ao, ends.a.length()); part(ends.b, 0, ends.bo)
+        if (!has) { r.set(0f, 0f, sc.width.toFloat(), 0f); has = true }
+        // rentang lebih tinggi dari layar: menu mengikuti bagian yang terlihat
+        r.top = r.top.coerceIn(0f, sc.height.toFloat()); r.bottom = r.bottom.coerceIn(r.top, sc.height.toFloat())
+        val items = ArrayList<SelectionGlass.Item>()
+        fun done() { SelectionGlass.hide(); SelectionKit.hide() }
+        if (!secureMode) {
+            items.add(SelectionGlass.Item("Potong", { done(); spanCut() }, R.drawable.ic_cut))
+            items.add(SelectionGlass.Item("Salin", {
+                if (spanCopy()) { val e = spanEnds(); clearSpan(); done(); e?.let { focusEditor(it.b, it.bo) } }
+            }, R.drawable.ic_copy))
+        }
+        if (GlassMenus.canPaste(this)) items.add(SelectionGlass.Item("Tempel", { done(); spanPaste() }, R.drawable.ic_paste))
+        if (canSelectMore(anchor)) items.add(SelectionGlass.Item("Pilih semua", { selectAllFrom(anchor) }, R.drawable.ic_full))
+        SelectionGlass.reshow = { if (spanActive()) spanEnds()?.a?.let { showSpanMenu(it) } }
+        SelectionGlass.showAt(anchor, sc, r, items)
+    }
+
     private fun focusEnd() {
         ensureRendered()
         val last = doc.body.lastOrNull()
@@ -1571,7 +1846,8 @@ class DocEditorActivity : AppCompatActivity() {
         pending?.let { if (it.editor === e) return e.base.over(it.fmt) }
         val f = e.readFmts()
         val s = e.selectionStart.coerceAtLeast(0)
-        val idx = if (e.selectionEnd > s) s else s - 1
+        // seleksi lintas paragraf: format karakter pertama rentang (kursor terlipat di awalnya)
+        val idx = if (e.selectionEnd > s || span?.a === e.para) s else s - 1
         val direct = f.getOrNull(idx.coerceAtLeast(0)) ?: if (f.isEmpty()) CharFmt.EMPTY else f[0]
         return e.base.over(direct)
     }
@@ -1610,6 +1886,7 @@ class DocEditorActivity : AppCompatActivity() {
 
     /** Jalankan perubahan sebagai satu langkah yang bisa diurungkan. */
     private fun command(block: () -> Unit) {
+        if (!keepSpan) clearSpan()
         ensureRendered()
         typing = false
         handler.removeCallbacks(endTyping)
@@ -1637,6 +1914,7 @@ class DocEditorActivity : AppCompatActivity() {
     private fun scheduleStatus() { handler.removeCallbacks(statusTick); handler.postDelayed(statusTick, 500) }
 
     private fun restore(s: Snap) {
+        clearSpan()
         if (restoreInPlace(s)) return
         doc.body.clear(); doc.body.addAll(s.body.map { it.deepCopy() }); doc.page = s.page
         applyPageLook()
@@ -1746,6 +2024,23 @@ class DocEditorActivity : AppCompatActivity() {
     }
 
     private fun applyChar(transform: (CharFmt) -> CharFmt) {
+        span?.let { s ->
+            // seleksi lintas paragraf: format diterapkan ke bagian tiap paragraf, seleksi tetap
+            keepSpan = true
+            try {
+                command {
+                    forSpan(s) { p, from, to, _ ->
+                        val ed = rows[p]?.editor ?: return@forSpan
+                        val f = ed.readFmts()
+                        for (k in from until min(to, f.size)) f[k] = clean(ed, transform(f[k]))
+                        ed.setFmts(f)
+                        ed.relayout()
+                    }
+                }
+            } finally { keepSpan = false }
+            paintSpan()
+            return
+        }
         val e = cur() ?: run { toast("Ketuk dulu teks yang ingin diubah"); return }
         val r = targetRange(e)
         if (r == null) {
@@ -2434,7 +2729,7 @@ class DocEditorActivity : AppCompatActivity() {
         findBar?.let { (it.parent as? ViewGroup)?.removeView(it); findBar = null; return }
         // senada dengan bilah atas: isian kapsul putih bergaris tipis, tombol kapsul tinta, tutup = tombol bulat
         val bar = vbox().apply { setBackgroundColor(C.SURFACE); setPadding(dp(12), 0, dp(12), dp(8)) }
-        fun field(h: String) = EditText(this).apply {
+        fun field(h: String) = EditText(this).glassMenu().apply {
             hint = h; isSingleLine = true; imeOptions = android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI; textSize = 14f
             background = shape(C.SURFACE, 100, C.LINE, 1); setTextColor(C.TEXT); setHintTextColor(C.MUTED); setPadding(dp(16), 0, dp(12), 0)
         }
@@ -2654,7 +2949,7 @@ class DocEditorActivity : AppCompatActivity() {
     // =========================================================================================
 
     private fun renameDoc() {
-        val et = EditText(this).apply { setText(docName); setSelection(text.length); isSingleLine = true }
+        val et = EditText(this).glassMenu().apply { setText(docName); setSelection(text.length); isSingleLine = true }
         val box = FrameLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(et) }
         AlertDialog.Builder(this).setTitle("Nama dokumen").setView(box)
             .setPositiveButton("OK") { _, _ ->

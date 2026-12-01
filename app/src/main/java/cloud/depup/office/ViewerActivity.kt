@@ -430,7 +430,7 @@ class ViewerActivity : AppCompatActivity() {
     }
 
     private fun askPassword(rawUri: android.net.Uri, uri: android.net.Uri, locked: OpenedPdf, wrong: Boolean) {
-        val f = android.widget.EditText(this).apply {
+        val f = android.widget.EditText(this).glassMenu().apply {
             hint = "Password PDF"; inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
             setTextColor(C.TEXT); setHintTextColor(C.MUTED)
         }
@@ -973,7 +973,7 @@ class ViewerActivity : AppCompatActivity() {
         progLine?.visibility = View.GONE
         val box = vbox().apply { gravity = Gravity.CENTER; setPadding(dp(24), dp(24), dp(24), dp(24)) }
         box.add(tv(title, 16f, C.TEXT, true).apply { gravity = Gravity.CENTER })
-        box.add(tv("${e.javaClass.simpleName}: ${e.message?.take(160) ?: "-"}", 12f, C.MUTED).apply { gravity = Gravity.CENTER; setTextIsSelectable(true) }, top = 8)
+        box.add(tv("${e.javaClass.simpleName}: ${e.message?.take(160) ?: "-"}", 12f, C.MUTED).apply { gravity = Gravity.CENTER; setTextIsSelectable(true); glassMenu() }, top = 8)
         box.add(btn("Tampilkan teks saja", false, C.ACCENT) { renderNonPdf(uri, name, mime, stage, allowWeb = false) }, w = WRAP, top = 16)
         holder.addView(box, FrameLayout.LayoutParams(MATCH, MATCH))
     }
@@ -1153,7 +1153,7 @@ class ViewerActivity : AppCompatActivity() {
                         textSize = 13f
                         setTextColor(if (night) C.ON_PRIMARY else C.TEXT)
                         typeface = Typeface.MONOSPACE
-                        setTextIsSelectable(true)
+                        setTextIsSelectable(true); glassMenu()
                         setLineSpacing(dp(3).toFloat(), 1.15f)
                     }, top = 16)
                 }

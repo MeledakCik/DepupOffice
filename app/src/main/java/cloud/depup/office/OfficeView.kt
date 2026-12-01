@@ -234,7 +234,7 @@ object OfficeView {
      */
     @SuppressLint("SetJavaScriptEnabled")
     fun newWebView(ctx: Context, kind: String): WebView {
-        val wv = WebView(ctx)
+        val wv: WebView = GlassWebView(ctx)
         wv.settings.apply {
             javaScriptEnabled = true          // hanya skrip tata letak buatan kita sendiri (pemenggalan halaman, tab)
             allowFileAccess = false; allowContentAccess = false

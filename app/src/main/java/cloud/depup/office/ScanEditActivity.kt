@@ -1379,7 +1379,7 @@ class ScanEditActivity : AppCompatActivity() {
                 pad.add(tv("OCR kurang yakin (${(res.conf * 100).toInt()}%). Biasanya karena tulisan tangan atau foto buram — OCR offline hanya andal untuk teks cetak. Untuk hasil terbaik: foto lebih dekat & terang (ketuk layar untuk fokus), atau simpan sebagai PDF/Foto.", 12f, C.RED))
             }
             val t = tv(res.text, 14f, C.TEXT).apply {
-                setTextIsSelectable(true)
+                setTextIsSelectable(true); glassMenu()
                 background = shape(C.SURFACE2, 12)
                 setPadding(dp(14), dp(12), dp(14), dp(12))
             }
@@ -1504,7 +1504,7 @@ class ScanEditActivity : AppCompatActivity() {
             val pad = vbox().apply { setPadding(dp(20), dp(16), dp(20), dp(16)) }
 
             val ext = pill(".pdf", C.ACCENT, C.BLUE_BG, 12f)
-            val et = android.widget.EditText(this).apply {
+            val et = android.widget.EditText(this).glassMenu().apply {
                 setText("Scan_Dokumen_$stamp")
                 setTextColor(C.TEXT); textSize = 15f
                 typeface = Fonts.body(this@ScanEditActivity)
@@ -1522,7 +1522,7 @@ class ScanEditActivity : AppCompatActivity() {
             val aspectSection = vbox()
             val extraSection = vbox()
             val passBox = vbox()
-            val passEt = android.widget.EditText(this).apply {
+            val passEt = android.widget.EditText(this).glassMenu().apply {
                 hint = "Password (min. 4 karakter)"
                 setHintTextColor(C.MUTED); setTextColor(C.TEXT); textSize = 14f
                 typeface = Fonts.body(this@ScanEditActivity)

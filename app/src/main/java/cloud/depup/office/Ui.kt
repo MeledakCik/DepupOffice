@@ -637,7 +637,7 @@ fun Context.outlineBtn(label: String, iconRes: Int = 0, onClick: () -> Unit): Vi
     pressable(label, iconRes, C.TEXT, shape(Color.TRANSPARENT, 100, C.LINE_STRONG, 1), onClick)
 
 fun Context.field(hintText: String, multi: Boolean = false, number: Boolean = false, pin: Boolean = false): EditText =
-    EditText(this).apply {
+    EditText(this).glassMenu().apply {
         hint = hintText
         setHintTextColor(C.MUTED)
         setTextColor(C.TEXT)
@@ -1201,7 +1201,7 @@ fun AppCompatActivity.saveSheet(
         setPadding(dp(14), dp(4), dp(10), dp(4))
     }
     nameRow.add(icon(R.drawable.ic_doc, C.MUTED, 20), w = dp(20), h = dp(20))
-    val et = android.widget.EditText(this).apply {
+    val et = android.widget.EditText(this).glassMenu().apply {
         setText(defaultName)
         setTextColor(C.TEXT)
         textSize = 15f

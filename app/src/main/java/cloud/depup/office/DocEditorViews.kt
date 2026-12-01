@@ -96,7 +96,10 @@ class FmtSpan(val fmt: CharFmt, private val host: ParaEdit) : MetricAffectingSpa
  * - Backspace di awal paragraf = gabung dengan paragraf sebelumnya.
  */
 @SuppressLint("ViewConstructor")
-class ParaEdit(ctx: Context, private val host: DocEditorActivity) : androidx.appcompat.widget.AppCompatEditText(ctx) {
+/** Ujung seleksi yang melintasi beberapa paragraf: [a]/[ao] awal, [b]/[bo] akhir (urutan dokumen). */
+class SelEnds(val a: ParaEdit, val ao: Int, val b: ParaEdit, val bo: Int)
+
+class ParaEdit(ctx: Context, val host: DocEditorActivity) : androidx.appcompat.widget.AppCompatEditText(ctx) {
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val t = System.nanoTime()
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
@@ -115,6 +118,7 @@ class ParaEdit(ctx: Context, private val host: DocEditorActivity) : androidx.app
     override fun onDraw(canvas: Canvas) {
         val t = System.nanoTime()
         if (selPhase != 0) drawSelAnim(canvas)     // sorotan beranimasi di BAWAH teks (seperti sorotan bawaan)
+        if (spanFrom >= 0) drawSpan(canvas)        // bagian dari seleksi lintas paragraf
         super.onDraw(canvas)
         drawCaret(canvas)
         EdPerf.paraDrawNs += System.nanoTime() - t; EdPerf.paraDraws++
@@ -175,7 +179,7 @@ class ParaEdit(ctx: Context, private val host: DocEditorActivity) : androidx.app
     }
 
     private fun drawCaret(c: Canvas) {
-        if (!isFocused || selectionStart != selectionEnd || selectionStart < 0 || !hasWindowFocus()) { caretShownX = Float.NaN; return }
+        if (spanFrom >= 0 || !isFocused || selectionStart != selectionEnd || selectionStart < 0 || !hasWindowFocus()) { caretShownX = Float.NaN; return }
         val l = layout ?: return
         val off = selectionStart.coerceIn(0, text?.length ?: 0)
         val line = l.getLineForOffset(off)
@@ -195,6 +199,39 @@ class ParaEdit(ctx: Context, private val host: DocEditorActivity) : androidx.app
         // (garis tinggal separuh, terlepas dari butirnya) → digeser masuk. [SelectionKit] memakai batas yang sama.
         val cx = x.coerceIn(scrollX + w / 2f, maxOf(scrollX + w / 2f, scrollX + width - w / 2f))
         c.drawRoundRect(cx - w / 2f, t + w * 0.5f, cx + w / 2f, b - w * 0.5f, w / 2f, w / 2f, caretPaint)
+    }
+
+    // =========================================================================================
+    // Seleksi lintas paragraf: tiap paragraf yang tercakup menyorot bagiannya sendiri (seleksi bawaan hanya bisa
+    // hidup di satu kolom teks). [spanTail] = baris baru di akhir paragraf ikut terpilih -> kotak kecil penanda.
+    // =========================================================================================
+    private var spanFrom = -1
+    private var spanTo = -1
+    private var spanTail = false
+    private val spanPath = android.graphics.Path()
+    private val spanPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    /** Sorot [from]..[to] sebagai bagian seleksi lintas paragraf; from < 0 = padam. */
+    fun spanLight(from: Int, to: Int, tail: Boolean) {
+        if (from == spanFrom && to == spanTo && tail == spanTail) return
+        spanFrom = from; spanTo = to; spanTail = tail
+        invalidate()
+    }
+
+    private fun drawSpan(c: Canvas) {
+        val l = layout ?: return
+        val n = text?.length ?: 0
+        val a = spanFrom.coerceIn(0, n); val b = spanTo.coerceIn(a, n)
+        spanPaint.color = SEL_COLOR
+        c.save()
+        c.translate(compoundPaddingLeft.toFloat(), extendedPaddingTop.toFloat())
+        if (b > a) { spanPath.reset(); l.getSelectionPath(a, b, spanPath); c.drawPath(spanPath, spanPaint) }
+        if (spanTail && b == n) {
+            val line = l.getLineForOffset(n)
+            val x = l.getPrimaryHorizontal(n)
+            c.drawRect(x, l.getLineTop(line).toFloat(), x + textSize * 0.35f, l.getLineBottom(line).toFloat(), spanPaint)
+        }
+        c.restore()
     }
 
     // =========================================================================================
@@ -298,6 +335,8 @@ class ParaEdit(ctx: Context, private val host: DocEditorActivity) : androidx.app
     }
 
     companion object Follow {
+        /** Warna sorotan seleksi (sama dengan highlightColor). */
+        const val SEL_COLOR = 0x553B5BFF
         const val BASE_TYPE = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
         /** Saat terakhir teks/kursor paragraf mana pun berubah (uptime ms) — lihat [EditorScroll]. */
         @JvmStatic var lastChange = 0L
@@ -360,6 +399,7 @@ class ParaEdit(ctx: Context, private val host: DocEditorActivity) : androidx.app
         when (event.actionMasked) {
             android.view.MotionEvent.ACTION_DOWN -> {
                 touching = true
+                host.clearSpan()                    // ketukan baru melepas seleksi lintas paragraf
                 downX = event.x; downY = event.y
                 focusedAtDown = isFocused
                 selAtDown = if (selectionStart == selectionEnd) selectionStart else -1
@@ -388,9 +428,16 @@ class ParaEdit(ctx: Context, private val host: DocEditorActivity) : androidx.app
         if (longDrag) {
             when (event.actionMasked) {
                 android.view.MotionEvent.ACTION_MOVE -> {
-                    val off = getOffsetForPosition(event.x, event.y)
-                    setSelection(minOf(anchorA, off), maxOf(anchorB, off))
-                    loupeAt(off, event.x)
+                    if (!dragAcross(event.x, event.y)) {
+                        val off = getOffsetForPosition(event.x, event.y)
+                        if (host.spanActive()) {
+                            host.clearSpan()
+                            if (!isFocused) { SelectionKit.retarget(this); requestFocus() }
+                            SelectionKit.showSelection(this)
+                        }
+                        setSelection(minOf(anchorA, off), maxOf(anchorB, off))
+                        loupeAt(off, event.x)
+                    }
                 }
                 android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
                     longDrag = false; touching = false
@@ -399,7 +446,10 @@ class ParaEdit(ctx: Context, private val host: DocEditorActivity) : androidx.app
                     // Editor/View melepas status tekan dengan CANCEL (tanpa memindah kursor)
                     val c = android.view.MotionEvent.obtain(event); c.action = android.view.MotionEvent.ACTION_CANCEL
                     super.onTouchEvent(c); c.recycle()
-                    handleDragging(false)
+                    // seleksi meluas ke paragraf lain: pegangan & menu milik paragraf yang kini memegang fokus
+                    val f = host.spanEnds()?.a ?: this
+                    if (f !== this) handleDragging(false, quiet = true)
+                    f.handleDragging(false)
                 }
             }
             return true
@@ -436,6 +486,24 @@ class ParaEdit(ctx: Context, private val host: DocEditorActivity) : androidx.app
         return true
     }
 
+    /**
+     * Tekan-lama lalu geser: jari keluar ke paragraf lain -> seleksi melintas dari kata awal sampai titik di paragraf
+     * itu. false = jari masih di paragraf ini.
+     */
+    private fun dragAcross(x: Float, y: Float): Boolean {
+        val sc = SelectionKit.scaffoldOf(this) ?: return false
+        val sp = SelectionKit.map(SelectionKit.localToSc(this, sc), x, y)
+        val t = host.editorAt(this, sc, sp[0], sp[1])
+        if (t == null || t === this) return false
+        val inv = android.graphics.Matrix(); SelectionKit.localToSc(t, sc).invert(inv)
+        val lp = SelectionKit.map(inv, sp[0], sp[1])
+        val off = t.getOffsetForPosition(lp[0], lp[1])
+        host.setSpan(this, if (host.isBefore(t, this)) anchorB else anchorA, t, off)
+        host.spanEnds()?.a?.let { SelectionKit.showSelection(it) }
+        t.loupeAt(off, lp[0])
+        return true
+    }
+
     /** Kaca pembesar di posisi jari [x], tegak dikunci ke tengah baris [off]. */
     private fun loupeAt(off: Int, x: Float) {
         val l = layout ?: return
@@ -467,11 +535,17 @@ class ParaEdit(ctx: Context, private val host: DocEditorActivity) : androidx.app
     }
 
     /** Pegangan / tekan-lama sedang digeser: menu kaca menyingkir; dilepas → menu kembali. */
-    fun handleDragging(on: Boolean) {
+    fun handleDragging(on: Boolean, quiet: Boolean = false) {
         dragActive = on
+        if (quiet) return
         if (on) { removeCallbacks(glassShow); SelectionGlass.hide(this) }
-        else if (selectionStart != selectionEnd) { SelectionKit.showSelection(this); showSelectionMenu() }
+        else if (selectionStart != selectionEnd || host.spanActive()) { SelectionKit.showSelection(this); showSelectionMenu() }
     }
+
+    val dragging get() = dragActive
+
+    /** Seleksi lintas paragraf baru dibuat (Pilih semua): pegangan & menu kaca tampil di paragraf ini. */
+    fun spanShown() { SelectionKit.showSelection(this); showSelectionMenu() }
 
     /** Pilih satu kalimat di sekitar [off]: dari sesudah tanda akhir kalimat sebelumnya sampai titik/!/? berikutnya. */
     private fun selectSentence(off: Int) {
@@ -519,6 +593,7 @@ class ParaEdit(ctx: Context, private val host: DocEditorActivity) : androidx.app
     /** Tampilkan / pindahkan menu kaca ke seleksi (atau kursor) saat ini. */
     private fun showGlass() {
         if ((sysMode == null && !manualGlass) || dragActive || !isFocused || !isAttachedToWindow) return
+        if (host.spanActive()) { host.showSpanMenu(this); return }
         val l = layout ?: return
         val n = text?.length ?: 0
         val a = selectionStart.coerceIn(0, n); val b = selectionEnd.coerceIn(0, n)
@@ -541,13 +616,13 @@ class ParaEdit(ctx: Context, private val host: DocEditorActivity) : androidx.app
             items.add(SelectionGlass.Item("Salin", act(android.R.id.copy), R.drawable.ic_copy))
         }
         if (canPaste()) items.add(SelectionGlass.Item("Tempel", act(android.R.id.paste), R.drawable.ic_paste))
-        if (!(a == 0 && b == n) && n > 0) items.add(SelectionGlass.Item("Pilih semua", act(android.R.id.selectAll, keep = true), R.drawable.ic_full))
+        if (host.canSelectMore(this)) items.add(SelectionGlass.Item("Pilih semua", act(android.R.id.selectAll, keep = true), R.drawable.ic_full))
         SelectionGlass.reshow = { showGlass() }
         SelectionGlass.show(this, r, items)
     }
 
     /** Menu kaca untuk seleksi yang dibuat sendiri (ketuk tiga kali). */
-    private fun showSelectionMenu() {
+    fun showSelectionMenu() {
         manualGlass = true
         removeCallbacks(glassShow); post(glassShow)
     }
@@ -642,7 +717,11 @@ class ParaEdit(ctx: Context, private val host: DocEditorActivity) : androidx.app
         highlightColor = 0x553B5BFF
         addTextChangedListener(watcher)
         setOnKeyListener { _, kc, ev ->
-            if (kc == KeyEvent.KEYCODE_DEL && ev.action == KeyEvent.ACTION_DOWN && selectionStart == 0 && selectionEnd == 0) {
+            if (host.spanActive() && ev.action == KeyEvent.ACTION_DOWN && !ev.isCtrlPressed &&
+                (kc == KeyEvent.KEYCODE_DEL || kc == KeyEvent.KEYCODE_FORWARD_DEL || ev.isPrintingKey || kc == KeyEvent.KEYCODE_ENTER)) {
+                host.spanDelete()
+                kc == KeyEvent.KEYCODE_DEL || kc == KeyEvent.KEYCODE_FORWARD_DEL
+            } else if (kc == KeyEvent.KEYCODE_DEL && ev.action == KeyEvent.ACTION_DOWN && selectionStart == 0 && selectionEnd == 0) {
                 host.backspaceAtStart(this); true
             } else false
         }
@@ -745,6 +824,8 @@ class ParaEdit(ctx: Context, private val host: DocEditorActivity) : androidx.app
 
     override fun onSelectionChanged(selStart: Int, selEnd: Int) {
         super.onSelectionChanged(selStart, selEnd)
+        // kursor dipindah pengguna (panah keyboard, dsb.) -> seleksi lintas paragraf lepas
+        if (!suppress && !binding && ::para.isInitialized && host.spanActive() && !host.spanSetting) host.clearSpan()
         if (!suppress && !binding) {
             val tapMove = selStart == selEnd && lastSelA == lastSelB && selStart != lastSelA && touching
             selChangedAnim(selStart, selEnd); glassOnSelChanged(selStart, selEnd)
@@ -778,18 +859,46 @@ class ParaEdit(ctx: Context, private val host: DocEditorActivity) : androidx.app
         if (host.secureMode && (id == android.R.id.copy || id == android.R.id.cut || id == android.R.id.shareText || id == android.R.id.textAssist)) {
             host.secureBlocked(); return true
         }
+        // seleksi lintas paragraf: aksi bekerja pada seluruh rentang (juga Ctrl+C / Ctrl+X / Ctrl+V)
+        if (host.spanActive()) when (id) {
+            android.R.id.copy -> { host.spanCopy(); return true }
+            android.R.id.cut -> { host.spanCut(); return true }
+            android.R.id.paste, android.R.id.pasteAsPlainText -> { host.spanPaste(); return true }
+        }
+        if (id == android.R.id.selectAll && host.selectAllFrom(this)) return true
         return if (id == android.R.id.paste) super.onTextContextMenuItem(android.R.id.pasteAsPlainText) else super.onTextContextMenuItem(id)
     }
 
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
         val ic = super.onCreateInputConnection(outAttrs) ?: return null
+        // seleksi lintas paragraf + mengetik: rentang dihapus dulu (jadi satu paragraf), ketikan masuk di posisinya
         return object : InputConnectionWrapper(ic, true) {
+            override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+                if (host.spanActive()) host.spanDelete()
+                return super.commitText(text, newCursorPosition)
+            }
+
+            override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
+                if (host.spanActive()) host.spanDelete()
+                return super.setComposingText(text, newCursorPosition)
+            }
+
             override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+                if (host.spanActive()) { host.spanDelete(); return true }
                 if (beforeLength > 0 && selectionStart == 0 && selectionEnd == 0) { host.backspaceAtStart(this@ParaEdit); return true }
                 return super.deleteSurroundingText(beforeLength, afterLength)
             }
 
+            override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean {
+                if (host.spanActive()) { host.spanDelete(); return true }
+                return super.deleteSurroundingTextInCodePoints(beforeLength, afterLength)
+            }
+
             override fun sendKeyEvent(event: KeyEvent): Boolean {
+                if (host.spanActive() && event.action == KeyEvent.ACTION_DOWN && !event.isCtrlPressed) {
+                    if (event.keyCode == KeyEvent.KEYCODE_DEL || event.keyCode == KeyEvent.KEYCODE_FORWARD_DEL) { host.spanDelete(); return true }
+                    if (event.isPrintingKey || event.keyCode == KeyEvent.KEYCODE_ENTER) host.spanDelete()
+                }
                 if (event.action == KeyEvent.ACTION_DOWN && event.keyCode == KeyEvent.KEYCODE_DEL && selectionStart == 0 && selectionEnd == 0) {
                     host.backspaceAtStart(this@ParaEdit); return true
                 }

@@ -35,50 +35,40 @@ object SelectionGlass {
 
     /** Isi digulir: menu menyingkir dan muncul lagi ~300 ms sesudah gulir berhenti. */
     fun scrolled(v: View) {
-        if (cap == null && !main.hasCallbacks(reshowRun)) return
-        if (cap != null) hide()
+        if (cap == null && pop == null && !main.hasCallbacks(reshowRun)) return
+        if (cap != null || pop != null) hide()
         main.removeCallbacks(reshowRun)
         main.postDelayed(reshowRun, 300)
     }
 
     /** Menu sedang tampil untuk [v]? */
-    fun showingFor(v: View) = cap != null && owner === v
+    fun showingFor(v: View) = (cap != null && owner === v) || (pop != null && popOwner === v)
 
     /**
      * Tampilkan menu untuk [anchor] di dekat [local] (kotak seleksi dalam koordinat [anchor], sebelum transformasi
-     * zoom). Item kosong → menu disembunyikan.
+     * zoom). Item kosong → menu disembunyikan. Di jendela tanpa scaffold kaca (dialog, lembar bawah) menu tampil
+     * sebagai kapsul mengambang dengan rupa yang sama.
      */
     fun show(anchor: View, local: RectF, items: List<Item>) {
         if (items.isEmpty()) { hide(); return }
-        val sc = GlassContent.find(anchor.rootView)?.parent as? GlassScaffold ?: return
-        if (!sc.isAttachedToWindow || sc.width == 0) return
-        val ctx = anchor.context
-
+        val sc = GlassContent.find(anchor.rootView)?.parent as? GlassScaffold
+        if (sc == null) { showPopup(anchor, local, items); return }
         // kotak seleksi → koordinat scaffold (memperhitungkan zoom/skala & gulir semua induk)
         val r = RectF(local); SelectionKit.localToSc(anchor, sc).mapRect(r)
+        showInScaffold(anchor, sc, r, items)
+    }
 
-        val c = cap
-        val existing = c != null && c.parent === sc
-        val dark = C.dark
+    /** Seperti [show], tetapi [r] sudah dalam koordinat scaffold (seleksi yang melintasi beberapa paragraf). */
+    fun showAt(anchor: View, sc: GlassScaffold, r: RectF, items: List<Item>) {
+        if (items.isEmpty()) { hide(); return }
+        showInScaffold(anchor, sc, RectF(r), items)
+    }
+
+    /** Isi kapsul: sel ikon biru + label, dipisah garis tipis. */
+    private fun fillRow(lr: LinearLayout, items: List<Item>, dark: Boolean) {
+        val ctx = lr.context
         val fg = if (dark) Color.WHITE else C.TEXT
         val iconFg = if (dark) 0xFFA9BEFF.toInt() else C.ACCENT
-        val surface = if (existing) c!! else GlassSurface(ctx).apply {
-            tintColor = { if (C.dark) INK else Color.WHITE }
-            tintAlpha = if (dark) 214 else 222
-            liquidTint = if (dark) 0.64f else 0.56f
-            darkGlass = dark
-            corner = ctx.dp(100).toFloat()
-            elevation = ctx.dp(10).toFloat()
-            outlineSpotShadowColor = 0x59000000
-            outlineAmbientShadowColor = 0x33000000
-            isClickable = true
-        }
-        val lr = row ?: LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(ctx.dp(6), 0, ctx.dp(6), 0)
-        }
-        if (!existing) surface.addView(lr, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, ctx.dp(44)))
         lr.removeAllViews()
         items.forEachIndexed { i, it ->
             if (i > 0) lr.addView(View(ctx).apply { setBackgroundColor(if (dark) 0x33FFFFFF else 0x1F000000) },
@@ -106,6 +96,34 @@ object SelectionGlass {
             })
             lr.addView(cell, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.MATCH_PARENT))
         }
+    }
+
+    private fun showInScaffold(anchor: View, sc: GlassScaffold, r: RectF, items: List<Item>) {
+        if (!sc.isAttachedToWindow || sc.width == 0) return
+        hidePopup()
+        val ctx = anchor.context
+
+        val c = cap
+        val existing = c != null && c.parent === sc
+        val dark = C.dark
+        val surface = if (existing) c!! else GlassSurface(ctx).apply {
+            tintColor = { if (C.dark) INK else Color.WHITE }
+            tintAlpha = if (dark) 214 else 222
+            liquidTint = if (dark) 0.64f else 0.56f
+            darkGlass = dark
+            corner = ctx.dp(100).toFloat()
+            elevation = ctx.dp(10).toFloat()
+            outlineSpotShadowColor = 0x59000000
+            outlineAmbientShadowColor = 0x33000000
+            isClickable = true
+        }
+        val lr = row ?: LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(ctx.dp(6), 0, ctx.dp(6), 0)
+        }
+        if (!existing) surface.addView(lr, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, ctx.dp(44)))
+        fillRow(lr, items, dark)
         row = lr
 
         // ukur dulu supaya bisa diletakkan tepat di atas / bawah seleksi
@@ -153,6 +171,10 @@ object SelectionGlass {
 
     /** Sembunyikan (memudar & mengecil sedikit). [only] = hanya bila menu milik tampilan ini. */
     fun hide(only: View? = null) {
+        if (pop != null && (only == null || popOwner === only)) {
+            if (only != null) { main.removeCallbacks(reshowRun); reshow = null }
+            hidePopup()
+        }
         val c = cap ?: return
         if (only != null && owner !== only) return
         if (only != null) { main.removeCallbacks(reshowRun); reshow = null }
@@ -167,5 +189,72 @@ object SelectionGlass {
         sp.to(sp.sc, 0.94f, 700f, 1f)
         c.materializeTo(0f, Motion.FAST + 60L, Motion.EXIT, c.getChildAt(0)) { gone() }
         c.postDelayed({ gone() }, Motion.FAST + 200L)
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Jendela tanpa scaffold kaca (dialog, lembar bawah): kapsul mengambang di PopupWindow, rupa sama
+    // ---------------------------------------------------------------------------------------------
+    private var pop: android.widget.PopupWindow? = null
+    private var popRow: LinearLayout? = null
+    private var popOwner: View? = null
+
+    private fun hidePopup() {
+        val p = pop ?: return
+        pop = null; popRow = null; popOwner = null
+        try { p.dismiss() } catch (_: Throwable) {}
+    }
+
+    private fun showPopup(anchor: View, local: RectF, items: List<Item>) {
+        if (!anchor.isAttachedToWindow || anchor.windowToken == null) return
+        if (cap != null) hide()                      // kapsul kaca milik layar lain
+        val ctx = anchor.context
+        val dark = C.dark
+        val root = anchor.rootView
+        if (root.width == 0) return
+        // koordinat jendela (sama dengan yang dipakai PopupWindow untuk jendela anak)
+        val m = android.graphics.Matrix(); anchor.transformMatrixToGlobal(m)
+        val r = RectF(local); m.mapRect(r)
+
+        val p0 = pop?.takeIf { it.isShowing && popOwner?.windowToken === anchor.windowToken }
+        if (p0 == null) hidePopup()
+        val lr = (if (p0 != null) popRow else null) ?: LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(ctx.dp(6), 0, ctx.dp(6), 0)
+        }
+        fillRow(lr, items, dark)
+        val h = ctx.dp(44)
+        lr.measure(View.MeasureSpec.makeMeasureSpec(root.width, View.MeasureSpec.AT_MOST), View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))
+        val w = lr.measuredWidth
+        val gap = ctx.dp(12)
+        val edge = ctx.dp(6)
+        var y = r.top - gap - h
+        if (y < edge) y = r.bottom + gap + ctx.dp(14)
+        y = y.coerceIn(edge.toFloat(), max(edge, root.height - h - edge).toFloat())
+        val margin = ctx.dp(10)
+        val x = (r.centerX() - w / 2f).coerceIn(margin.toFloat(), max(margin, root.width - w - margin).toFloat())
+
+        popOwner = anchor
+        if (p0 != null) { p0.update(x.toInt(), y.toInt(), w, h); return }
+        val bg = android.graphics.drawable.GradientDrawable().apply {
+            cornerRadius = ctx.dp(100).toFloat()
+            setColor(if (dark) 0xF51C1C1F.toInt() else 0xFCFFFFFF.toInt())
+            setStroke(ctx.dp(1).coerceAtLeast(1) / 2 + 1, if (dark) 0x26FFFFFF else 0x12000000)
+        }
+        val pw = android.widget.PopupWindow(lr, w, h, false).apply {
+            setBackgroundDrawable(bg)
+            elevation = ctx.dp(10).toFloat()
+            isTouchable = true
+            isOutsideTouchable = false
+            inputMethodMode = android.widget.PopupWindow.INPUT_METHOD_NOT_NEEDED
+            animationStyle = 0
+        }
+        try { pw.showAtLocation(root, Gravity.TOP or Gravity.START, x.toInt(), y.toInt()) } catch (_: Throwable) { popOwner = null; return }
+        pop = pw; popRow = lr
+        if (Motion.on()) {
+            lr.alpha = 0f; lr.scaleX = 0.9f; lr.scaleY = 0.9f
+            lr.pivotX = w / 2f; lr.pivotY = if (y > r.top) 0f else h.toFloat()
+            lr.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(Motion.SPRING_MS).setInterpolator(Motion.SPRING).start()
+        }
     }
 }
