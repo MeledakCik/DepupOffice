@@ -536,14 +536,8 @@ class ViewerActivity : AppCompatActivity() {
         }
     }
 
-    private fun openingView(name: String): View {
-        val box = vbox().apply { gravity = Gravity.CENTER; setBackgroundColor(C.CANVAS); setPadding(dp(24), dp(24), dp(24), dp(24)) }
-        box.add(android.widget.ProgressBar(this), w = dp(40), h = dp(40))
-        box.add(tv("Membuka $name…", 14f, C.MUTED).apply {
-            gravity = Gravity.CENTER; maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
-        }, top = 12)
-        return box
-    }
+    /** Kerangka halaman PDF tampil seketika; putaran hanya bila memuat > 300 ms (lihat loadingShell). */
+    private fun openingView(name: String): View = loadingShell("Membuka $name…", SHELL_PDF, C.CANVAS)
 
     private fun build(rawUri: android.net.Uri, uri: android.net.Uri, pdf: OpenedPdf) {
         srcUri = rawUri
@@ -922,9 +916,7 @@ class ViewerActivity : AppCompatActivity() {
             } else b.visibility = View.GONE
         }
         val holder = FrameLayout(this).apply { setBackgroundColor(C.CANVAS) }
-        val loading = vbox().apply { gravity = Gravity.CENTER }
-        loading.add(android.widget.ProgressBar(this), w = dp(40), h = dp(40))
-        loading.add(tv("Menyiapkan tampilan dokumen…", 13f, C.MUTED).apply { gravity = Gravity.CENTER }, top = 10)
+        val loading = loadingShell("Menyiapkan tampilan dokumen…", if (kind == "xlsx" || kind == "csv") SHELL_SHEET else SHELL_DOC, C.CANVAS)
         holder.addView(loading, FrameLayout.LayoutParams(MATCH, MATCH))
         col.add(holder, h = 0, weight = 1f)
         stage.addView(col, FrameLayout.LayoutParams(MATCH, MATCH))
@@ -1019,7 +1011,8 @@ class ViewerActivity : AppCompatActivity() {
             mime.startsWith("image/") || name.lowercase().let { n -> listOf(".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".heic", ".tif", ".tiff").any { n.endsWith(it) } } -> {
                 // Didekode di LATAR; menggunakan ZoomImageView untuk pinch-zoom, pan & double tap zoom.
                 val iv = ZoomImageView(this).apply { minimumHeight = dp(320) }
-                val spin = android.widget.ProgressBar(this)
+                // putaran hanya bila dekode > 300 ms (gambar kecil tampil tanpa putaran berkedip)
+                val spin = android.widget.ProgressBar(this).apply { visibility = View.INVISIBLE; postDelayed({ if (visibility == View.INVISIBLE) visibility = View.VISIBLE }, BusyDialog.REVEAL_MS) }
                 val hint = tv("Petunjuk: Cubit dua jari atau ketuk 2x untuk zoom & geser", 11f, C.MUTED).apply { gravity = Gravity.CENTER }
                 paper.add(spin, w = dp(36), h = dp(36))
                 paper.add(iv, w = MATCH, h = dp(520))

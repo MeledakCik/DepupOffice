@@ -726,6 +726,30 @@ class MainActivity : AppCompatActivity(), ThemeFade.Host {
         return swapping || now < holdUntil || now - maxOf(lastTouch, lastScroll) < 600L
     }
 
+    /** Animasi berjalan atau jari sedang di layar / baru saja menggulir (startup: ambang lebih pendek). */
+    private fun interacting(): Boolean {
+        val now = android.os.SystemClock.uptimeMillis()
+        return now < holdUntil || now - maxOf(lastTouch, lastScroll) < 150L
+    }
+
+    /**
+     * Prefetch editor (bila anggaran sumber daya cukup — bukan di HP kelas rendah): kelas editor & pengurai dimuat
+     * di latar saat Beranda menganggur, jadi membuka dokumen pertama kali tidak menunggu pemuatan kelas.
+     * Tidak mengurai dokumen apa pun (RAM tetap hemat); sekali per proses.
+     */
+    private fun warmEditors() {
+        if (editorsWarm || Perf.low) return
+        editorsWarm = true
+        val cl = classLoader
+        Perf.io.execute {
+            for (n in arrayOf("DocEditorActivity", "DocxDocument", "XmlLite", "ParaEdit", "SheetEditorActivity", "XlsxBookReader",
+                "ViewerActivity", "OfficeView", "NoteEditActivity")) {
+                try { Class.forName("cloud.depup.office.$n", true, cl) } catch (_: Throwable) {}
+            }
+        }
+    }
+    private var editorsWarm = false
+
     private fun hold(ms: Long) { holdUntil = maxOf(holdUntil, android.os.SystemClock.uptimeMillis() + ms) }
 
     private fun keyFor(t: Int) = if (t == 1) "$docsMode/$docsCat" else ""
@@ -964,8 +988,12 @@ class MainActivity : AppCompatActivity(), ThemeFade.Host {
         if (isFinishing || isDestroyed) return
         // Semua halaman lobi disiapkan saat aplikasi dibuka (di balik layar pembuka, satu per frame) — bukan saat
         // pindah tab. Sesudahnya halaman basi disegarkan saat menganggur.
-        if (swapping || (startupDone && busy())) { schedulePrebuild(if (startupDone) 450L else 16L); return }
-        val t = (0..3).firstOrNull { it != tab && !fresh(it) } ?: run { startupDone = true; warmCamera(); return }
+        // Strategi loading (hybrid): saat aplikasi dibuka, tab lain disiapkan satu per frame — tapi MENGALAH pada
+        // animasi pembuka & sentuhan pengguna (prefetch tidak boleh mengganggu interaksi / anggaran frame).
+        if (swapping || (startupDone && busy()) || (!startupDone && interacting())) {
+            schedulePrebuild(if (startupDone) 450L else 48L); return
+        }
+        val t = (0..3).firstOrNull { it != tab && !fresh(it) } ?: run { startupDone = true; warmCamera(); warmEditors(); return }
         val s = buildPage(t)
         install(t, s, shown = true)
         // tampil transparan sekejap agar tampilannya sudah "terekam" — saat pertama ditampilkan tidak menyendat

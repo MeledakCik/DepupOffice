@@ -195,12 +195,8 @@ class DocEditorActivity : AppCompatActivity() {
         Theme.apply(this)
         // Membaca & mengurai .docx bisa makan waktu (dokumen puluhan halaman) — dikerjakan di latar,
         // layar memuat tampil seketika alih-alih aplikasi terlihat membeku.
-        val loading = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setBackgroundColor(C.SURFACE2)
-        }
-        loading.add(android.widget.ProgressBar(this), w = dp(40), h = dp(40))
-        loading.add(tv("Membuka dokumen…", 13f, C.MUTED).apply { gravity = Gravity.CENTER }, top = 10)
-        setContentView(loading)
+        // Kerangka halaman tampil seketika; putaran hanya bila memuat > 300 ms (lihat loadingShell).
+        setContentView(loadingShell("Membuka dokumen…", SHELL_DOC))
         // Pulihkan: (1) Android mematikan aplikasi saat di latar lalu membuat ulang layar ini → draf sesi ini;
         // (2) dari layar utama ("Pulihkan dokumen?") → EXTRA_DRAFT.
         val sid = savedInstanceState?.getString(STATE_DRAFT)

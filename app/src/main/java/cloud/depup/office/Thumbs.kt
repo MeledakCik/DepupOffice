@@ -51,7 +51,31 @@ object Thumbs {
     /** Siapkan sampul untuk entri Baru dibuka ([uri, nama, mime, …]) di latar — dipanggil saat aplikasi dibuka. */
     fun prewarm(ctx: Context, entries: List<List<String>>) {
         val app = ctx.applicationContext
-        entries.forEach { e -> if (e.size >= 3) exec.execute { get(app, e[0], e[2], e[1]) } }
+        entries.forEach { e -> if (e.size >= 3) queue(app, e[0], e[2], e[1]) }
+    }
+
+    /** uri yang sedang antre / dikerjakan: tidak ada tugas ganda untuk berkas yang sama (lobi dibangun ulang dll.). */
+    private val inflight = ConcurrentHashMap.newKeySet<String>()
+
+    /** Antrekan satu render untuk [uri] (dilewati bila sudah antre); hasilnya dikirim ke semua sampul hidup uri itu. */
+    private fun queue(app: Context, uri: String, mime: String, name: String) {
+        if (!inflight.add(uri)) return
+        exec.execute {
+            val bmp = try { get(app, uri, mime, name) } finally { inflight.remove(uri) }
+            if (bmp != null) main.post { deliver(uri, bmp) }
+        }
+    }
+
+    private fun deliver(uri: String, bmp: Bitmap) {
+        val l = synchronized(live) { live.removeAll { it.iv.get() == null }; live.filter { it.uri == uri } }
+        for (e in l) {
+            val iv = e.iv.get() ?: continue
+            if (iv.tag != uri) continue
+            val cur = (iv.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+            if (cur === bmp) continue
+            iv.setImageBitmap(bmp)
+            if (cur == null && Motion.on() && iv.isAttachedToWindow) { iv.alpha = 0f; iv.animate().alpha(1f).setDuration(Motion.FAST).start() }
+        }
     }
 
     /**
@@ -72,17 +96,7 @@ object Thumbs {
         cover.addView(iv, minOf(1, cover.childCount), FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         lastKey[uri]?.let { mem.get(it) }?.let { iv.setImageBitmap(it) }
         synchronized(live) { live.removeAll { it.iv.get() == null }; live.add(Live(java.lang.ref.WeakReference(iv), uri, mime, name)) }
-        val app = cover.context.applicationContext
-        exec.execute {
-            val bmp = get(app, uri, mime, name)
-            main.post {
-                if (iv.tag != uri || bmp == null) return@post
-                val cur = (iv.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
-                if (cur === bmp) return@post
-                iv.setImageBitmap(bmp)
-                if (cur == null && Motion.on() && iv.isAttachedToWindow) { iv.alpha = 0f; iv.animate().alpha(1f).setDuration(Motion.FAST).start() }
-            }
-        }
+        queue(cover.context.applicationContext, uri, mime, name)
     }
 
     private class Live(val iv: java.lang.ref.WeakReference<ImageView>, val uri: String, val mime: String, val name: String)
@@ -93,11 +107,7 @@ object Thumbs {
         val l = synchronized(live) { live.removeAll { it.iv.get()?.isAttachedToWindow != true }; live.toList() }
         for (e in l) {
             val iv = e.iv.get() ?: continue
-            val app = iv.context.applicationContext
-            exec.execute {
-                val bmp = get(app, e.uri, e.mime, e.name) ?: return@execute
-                main.post { if (iv.tag == e.uri && (iv.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap !== bmp) iv.setImageBitmap(bmp) }
-            }
+            queue(iv.context.applicationContext, e.uri, e.mime, e.name)
         }
     }
 
