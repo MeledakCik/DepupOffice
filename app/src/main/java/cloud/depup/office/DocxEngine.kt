@@ -57,12 +57,14 @@ data class ParaFmt(
     val right: Int? = null,
     val firstLine: Int? = null,
     val numId: Int? = null,      // 0 = tanpa daftar (eksplisit)
-    val ilvl: Int? = null
+    val ilvl: Int? = null,
+    /** w:contextualSpacing — spasi atas/bawah diabaikan di antara paragraf bergaya sama (hanya dibaca). */
+    val contextual: Boolean? = null
 ) {
     fun over(o: ParaFmt): ParaFmt = ParaFmt(
         o.style ?: style, o.align ?: align, o.line ?: line, if (o.line != null) o.lineRule else lineRule,
         o.before ?: before, o.after ?: after, o.left ?: left, o.right ?: right, o.firstLine ?: firstLine,
-        o.numId ?: numId, if (o.numId != null) o.ilvl else ilvl
+        o.numId ?: numId, if (o.numId != null) o.ilvl else ilvl, o.contextual ?: contextual
     )
 }
 
@@ -799,10 +801,16 @@ internal object Fmt {
                         when (l) {
                             "pStyle" -> f = f.copy(style = a("val"))
                             "jc" -> f = f.copy(align = jcOf(a("val")))
-                            "spacing" -> f = f.copy(
-                                before = num(a("before")) ?: f.before, after = num(a("after")) ?: f.after,
-                                line = num(a("line")) ?: f.line, lineRule = if (a("line") != null) (a("lineRule") ?: "auto") else f.lineRule
-                            )
+                            "spacing" -> {
+                                // spasi otomatis (gaya HTML) = 14 pt, sama dengan Word & mode baca
+                                fun auto(n: String) = a(n).let { it == "1" || it == "true" || it == "on" }
+                                f = f.copy(
+                                    before = if (auto("beforeAutospacing")) 280 else num(a("before")) ?: f.before,
+                                    after = if (auto("afterAutospacing")) 280 else num(a("after")) ?: f.after,
+                                    line = num(a("line")) ?: f.line, lineRule = if (a("line") != null) (a("lineRule") ?: "auto") else f.lineRule
+                                )
+                            }
+                            "contextualSpacing" -> f = f.copy(contextual = a("val").let { it == null || it == "1" || it == "true" || it == "on" })
                             "ind" -> {
                                 val left = num(a("left") ?: a("start"))
                                 val right = num(a("right") ?: a("end"))
@@ -1090,7 +1098,7 @@ class Styles private constructor(private val w: String) {
         if (defs.containsKey(id)) return id
         val basedOn = defaultPara
         val (rp, pf, ppr, rpr) = when (s) {
-            StdStyle.TITLE -> Quad(CharFmt(sz = 52, color = 0xFF17365D.toInt()), ParaFmt(after = 300),
+            StdStyle.TITLE -> Quad(CharFmt(sz = 52, color = 0xFF17365D.toInt()), ParaFmt(after = 300, contextual = true),
                 "<w:spacing w:after=\"300\"/><w:contextualSpacing/>", "<w:color w:val=\"17365D\"/><w:kern w:val=\"28\"/><w:sz w:val=\"52\"/><w:szCs w:val=\"52\"/>")
             StdStyle.SUBTITLE -> Quad(CharFmt(i = true, sz = 26, color = 0xFF5A5A5A.toInt()), ParaFmt(after = 160),
                 "<w:spacing w:after=\"160\"/>", "<w:i/><w:color w:val=\"5A5A5A\"/><w:sz w:val=\"26\"/><w:szCs w:val=\"26\"/>")

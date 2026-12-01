@@ -1305,10 +1305,22 @@ class DocEditorActivity : AppCompatActivity() {
         ed.setTextColor(base.color.let { if (it == null || it == CharFmt.AUTO) ed.autoColor else it })
         ed.gravity = Gravity.TOP or when (e.align) { 1 -> Gravity.CENTER_HORIZONTAL; 2 -> Gravity.END; else -> Gravity.START }
         ed.justificationMode = if (e.align == 3) android.graphics.text.LineBreaker.JUSTIFICATION_MODE_INTER_WORD else android.graphics.text.LineBreaker.JUSTIFICATION_MODE_NONE
+        // Tinggi baris = rumus Word yang sama dengan mode baca (DocxHtml): huruf × faktor fonta × (line ÷ 240).
+        // Dulu: tinggi baris bawaan Android × kelipatan + bantalan fonta → baris lebih tinggi dari Word / mode baca,
+        // sehingga dokumen 1 halaman bisa jadi 2 halaman di editor.
         val line = e.line ?: 240
-        val mult = if (e.lineRule == null || e.lineRule == "auto") line / 240f
-        else ((line / 20f) * ed.ptPx) / (ed.ptPx * (base.sz ?: 22) / 2f * 1.17f)
-        ed.setLineSpacing(0f, mult.coerceIn(0.8f, 3.2f))
+        val fontPx = ed.ptPx * (base.sz ?: 22) / 2f
+        val single = fontPx * DocxHtml.lineFactor(base.font).toFloat()
+        val target = when (e.lineRule) {
+            null, "auto" -> single * line / 240f
+            "exact" -> line / 20f * ed.ptPx
+            else -> max(single, line / 20f * ed.ptPx)          // atLeast
+        }
+        ed.includeFontPadding = false
+        ed.isFallbackLineSpacing = false
+        val fm = ed.paint.fontMetrics
+        ed.setLineSpacing(target - (fm.descent - fm.ascent), 1f)
+        ed.lineTarget = target
 
         val maxIndent = (innerWidth() * 0.45f).toInt()
         val left = twPx(e.left).coerceIn(0, maxIndent)
@@ -1327,17 +1339,39 @@ class DocEditorActivity : AppCompatActivity() {
         r.label.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ed.textSize)
         r.label.typeface = DocFonts.get(base.font, base.b == true, false)
         r.label.setTextColor(ed.currentTextColor)
-        r.label.setLineSpacing(0f, ed.lineSpacingMultiplier)
-        val lp = r.root.layoutParams as? LinearLayout.LayoutParams
-        val top = twPx(e.before).coerceAtMost(dp(40))
-        val bottom = twPx(e.after).coerceAtMost(dp(40))
-        if (lp != null) { lp.topMargin = top; lp.bottomMargin = bottom; r.root.layoutParams = lp }
-        else r.root.layoutParams = LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = top; bottomMargin = bottom }
+        r.label.includeFontPadding = false
+        r.label.setLineSpacing(ed.lineSpacingExtra, 1f)
+        applySpacing(p, e)
         if (relayout) ed.relayout()
+    }
+
+    /**
+     * Spasi sebelum/sesudah paragraf, seperti mode baca: tanpa batas atas (dulu dipotong 40dp), dan "spasi
+     * kontekstual" — di antara dua paragraf bergaya sama yang sama-sama memakainya, spasinya ditiadakan.
+     */
+    private fun applySpacing(p: EPara, eff: ParaFmt = doc.effPara(p.pf)) {
+        val r = rows[p] ?: return
+        var top = twPx(eff.before)
+        var bottom = twPx(eff.after)
+        if (eff.contextual == true) {
+            val list = owners[p]?.list
+            val i = list?.indexOf(p) ?: -1
+            fun same(q: EBlock?) = q is EPara && doc.effPara(q.pf).let { it.contextual == true && it.style == eff.style }
+            if (i >= 0) {
+                if (same(list!!.getOrNull(i - 1))) top = 0
+                if (same(list.getOrNull(i + 1))) bottom = 0
+            }
+        }
+        val lp = r.root.layoutParams as? LinearLayout.LayoutParams
+        if (lp != null) {
+            if (lp.topMargin != top || lp.bottomMargin != bottom) { lp.topMargin = top; lp.bottomMargin = bottom; r.root.layoutParams = lp }
+        } else r.root.layoutParams = LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = top; bottomMargin = bottom }
     }
 
     private fun refreshLists() {
         val labels = doc.listLabels()
+        // susunan berubah (Enter, hapus, sisip): spasi kontekstual tetangga ikut diperbarui
+        for (p in rows.keys) applySpacing(p)
         for ((p, r) in rows) {
             val l = labels[p]
             if (l == null) r.label.visibility = View.GONE

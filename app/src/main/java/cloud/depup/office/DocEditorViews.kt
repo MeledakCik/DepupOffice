@@ -100,9 +100,20 @@ class FmtSpan(val fmt: CharFmt, private val host: ParaEdit) : MetricAffectingSpa
 class SelEnds(val a: ParaEdit, val ao: Int, val b: ParaEdit, val bo: Int)
 
 class ParaEdit(ctx: Context, val host: DocEditorActivity) : androidx.appcompat.widget.AppCompatEditText(ctx) {
+    /** Tinggi baris yang diinginkan (px), seperti Word; 0 = bawaan. Lihat applyParaLook. */
+    var lineTarget = 0f
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val t = System.nanoTime()
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        // Spasi antarbaris Android tidak ditambahkan ke baris TERAKHIR paragraf → baris terakhir (dan paragraf satu
+        // baris / kosong) lebih pendek dari Word. Dilengkapi di sini sampai setinggi [lineTarget].
+        val l = layout
+        if (lineTarget > 0f && l != null && l.lineCount > 0 && MeasureSpec.getMode(heightMeasureSpec) != MeasureSpec.EXACTLY) {
+            val last = l.lineCount - 1
+            val fix = Math.round(lineTarget) - (l.getLineBottom(last) - l.getLineTop(last))
+            if (fix > 0) setMeasuredDimension(measuredWidth, measuredHeight + fix)
+        }
         EdPerf.paraMeasureNs += System.nanoTime() - t; EdPerf.paraMeasures++
     }
 

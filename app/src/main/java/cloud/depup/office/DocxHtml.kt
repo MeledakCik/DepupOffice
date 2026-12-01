@@ -571,7 +571,8 @@ object DocxHtml {
     }
 
     /** Faktor tinggi baris "single" per font (sesuai metrik font Office). */
-    private fun lineFactor(font: String?): Double {
+    /** Tinggi satu baris (spasi tunggal) ÷ ukuran huruf, seperti Word. Dipakai juga oleh editor. */
+    fun lineFactor(font: String?): Double {
         val f = (font ?: "").lowercase()
         return when {
             f.contains("calibri") || f.contains("carlito") -> 1.22
