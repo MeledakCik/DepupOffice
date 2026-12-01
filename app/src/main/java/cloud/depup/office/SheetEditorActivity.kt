@@ -267,10 +267,8 @@ class SheetEditorActivity : AppCompatActivity() {
         if (rawUri == null) { buildUi(loadTemplate(intent.getStringExtra(EXTRA_TEMPLATE))); return }
         // Berkas diurai di LATAR (workbook besar tidak membekukan layar). Tanpa batas baris/kolom dari DepUp:
         // seluruh workbook dimuat sejauh memori HP sanggup; bila tidak cukup, pengguna diberi tahu.
-        val loading = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setBackgroundColor(C.SURFACE2) }
-        loading.add(android.widget.ProgressBar(this), w = dp(40), h = dp(40))
-        loading.add(tv("Membuka spreadsheet…", 13f, C.MUTED).apply { gravity = Gravity.CENTER }, top = 10)
-        setContentView(loading)
+        // Kerangka tabel tampil seketika; putaran hanya bila memuat > 300 ms (lihat loadingShell).
+        setContentView(loadingShell("Membuka spreadsheet…", SHELL_SHEET))
         Thread(null, {
             val name = try { Files.nameOf(this, rawUri) } catch (_: Throwable) { "Spreadsheet" }
             var tooBig = false

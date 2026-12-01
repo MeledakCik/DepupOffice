@@ -18,6 +18,8 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.RectF
+import android.animation.ValueAnimator
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
@@ -1323,7 +1325,7 @@ fun AppCompatActivity.fail(t: Throwable) {
  * Tidak bisa ditutup pengguna; pemanggil menutupnya sendiri.
  */
 fun AppCompatActivity.busy(msg: String): Dialog {
-    val d = Dialog(this)
+    val d = BusyDialog(this)
     d.requestWindowFeature(Window.FEATURE_NO_TITLE)
     val card = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
@@ -1341,15 +1343,143 @@ fun AppCompatActivity.busy(msg: String): Dialog {
     frame.addView(card, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.CENTER))
     d.setContentView(frame)
     d.setCancelable(false)
+    // Strategi loading: operasi singkat (< 300 ms) tidak memunculkan apa pun — tidak ada kartu yang berkedip.
+    // Dialog sudah terpasang (menahan sentuhan) tapi tak terlihat; baru tampil bila prosesnya > 300 ms, lalu tetap
+    // tampil minimal 400 ms. Lewat 3 detik: petunjuk bahwa prosesnya memang butuh waktu.
+    val dim = if (C.dark) 0.55f else 0.28f
     d.window?.apply {
         setBackgroundDrawable(ColorDrawable(0))
         setLayout(WRAP, WRAP)
-        setDimAmount(if (C.dark) 0.55f else 0.28f)
-        setWindowAnimations(R.style.DlgMotion)
+        setDimAmount(0f)
     }
+    card.alpha = 0f
     d.inheritSecure(this)
     d.show()
+    frame.postDelayed({
+        if (!d.isShowing) return@postDelayed
+        d.shownAt = android.os.SystemClock.uptimeMillis()
+        d.window?.setDimAmount(dim)
+        if (Motion.on()) { card.animate().alpha(1f).setDuration(Motion.MED).setInterpolator(Motion.STANDARD).start(); card.pop(0.94f) }
+        else card.alpha = 1f
+    }, BusyDialog.REVEAL_MS)
+    frame.postDelayed({
+        if (!d.isShowing) return@postDelayed
+        val hint = tv("Masih diproses, mohon tunggu…", 13f, C.MUTED).apply { setPadding(dp(14), dp(2), 0, 0) }
+        val col = vbox()
+        val label = card.getChildAt(1)
+        card.removeView(label)
+        col.add(label, w = WRAP); col.add(hint, w = WRAP)
+        card.add(col, w = WRAP)
+        if (Motion.on()) hint.glide()
+    }, 3000L)
     return d
+}
+
+/** Dialog "sedang diproses" yang tidak berkedip: bila sudah tampil, ditutup paling cepat 400 ms setelah muncul. */
+class BusyDialog(ctx: Context) : Dialog(ctx) {
+    var shownAt = 0L
+    override fun dismiss() {
+        val left = if (shownAt == 0L) 0L else MIN_SHOW_MS - (android.os.SystemClock.uptimeMillis() - shownAt)
+        if (left <= 0L || window?.decorView == null || ownerActivity?.isFinishing == true) { safe(); return }
+        window!!.decorView.postDelayed({ safe() }, left)
+    }
+    private fun safe() { try { if (isShowing) super.dismiss() } catch (_: Throwable) {} }
+    companion object { const val REVEAL_MS = 300L; const val MIN_SHOW_MS = 400L }
+}
+
+const val SHELL_DOC = 0
+const val SHELL_SHEET = 1
+const val SHELL_PDF = 2
+
+/**
+ * Layar membuka berkas sesuai strategi loading: KERANGKA halaman (skeleton dokumen / tabel / PDF) tampil seketika,
+ * jadi layar tidak pernah kosong; putaran + [msg] baru muncul bila memuat > 300 ms (berkas kecil terbuka tanpa
+ * putaran berkedip), dan lewat 3 detik ada petunjuk bahwa berkas besar butuh waktu.
+ */
+fun Context.loadingShell(msg: String, kind: Int = SHELL_DOC, bg: Int = C.SURFACE2): View {
+    val ctx = this
+    val root = FrameLayout(ctx).apply { setBackgroundColor(bg) }
+    val col = vbox().apply { gravity = Gravity.CENTER_HORIZONTAL }
+    val sw = resources.displayMetrics.widthPixels
+    val w = if (kind == SHELL_SHEET) (sw - dp(48)) else minOf((sw * 0.62f).toInt(), dp(300))
+    val h = if (kind == SHELL_SHEET) (w * 0.78f).toInt() else (w * 1.414f).toInt()
+    val sk = SkeletonPage(ctx, kind)
+    col.add(sk, w = w, h = h)
+    val row = hbox(Gravity.CENTER)
+    row.add(ProgressBar(ctx).apply { indeterminateTintList = ColorStateList.valueOf(C.ACCENT) }, w = dp(22), h = dp(22))
+    row.add(tv(msg, 13f, C.MUTED).apply {
+        maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.MIDDLE; setPadding(dp(10), 0, 0, 0)
+        maxWidth = sw - dp(100)
+    }, w = WRAP)
+    row.alpha = 0f
+    row.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+    col.add(row, top = 20, w = WRAP)
+    val hint = tv("Berkas besar butuh waktu sedikit lebih lama…", 12f, C.MUTED).apply { gravity = Gravity.CENTER; alpha = 0f }
+    col.add(hint, top = 6, w = WRAP)
+    root.addView(col, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.CENTER))
+    root.contentDescription = msg
+    root.postDelayed({ if (Motion.on()) row.animate().alpha(1f).setDuration(Motion.MED).start() else row.alpha = 1f }, BusyDialog.REVEAL_MS)
+    root.postDelayed({ if (Motion.on()) hint.animate().alpha(1f).setDuration(Motion.MED).start() else hint.alpha = 1f }, 3000L)
+    return root
+}
+
+/** Kerangka halaman abu-abu yang "bernapas" pelan selama memuat (berhenti sendiri saat dilepas dari layar). */
+private class SkeletonPage(ctx: Context, private val kind: Int) : View(ctx) {
+    private val paper = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = if (C.dark) C.SURFACE else Color.WHITE }
+    private val bar = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = C.LINE }
+    private val r = RectF()
+    private var pulse: ValueAnimator? = null
+    private var k = 1f
+
+    init { elevation = ctx.dp(2).toFloat(); importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (!Motion.on()) return
+        pulse = ValueAnimator.ofFloat(1f, 0.45f).apply {
+            duration = 900L; repeatMode = ValueAnimator.REVERSE; repeatCount = ValueAnimator.INFINITE
+            interpolator = Motion.STANDARD
+            addUpdateListener { k = it.animatedValue as Float; invalidate() }
+            start()
+        }
+    }
+    override fun onDetachedFromWindow() { pulse?.cancel(); pulse = null; super.onDetachedFromWindow() }
+
+    private fun line(c: Canvas, x: Float, y: Float, w: Float, th: Float) {
+        r.set(x, y, x + w, y + th); c.drawRoundRect(r, th / 2f, th / 2f, bar)
+    }
+
+    override fun onDraw(c: Canvas) {
+        val w = width.toFloat(); val h = height.toFloat()
+        val rad = context.dp(10).toFloat()
+        r.set(0f, 0f, w, h); c.drawRoundRect(r, rad, rad, paper)
+        bar.alpha = (255 * (0.35f + 0.65f * k)).toInt()
+        val pad = w * 0.1f
+        val th = maxOf(context.dp(6).toFloat(), w * 0.028f)
+        when (kind) {
+            SHELL_SHEET -> {
+                val rows = 9; val cols = 4
+                val rh = (h - pad) / rows; val cw = (w - pad) / cols
+                for (i in 0 until rows) for (j in 0 until cols) {
+                    val fw = cw * (if ((i + j) % 3 == 0) 0.55f else 0.75f)
+                    line(c, pad / 2 + j * cw + cw * 0.12f, pad / 2 + i * rh + (rh - th) / 2, fw, th)
+                }
+            }
+            else -> {
+                var y = pad
+                line(c, pad, y, w * 0.5f, th * 1.5f); y += th * 4f
+                if (kind == SHELL_PDF) {
+                    r.set(pad, y, w - pad, y + h * 0.28f); c.drawRoundRect(r, th, th, bar); y += h * 0.28f + th * 3f
+                }
+                var i = 0
+                while (y + th < h - pad) {
+                    val f = if (i % 5 == 4) 0.55f else 1f
+                    line(c, pad, y, (w - 2 * pad) * f, th)
+                    y += th * (if (i % 5 == 4) 4f else 2.4f); i++
+                }
+            }
+        }
+    }
 }
 
 /** Jalankan pekerjaan berat di thread terpisah dengan dialog "sedang diproses". */
