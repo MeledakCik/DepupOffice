@@ -21,11 +21,11 @@ object Nav : Application.ActivityLifecycleCallbacks {
 
     fun init(app: Application) = app.registerActivityLifecycleCallbacks(this)
 
-    private fun keyOf(a: Activity): String? = try {
-        val i = a.intent ?: return null
+    private fun keyOf(a: Activity): String? {
         if (a is MainActivity) return null   // beranda punya alurnya sendiri (onNewIntent)
-        android.content.Intent(i).apply { flags = 0 }.toUri(0)
-    } catch (_: Throwable) { null }
+        val i = a.intent ?: return null
+        return try { android.content.Intent(i).apply { flags = 0 }.toUri(0) } catch (_: Throwable) { null }
+    }
 
     override fun onActivityCreated(a: Activity, saved: Bundle?) {
         live.removeAll { e -> e.act.get().let { it == null || it.isDestroyed } }
