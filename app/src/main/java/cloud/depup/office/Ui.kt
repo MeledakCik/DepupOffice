@@ -556,7 +556,14 @@ fun View.tappable(desc: String? = null, onClick: () -> Unit) {
     minimumHeight = context.dp(48)
     if (background == null) background = context.rippleBg(12)
     else if (background !is RippleDrawable) background = RippleDrawable(ColorStateList.valueOf(C.RIPPLE), background, null)
-    setOnClickListener { onClick() }
+    // ketuk ganda tak sengaja pada kartu/baris (mis. membuka dokumen dua kali) diabaikan; ketukan berikutnya tetap jalan
+    var last = 0L
+    setOnClickListener {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - last < 320L) return@setOnClickListener
+        last = now
+        onClick()
+    }
     springPress(0.975f)
 }
 

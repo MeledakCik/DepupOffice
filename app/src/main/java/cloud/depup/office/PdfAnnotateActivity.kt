@@ -64,6 +64,10 @@ class MarkView(ctx: Context) : View(ctx) {
     private enum class Drag { NONE, MOVE, CORNER, RIGHT, BOTTOM, ROTATE, DELETE, PINCH }
     private val SIZE_HANDLES = arrayOf(Drag.CORNER, Drag.RIGHT, Drag.BOTTOM)
     private var drag = Drag.NONE
+    private val geo0 = FloatArray(5)                       // posisi/ukuran/rotasi stempel saat gestur mulai (dipulihkan bila batal)
+    private var slopOk = false                             // geser baru dimulai setelah melewati touch slop (abaikan getaran jari)
+    private val slop by lazy { android.view.ViewConfiguration.get(context).scaledTouchSlop.toFloat() }
+    private fun snap0(s: PageMarks.Stamp) { val g = geo(s); System.arraycopy(g, 0, geo0, 0, 4); geo0[4] = s.rot; slopOk = false }
     private var hw0 = 0f; private var hh0 = 0f            // setengah ukuran (px) saat mulai menarik
     private var pinchDist = 0f; private var pinchAng = 0f; private var pinchRot = 0f
     private val handleR get() = dp(13).toFloat()
@@ -192,14 +196,14 @@ class MarkView(ctx: Context) : View(ctx) {
                     if (cur != null) {
                         val h = handles(cur).entries.firstOrNull { near(it.value, e.x, e.y) }?.key
                         if (h == Drag.DELETE) { marks.items.remove(cur); selected = null; onChanged?.invoke(); return true }
-                        if (h != null) { drag = h; val g = geo(cur); hw0 = g[2]; hh0 = g[3]; return true }
+                        if (h != null) { drag = h; snap0(cur); slopOk = true; val g = geo(cur); hw0 = g[2]; hh0 = g[3]; return true }
                     }
                     val hitS = marks.items.lastOrNull { it is PageMarks.Stamp && insideStamp(it, e.x, e.y) } as? PageMarks.Stamp
-                    if (hitS != null) { selected = hitS; drag = Drag.MOVE } else selected = null
+                    if (hitS != null) { selected = hitS; drag = Drag.MOVE; snap0(hitS) } else selected = null
                 }
                 MotionEvent.ACTION_POINTER_DOWN -> selected?.let { s ->
                     if (e.pointerCount == 2) {
-                        drag = Drag.PINCH
+                        drag = Drag.PINCH; slopOk = true
                         pinchDist = kotlin.math.hypot(e.getX(1) - e.getX(0), e.getY(1) - e.getY(0)).coerceAtLeast(1f)
                         pinchAng = Math.toDegrees(kotlin.math.atan2((e.getY(1) - e.getY(0)).toDouble(), (e.getX(1) - e.getX(0)).toDouble())).toFloat()
                         pinchRot = s.rot
@@ -209,7 +213,11 @@ class MarkView(ctx: Context) : View(ctx) {
                 MotionEvent.ACTION_MOVE -> selected?.let { s ->
                     val g = geo(s)
                     when (drag) {
-                        Drag.MOVE -> if (e.pointerCount == 1) setGeo(s, g[0] + e.x - lastX, g[1] + e.y - lastY, g[2], g[3])
+                        Drag.MOVE -> if (e.pointerCount == 1) {
+                            if (!slopOk && kotlin.math.hypot(e.x - downX, e.y - downY) < slop) return true   // masih getaran
+                            slopOk = true
+                            setGeo(s, g[0] + e.x - lastX, g[1] + e.y - lastY, g[2], g[3])
+                        }
                         Drag.CORNER -> {
                             // proporsional, pusat tetap: proyeksi jari ke diagonal sudut
                             val p = toLocal(g, e.x, e.y)
@@ -232,7 +240,13 @@ class MarkView(ctx: Context) : View(ctx) {
                     invalidate()
                 }
                 MotionEvent.ACTION_POINTER_UP -> if (drag == Drag.PINCH) drag = Drag.NONE
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { if (drag != Drag.NONE) onChanged?.invoke(); drag = Drag.NONE; invalidate() }
+                MotionEvent.ACTION_UP -> { if (drag != Drag.NONE && slopOk) onChanged?.invoke(); drag = Drag.NONE; invalidate() }
+                MotionEvent.ACTION_CANCEL -> {
+                    // dibatalkan sistem: kembalikan stempel ke keadaan sebelum gestur, tanpa commit
+                    val s = selected
+                    if (drag != Drag.NONE && s != null) { s.rot = geo0[4]; setGeo(s, geo0[0], geo0[1], geo0[2], geo0[3]) }
+                    drag = Drag.NONE; invalidate()
+                }
             }
             return true
         }
@@ -264,7 +278,8 @@ class MarkView(ctx: Context) : View(ctx) {
                 s.pts.add(fx(e.x)); s.pts.add(fy(e.y))
                 invalidate()
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { if (cur != null) { cur = null; onChanged?.invoke() } }
+            MotionEvent.ACTION_UP -> { if (cur != null) { cur = null; onChanged?.invoke() } }
+            MotionEvent.ACTION_CANCEL -> { cur?.let { marks.items.remove(it); invalidate() }; cur = null }   // goresan batal: dibuang
         }
         return true
     }
