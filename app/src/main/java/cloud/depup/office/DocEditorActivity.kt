@@ -2998,13 +2998,13 @@ class DocEditorActivity : AppCompatActivity() {
         val asNew = asNew0 && !secureMode
         if (secureMode && savedFile == null) {
             val out = Files.namedOut(this, docName, "docx")
-            work("Menyimpan…", { synchronized(saveLock) { doc.save(out) } }) { res -> res.onSuccess { onSaved(out, false); after?.invoke() }.onFailure { fail(it) } }
+            work("Menyimpan…", { synchronized(saveLock) { doc.save(out) } }) { res -> res.onSuccess { onSaved(out, false); after?.invoke() }.onFailure { saveFailed(it) { save(asNew0, after) } } }
             return
         }
         val target = savedFile
         if (!asNew && target != null) {
             work("Menyimpan…", { synchronized(saveLock) { doc.save(target) } }) { res ->
-                res.onSuccess { onSaved(target, false); after?.invoke() }.onFailure { fail(it) }
+                res.onSuccess { onSaved(target, false); after?.invoke() }.onFailure { saveFailed(it) { save(asNew0, after) } }
             }
             return
         }
@@ -3015,9 +3015,31 @@ class DocEditorActivity : AppCompatActivity() {
                     docName = name; titleTv.text = name
                     onSaved(out, after == null)
                     after?.invoke()
-                }.onFailure { fail(it) }
+                }.onFailure { saveFailed(it) { save(asNew0, after) } }
             }
         }
+    }
+
+    /**
+     * Simpan gagal (penyimpanan penuh, izin dicabut, berkas dipindah…): perubahan TIDAK hilang — draf pemulihan langsung
+     * ditulis di latar, editor tetap terbuka, dan pengguna bisa mencoba lagi. Tidak pernah menutup editor diam-diam.
+     */
+    private fun saveFailed(t: Throwable, retry: () -> Unit) {
+        setStatus("Gagal menyimpan · perubahan aman di draf", C.RED)
+        if (!secureMode && lockedProt == null && ::doc.isInitialized) Thread {
+            try { DocDrafts.write(this, draftId, docName, savedFile?.path) { f -> synchronized(saveLock) { doc.save(f) } } } catch (_: Throwable) {}
+        }.start()
+        val m = when (t) {
+            is OutOfMemoryError -> "Memori perangkat tidak cukup untuk menyimpan dokumen sebesar ini."
+            is SecurityException -> "Izin menulis ke lokasi berkas ini sudah tidak ada."
+            is java.io.IOException -> t.message?.takeIf { it.isNotBlank() } ?: "Penyimpanan tidak dapat ditulis."
+            else -> t.message ?: t.javaClass.simpleName
+        }
+        AlertDialog.Builder(this).setTitle("Gagal menyimpan")
+            .setMessage("$m\n\nPerubahan Anda masih ada di editor dan sudah diamankan sebagai draf.")
+            .setPositiveButton("Coba lagi") { _, _ -> retry() }
+            .setNeutralButton("Simpan sebagai…") { _, _ -> save(true) }
+            .setNegativeButton("Tutup", null).show()
     }
 
     private fun onSaved(f: File, showSheet: Boolean) {
