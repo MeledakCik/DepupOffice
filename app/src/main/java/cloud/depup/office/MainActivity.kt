@@ -2307,6 +2307,9 @@ class MainActivity : AppCompatActivity(), ThemeFade.Host {
             LiquidGlass.setDispersion(this, on)
             content.postDelayed({ if (!isFinishing) recreate() }, 240L)
         }.apply { setPadding(0, dp(10), 0, 0) })
+        tc.add(switchRow(R.drawable.ic_spark, "Pantau kelancaran",
+            "Tampilkan pil kecil berisi refresh rate, durasi frame p95 dan persentase frame yang terlambat. Untuk menguji kelancaran aplikasi.",
+            FrameStats.on) { on -> FrameStats.set(this, on) }.apply { setPadding(0, dp(10), 0, 0) })
         // transparansi & blur kaca yang bisa diatur bebas (hanya bermakna saat efek kaca menyala; tanpa blur kaca pekat)
         if (Glass.adjustable) {
             tc.add(View(this).apply { setBackgroundColor(C.LINE) }, top = 4, h = 1)
