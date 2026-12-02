@@ -68,6 +68,7 @@ class ScanPage(
 class CropView(ctx: Context) : View(ctx) {
     private var shown: Bitmap? = null
     /** 4 titik sudut (pecahan 0..1): KiriAtas, KananAtas, KananBawah, KiriBawah. */
+    private var downQuad: FloatArray? = null
     var quad: FloatArray = Quad.full()
         private set
     var onChange: (() -> Unit)? = null
@@ -438,7 +439,7 @@ class CropView(ctx: Context) : View(ctx) {
                     return true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    currentRedactRect = RectF(
+                    currentRedactRect?.set(
                         minOf(startRx, e.x), minOf(startRy, e.y),
                         maxOf(startRx, e.x), maxOf(startRy, e.y)
                     )
@@ -446,7 +447,8 @@ class CropView(ctx: Context) : View(ctx) {
                     return true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    val cr = currentRedactRect
+                    // gestur dibatalkan sistem (mis. notifikasi ditarik) → kotak sementara dibuang, tidak di-commit
+                    val cr = currentRedactRect.takeIf { e.actionMasked == MotionEvent.ACTION_UP }
                     if (cr != null && cr.width() > 10f && cr.height() > 10f && img.width() > 0f) {
                         val relLeft = ((cr.left - img.left) / img.width()).coerceIn(0f, 1f)
                         val relTop = ((cr.top - img.top) / img.height()).coerceIn(0f, 1f)
@@ -488,6 +490,7 @@ class CropView(ctx: Context) : View(ctx) {
                     if (r.contains(e.x.toInt(), e.y.toInt())) best = 20
                 }
                 drag = if (best < 0) 0 else best
+                if (drag != 0) downQuad = quad.copyOf()   // untuk dipulihkan bila gestur dibatalkan sistem
                 lx = e.x; ly = e.y
                 if (drag != 0) { parent?.requestDisallowInterceptTouchEvent(true); invalidate() }
                 return drag != 0
@@ -520,6 +523,15 @@ class CropView(ctx: Context) : View(ctx) {
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 val was = drag
                 drag = 0; rejected = false
+                if (e.actionMasked == MotionEvent.ACTION_CANCEL && was != 0) {
+                    // dibatalkan (bukan dilepas): kembali ke bentuk sebelum gestur, tanpa commit
+                    downQuad?.let { quad = it; onChange?.invoke() }
+                    downQuad = null
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    invalidate()
+                    return true
+                }
+                downQuad = null
                 parent?.requestDisallowInterceptTouchEvent(false)
                 invalidate()
                 if (was != 0) onRelease?.invoke()

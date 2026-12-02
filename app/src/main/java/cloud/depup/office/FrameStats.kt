@@ -23,6 +23,8 @@ import android.widget.TextView
  * 1. [FrameStats] "Pantau kelancaran" (Setelan): mengukur SETIAP frame dari FrameMetrics sistem — bukan FPS rata-rata —
  *    lalu menampilkan pil kecil: refresh rate, p95 durasi frame, dan persentase frame yang melewati deadline
  *    (target awal modul: < 1 % pada skenario normal). Dihitung di thread latar; pil diperbarui sekali per detik.
+ *    Modul 04: juga latensi INPUT → frame — dari waktu sentuhan (MotionEvent) sampai frame berikutnya selesai dirender
+ *    (perkiraan dari sisi aplikasi; belum termasuk presentasi layar) — p95, target awal ≤ 100 ms.
  * 2. Overdraw: bila isi layar sudah menutup seluruh jendela dengan latar pekat, latar JENDELA (yang tertutup penuh)
  *    tidak digambar lagi — satu lapisan layar penuh lebih sedikit tiap frame. Dipulihkan otomatis bila isi layar diganti.
  */
@@ -37,6 +39,10 @@ object FrameStats : Application.ActivityLifecycleCallbacks {
     private var count = 0; private var idx = 0
     private var hz = 60f
     private val sorted = FloatArray(N)
+    private val lat = FloatArray(N)                    // ms input → frame selesai
+    private var latCount = 0; private var latIdx = 0
+    @Volatile private var pendingInput = 0L            // nanoTime sentuhan yang belum terlihat di frame
+    private var origCb: Window.Callback? = null
 
     private val worker by lazy { HandlerThread("depup-frame").apply { start() }.let { Handler(it.looper) } }
     private val main = Handler(Looper.getMainLooper())
@@ -72,7 +78,11 @@ object FrameStats : Application.ActivityLifecycleCallbacks {
         if (Build.VERSION.SDK_INT < 24 || host === a) return
         detach(host ?: a)
         host = a
-        synchronized(this) { count = 0; idx = 0 }
+        synchronized(this) { count = 0; idx = 0; latCount = 0; latIdx = 0 }
+        pendingInput = 0L
+        // sentuhan dicatat lewat pembungkus Window.Callback (semua metode lain diteruskan apa adanya)
+        val cb = a.window.callback
+        if (cb != null && cb !is InputClock) { origCb = cb; a.window.callback = InputClock(cb) }
         hz = try {
             (if (Build.VERSION.SDK_INT >= 30) a.display else @Suppress("DEPRECATION") a.windowManager.defaultDisplay)?.refreshRate ?: 60f
         } catch (_: Throwable) { 60f }
@@ -80,9 +90,15 @@ object FrameStats : Application.ActivityLifecycleCallbacks {
             if (m.getMetric(FrameMetrics.FIRST_DRAW_FRAME) == 1L) return@OnFrameMetricsAvailableListener
             val total = m.getMetric(FrameMetrics.TOTAL_DURATION)
             val deadline = if (Build.VERSION.SDK_INT >= 31) m.getMetric(FrameMetrics.DEADLINE) else (1e9f / hz).toLong()
+            val inT = pendingInput
+            val lt = if (inT != 0L && Build.VERSION.SDK_INT >= 26) {
+                val vs = m.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP)
+                if (vs >= inT - 2_000_000L) { pendingInput = 0L; (vs + total - inT) / 1e6f } else -1f
+            } else -1f
             synchronized(this) {
                 dur[idx] = total / 1e6f; missed[idx] = total > deadline
                 idx = (idx + 1) % N; if (count < N) count++
+                if (lt in 0f..2000f) { lat[latIdx] = lt; latIdx = (latIdx + 1) % N; if (latCount < N) latCount++ }
             }
         }
         listener = l
@@ -110,6 +126,9 @@ object FrameStats : Application.ActivityLifecycleCallbacks {
         val l = listener
         if (l != null && Build.VERSION.SDK_INT >= 24) try { host?.window?.removeOnFrameMetricsAvailableListener(l as Window.OnFrameMetricsAvailableListener) } catch (_: Throwable) {}
         listener = null
+        val w = host?.window
+        if (w != null && w.callback is InputClock) origCb?.let { w.callback = it }
+        origCb = null
         hud?.let { (it.parent as? ViewGroup)?.removeView(it) }
         hud = null; host = null
     }
@@ -118,21 +137,37 @@ object FrameStats : Application.ActivityLifecycleCallbacks {
         override fun run() {
             val tv = hud ?: return
             worker.post {
-                val n: Int; var miss = 0
+                val n: Int; var miss = 0; val ln: Int
+                val lsorted = FloatArray(N)
                 synchronized(this@FrameStats) {
                     n = count
                     System.arraycopy(dur, 0, sorted, 0, n)
                     for (i in 0 until n) if (missed[i]) miss++
+                    ln = latCount
+                    System.arraycopy(lat, 0, lsorted, 0, ln)
                 }
                 val text = if (n < 10) "${hz.toInt()} Hz · mengukur…" else {
                     java.util.Arrays.sort(sorted, 0, n)
                     val p95 = sorted[((n - 1) * 0.95f).toInt()]
                     val budget = 1000f / hz
-                    String.format(java.util.Locale.ROOT, "%d Hz · p95 %.1f/%.1f ms · telat %.1f%%", hz.toInt(), p95, budget, miss * 100f / n)
+                    val frame = String.format(java.util.Locale.ROOT, "%d Hz · p95 %.1f/%.1f ms · telat %.1f%%", hz.toInt(), p95, budget, miss * 100f / n)
+                    if (ln < 5) frame else {
+                        java.util.Arrays.sort(lsorted, 0, ln)
+                        frame + String.format(java.util.Locale.ROOT, "\ninput→frame p50 %.0f · p95 %.0f ms", lsorted[(ln - 1) / 2], lsorted[((ln - 1) * 0.95f).toInt()])
+                    }
                 }
                 main.post { if (hud === tv) tv.text = text }
             }
             main.postDelayed(this, 1000L)
+        }
+    }
+
+    /** Mencatat waktu sentuhan (turun / geser / angkat) lalu meneruskan semuanya ke callback asli tanpa perubahan. */
+    private class InputClock(private val d: Window.Callback) : Window.Callback by d {
+        override fun dispatchTouchEvent(e: android.view.MotionEvent): Boolean {
+            // eventTime = jam monotonik yang sama dengan cap vsync FrameMetrics
+            if (pendingInput == 0L) pendingInput = e.eventTime * 1_000_000L
+            return d.dispatchTouchEvent(e)
         }
     }
 
