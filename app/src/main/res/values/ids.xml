@@ -16,4 +16,6 @@
     <item name="press_spring" type="id" />
     <!-- Motion.ViewSprings: pegas fisika geser & skala milik tampilan. -->
     <item name="view_springs" type="id" />
+    <!-- FrameStats: latar jendela asli (dipulihkan bila isi layar baru tidak pekat). -->
+    <item name="window_bg_trim" type="id" />
 </resources>

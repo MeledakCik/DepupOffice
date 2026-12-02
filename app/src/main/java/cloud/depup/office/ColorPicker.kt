@@ -151,12 +151,20 @@ object ColorPicker {
         private val rect = RectF()
         private val r = ctx.dp(8).toFloat()
 
+        // shader dibuat ulang hanya bila rona / ukuran berubah — bukan tiap frame saat jari menggeser titik
+        private var shHue = -1f; private var shW = 0; private var shH = 0
+        private val hsvTmp = floatArrayOf(0f, 1f, 1f)
+
         override fun onDraw(canvas: Canvas) {
             rect.set(0f, 0f, width.toFloat(), height.toFloat())
-            val hueColor = Color.HSVToColor(floatArrayOf(hsv[0], 1f, 1f))
-            val sat = LinearGradient(0f, 0f, width.toFloat(), 0f, Color.WHITE, hueColor, Shader.TileMode.CLAMP)
-            val dark = LinearGradient(0f, 0f, 0f, height.toFloat(), Color.TRANSPARENT, Color.BLACK, Shader.TileMode.CLAMP)
-            p.shader = ComposeShader(sat, dark, PorterDuff.Mode.SRC_OVER)
+            if (hsv[0] != shHue || width != shW || height != shH) {
+                shHue = hsv[0]; shW = width; shH = height
+                hsvTmp[0] = hsv[0]
+                val hueColor = Color.HSVToColor(hsvTmp)
+                val sat = LinearGradient(0f, 0f, width.toFloat(), 0f, Color.WHITE, hueColor, Shader.TileMode.CLAMP)
+                val dark = LinearGradient(0f, 0f, 0f, height.toFloat(), Color.TRANSPARENT, Color.BLACK, Shader.TileMode.CLAMP)
+                p.shader = ComposeShader(sat, dark, PorterDuff.Mode.SRC_OVER)
+            }
             canvas.drawRoundRect(rect, r, r, p)
             val x = hsv[1] * width; val y = (1 - hsv[2]) * height
             ring.color = Color.WHITE; canvas.drawCircle(x, y, r, ring)
@@ -177,6 +185,7 @@ object ColorPicker {
     @SuppressLint("ViewConstructor")
     private class HueView(ctx: Context, private val hsv: FloatArray) : View(ctx) {
         var onChange: () -> Unit = {}
+        private var shH = -1
         private val p = Paint(Paint.ANTI_ALIAS_FLAG)
         private val mark = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = ctx.dp(3).toFloat() }
         private val rect = RectF()
@@ -184,8 +193,11 @@ object ColorPicker {
 
         override fun onDraw(canvas: Canvas) {
             rect.set(0f, 0f, width.toFloat(), height.toFloat())
-            val colors = IntArray(7) { Color.HSVToColor(floatArrayOf(it * 60f, 1f, 1f)) }
-            p.shader = LinearGradient(0f, 0f, 0f, height.toFloat(), colors, null, Shader.TileMode.CLAMP)
+            if (height != shH) {   // pita rona tetap: shader cukup dibuat sekali per ukuran
+                shH = height
+                val colors = IntArray(7) { Color.HSVToColor(floatArrayOf(it * 60f, 1f, 1f)) }
+                p.shader = LinearGradient(0f, 0f, 0f, height.toFloat(), colors, null, Shader.TileMode.CLAMP)
+            }
             canvas.drawRoundRect(rect, r, r, p)
             val y = hsv[0] / 360f * height
             mark.color = Color.WHITE

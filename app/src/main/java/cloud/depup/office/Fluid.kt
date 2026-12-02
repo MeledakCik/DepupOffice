@@ -686,6 +686,7 @@ class TabBar(ctx: Context) : LinearLayout(ctx), GlassScaffold.Minimizable {
 
     /** Lensa kaca shader (Android 13+); null = belum dibuat / tidak tersedia (lensa kanvas). */
     private var lensFx: TabLensFx? = null
+    private val lensRect = RectF()
     /** true bila frame terakhir memakai kaca shader (pembesaran ikon dilakukan shader, bukan skala tampilan). */
     private var realGlass = false
 
@@ -814,7 +815,7 @@ class TabBar(ctx: Context) : LinearLayout(ctx), GlassScaffold.Minimizable {
             return
         }
         val lf = ind.lift
-        val r = if (lf > 0.01f) ind.rect()?.let { RectF(it) } else null
+        val r = if (lf > 0.01f) ind.rect()?.let { lensRect.set(it); lensRect } else null   // tanpa alokasi per frame
         var real = false
         if (r != null && Build.VERSION.SDK_INT >= 33 && LiquidGlass.active() && canvas.isHardwareAccelerated) {
             val fx = lensFx ?: try { TabLensFx().also { lensFx = it } } catch (_: Throwable) { LiquidGlass.fail(); null }

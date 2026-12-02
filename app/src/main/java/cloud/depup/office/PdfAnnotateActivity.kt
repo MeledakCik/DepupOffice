@@ -62,10 +62,12 @@ class MarkView(ctx: Context) : View(ctx) {
         set(v) { field = v; onSelect?.invoke(v); invalidate() }
     var onSelect: ((PageMarks.Stamp?) -> Unit)? = null
     private enum class Drag { NONE, MOVE, CORNER, RIGHT, BOTTOM, ROTATE, DELETE, PINCH }
+    private val SIZE_HANDLES = arrayOf(Drag.CORNER, Drag.RIGHT, Drag.BOTTOM)
     private var drag = Drag.NONE
     private var hw0 = 0f; private var hh0 = 0f            // setengah ukuran (px) saat mulai menarik
     private var pinchDist = 0f; private var pinchAng = 0f; private var pinchRot = 0f
     private val handleR get() = dp(13).toFloat()
+    private val arcR = RectF()   // dipakai ulang tiap gambar (tanpa alokasi saat menggeser)
     private val hitR get() = dp(24).toFloat()
     private val hPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; style = Paint.Style.FILL; setShadowLayer(dp(2).toFloat(), 0f, dp(1).toFloat(), 0x55000000) }
     private val hStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = C.ACCENT; style = Paint.Style.STROKE; strokeWidth = dp(2).toFloat(); strokeCap = Paint.Cap.ROUND }
@@ -158,10 +160,10 @@ class MarkView(ctx: Context) : View(ctx) {
             hs[Drag.ROTATE]?.let { r ->
                 c.drawLine(top[0], top[1], r[0], r[1], hStroke)
                 c.drawCircle(r[0], r[1], handleR, hPaint)
-                val o = RectF(r[0] - handleR * 0.5f, r[1] - handleR * 0.5f, r[0] + handleR * 0.5f, r[1] + handleR * 0.5f)
-                c.drawArc(o, -60f, 280f, false, hStroke)          // panah putar
+                arcR.set(r[0] - handleR * 0.5f, r[1] - handleR * 0.5f, r[0] + handleR * 0.5f, r[1] + handleR * 0.5f)
+                c.drawArc(arcR, -60f, 280f, false, hStroke)          // panah putar
             }
-            for (d in listOf(Drag.CORNER, Drag.RIGHT, Drag.BOTTOM)) hs[d]?.let { p ->
+            for (d in SIZE_HANDLES) hs[d]?.let { p ->
                 val rr = if (d == Drag.CORNER) handleR else handleR * 0.75f
                 c.drawCircle(p[0], p[1], rr, hPaint); c.drawCircle(p[0], p[1], rr, hStroke)
             }

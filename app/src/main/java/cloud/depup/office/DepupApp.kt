@@ -54,6 +54,7 @@ class DepupApp : Application() {
         // latar, jadi ketiganya dibaca dari disk BERSAMAAN — pembacaan pertama di bawah tidak lagi menunggu satu per satu.
         for (n in PREFS_AT_START) getSharedPreferences(n, MODE_PRIVATE)
         Integrity.init(this)
+        FrameStats.init(this)   // pantau kelancaran (opsional) + pangkas latar jendela yang tertutup penuh
         // Salinan terdekripsi yang tertinggal (aplikasi ditutup paksa saat membaca dokumen terkunci) dihapus di latar.
         val started = System.currentTimeMillis()
         Thread {
