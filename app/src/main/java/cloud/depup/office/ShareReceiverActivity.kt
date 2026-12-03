@@ -55,14 +55,15 @@ class ShareReceiverActivity : AppCompatActivity() {
                     try { Recent.add(this, u, f.name, res.kind.mime) } catch (_: Exception) {}
                     Files.open(this, u, res.kind.mime)
                     finish()
-                } catch (t: Throwable) { showError(t.message ?: "Gagal menyimpan berkas.") }
+                } catch (t: Throwable) { showError(Failure.userText(t) ?: Failure.message(Failure.kind(t), safe = false)) }
             }.onFailure { t ->
                 showError(when (t) {
                     is LinkFetch.LinkException -> t.message ?: LinkFetch.NEED_LOGIN
+                    is Retry.After -> "Server sedang sibuk. Coba lagi beberapa saat lagi."
                     is java.net.UnknownHostException -> "Tidak ada koneksi internet."
                     is java.net.SocketTimeoutException -> "Koneksi terlalu lambat. Coba lagi."
                     is javax.net.ssl.SSLException -> "Koneksi aman ke server gagal."
-                    else -> t.message ?: "Gagal mengunduh."
+                    else -> Failure.message(Failure.kind(t), safe = false)   // tanpa pesan teknis mentah
                 })
             }
         }

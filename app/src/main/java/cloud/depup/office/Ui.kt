@@ -1339,13 +1339,21 @@ fun AppCompatActivity.confirm(title: String, msg: String, ok: String, onCancel: 
         .setOnCancelListener { onCancel?.invoke() }.show()
 }
 
-fun AppCompatActivity.fail(t: Throwable) {
-    val m = when (t) {
-        is SecurityException -> "PDF dilindungi password atau tidak bisa dibuka."
-        is OutOfMemoryError -> "Memori perangkat tidak cukup untuk file sebesar ini."
-        else -> t.message ?: t.javaClass.simpleName
-    }
-    AlertDialog.Builder(this).setTitle("Gagal").setMessage(m).setPositiveButton("OK", null).show()
+/**
+ * Batas error untuk aksi pengguna (Modul 12): jenis kegagalan dipetakan oleh [Failure] — judul & pesan menjelaskan apa
+ * yang gagal, bahwa berkas asli aman, dan langkah berikutnya; tanpa jalur berkas / kelas / jejak tumpukan.
+ * Pembatalan tidak ditampilkan. [retry] = tombol "Coba lagi" untuk kegagalan yang kondisinya bisa berubah.
+ */
+fun AppCompatActivity.fail(t: Throwable, retry: (() -> Unit)? = null) {
+    val k = Failure.kind(t)
+    if (k == Failure.Kind.CANCELLED || isFinishing || isDestroyed) return
+    if (BuildConfig.DEBUG) android.util.Log.w("DepUp", "op gagal: ${k.name} ${t.javaClass.simpleName}")   // tanpa isi/jalur
+    val own = if (k == Failure.Kind.INTERNAL || k == Failure.Kind.CORRUPT) Failure.userText(t) else null
+    val msg = own?.let { "$it\n\nBerkas asli tidak diubah." } ?: Failure.message(k)
+    val b = AlertDialog.Builder(this).setTitle(Failure.title(k)).setMessage(msg)
+    if (retry != null && Failure.retryable(k)) b.setPositiveButton("Coba lagi") { _, _ -> retry() }.setNegativeButton("Tutup", null)
+    else b.setPositiveButton("OK", null)
+    b.show()
 }
 
 /**
