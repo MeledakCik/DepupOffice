@@ -228,10 +228,28 @@ class DocEditorActivity : AppCompatActivity() {
      */
     override fun onStop() {
         super.onStop()
-        if (isFinishing) { DocDrafts.clear(this, draftId); return }
+        if (isFinishing) { clearDraft(); return }
         if (!dirty || !::doc.isInitialized || secureMode || lockedProt != null) return
         try { syncAll() } catch (_: Throwable) {}
-        DocDrafts.write(this, draftId, docName, savedFile?.path) { f -> synchronized(saveLock) { doc.save(f) } }
+        // Modul 08: draf ditulis di penulis serial (bukan thread UI — dokumen besar bisa ratusan ms; tidak menunggu
+        // kunci simpan di thread UI). Revisi yang sama tidak ditulis dua kali.
+        val rev = rv.current
+        if (rev == draftRev) return
+        val name = docName; val saved = savedFile?.path; val app = applicationContext
+        Perf.writer.execute {
+            val ok = Perf.traced("depup:draft") {
+                DocDrafts.write(app, draftId, name, saved) { f -> synchronized(saveLock) { doc.save(f) } }
+            }
+            if (ok) draftRev = rev
+        }
+    }
+    @Volatile private var draftRev = -1L
+
+    /** Buang draf lewat penulis serial yang SAMA — draf yang masih antre ditulis tidak bisa "hidup lagi" setelahnya. */
+    private fun clearDraft() {
+        draftRev = -1L
+        val app = applicationContext; val id = draftId
+        Perf.writer.execute { DocDrafts.clear(app, id) }
     }
 
     // ---------------- dokumen terkunci (Batasi Pengeditan Word): mengedit butuh password
@@ -644,7 +662,7 @@ class DocEditorActivity : AppCompatActivity() {
     override fun onDestroy() {
         Perf.removeTrim(trimImages)
         DocDrafts.markLive(draftId, false)
-        if (isFinishing) DocDrafts.clear(this, draftId)
+        if (isFinishing) clearDraft()
         guard.disable()
         Cull.releaseAll()
         handler.removeCallbacksAndMessages(null)
@@ -3035,9 +3053,12 @@ class DocEditorActivity : AppCompatActivity() {
      */
     private fun saveFailed(t: Throwable, retry: () -> Unit) {
         setStatus("Gagal menyimpan · perubahan aman di draf", C.RED)
-        if (!secureMode && lockedProt == null && ::doc.isInitialized) Thread {
-            try { DocDrafts.write(this, draftId, docName, savedFile?.path) { f -> synchronized(saveLock) { doc.save(f) } } } catch (_: Throwable) {}
-        }.start()
+        if (!secureMode && lockedProt == null && ::doc.isInitialized) {
+            val name = docName; val saved = savedFile?.path; val app = applicationContext
+            Perf.writer.execute {
+                try { DocDrafts.write(app, draftId, name, saved) { f -> synchronized(saveLock) { doc.save(f) } } } catch (_: Throwable) {}
+            }
+        }
         val m = when (t) {
             is OutOfMemoryError -> "Memori perangkat tidak cukup untuk menyimpan dokumen sebesar ini."
             is SecurityException -> "Izin menulis ke lokasi berkas ini sudah tidak ada."
@@ -3057,7 +3078,7 @@ class DocEditorActivity : AppCompatActivity() {
         if (dirty) {
             setStatus("Ada perubahan baru sejak disimpan", C.AMBER_FILL)   // draf tetap dipertahankan
         } else {
-            DocDrafts.clear(this, draftId)   // tersimpan: draf pemulihan tidak diperlukan lagi
+            clearDraft()   // tersimpan: draf pemulihan tidak diperlukan lagi
             setStatus("Tersimpan · ${SimpleDateFormat("HH:mm", Locale("id")).format(Date())}", C.SUCCESS)
         }
         val uri = Files.uriFor(this, f)
@@ -3084,7 +3105,7 @@ class DocEditorActivity : AppCompatActivity() {
         AlertDialog.Builder(this).setTitle("Simpan perubahan?")
             .setMessage("Ada perubahan yang belum disimpan pada “$docName”.")
             .setPositiveButton("Simpan") { _, _ -> save(false) { finish() } }
-            .setNegativeButton("Jangan Simpan") { _, _ -> DocDrafts.clear(this, draftId); finish() }
+            .setNegativeButton("Jangan Simpan") { _, _ -> clearDraft(); finish() }
             .setNeutralButton("Batal", null).show()
     }
 }

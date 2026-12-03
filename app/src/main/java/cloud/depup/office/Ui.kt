@@ -1493,7 +1493,7 @@ private class SkeletonPage(ctx: Context, private val kind: Int) : View(ctx) {
 fun <T> AppCompatActivity.work(msg: String, job: () -> T, done: (Result<T>) -> Unit) {
     val d = busy(msg)
     Thread {
-        val r = runCatching { job() }
+        val r = runCatching { Perf.traced("depup:work") { job() } }
         runOnUiThread {
             try { d.dismiss() } catch (_: Exception) {}
             if (!isFinishing) done(r)

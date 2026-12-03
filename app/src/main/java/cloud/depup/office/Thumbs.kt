@@ -64,7 +64,7 @@ object Thumbs {
     private fun queue(app: Context, uri: String, mime: String, name: String) {
         if (!inflight.add(uri)) return
         exec.execute {
-            val bmp = try { get(app, uri, mime, name) } finally { inflight.remove(uri) }
+            val bmp = try { Perf.traced("depup:thumb") { get(app, uri, mime, name) } } catch (_: Throwable) { null } finally { inflight.remove(uri) }   // gagal = sampul polos saja
             if (bmp != null) main.post { deliver(uri, bmp) }
         }
     }

@@ -65,6 +65,21 @@ object Perf {
     fun onTrim(hook: () -> Unit) { synchronized(trimHooks) { trimHooks.add(hook) } }
     fun removeTrim(hook: () -> Unit) { synchronized(trimHooks) { trimHooks.remove(hook) } }
 
+    /**
+     * Penulis PENTING (Modul 08): satu thread serial untuk draf pemulihan & penulisan latar dokumen — urutan tulis
+     * terjaga (revisi lama tidak menimpa yang baru), tidak berebut dengan thumbnail/prefetch di [io], dan tidak pernah
+     * dijalankan di thread UI. Prioritas sedikit di atas kerja latar.
+     */
+    val writer: ExecutorService by lazy {
+        Executors.newSingleThreadExecutor { r -> Thread(r, "depup-tulis").apply { priority = Thread.NORM_PRIORITY } }
+    }
+
+    /** Bagian Perfetto/System Trace untuk tugas latar (nama tugas saja — tidak pernah isi dokumen). */
+    inline fun <T> traced(name: String, block: () -> T): T {
+        android.os.Trace.beginSection(name.take(120))
+        try { return block() } finally { android.os.Trace.endSection() }
+    }
+
     /** Waktu (uptime) terakhir sistem melaporkan tekanan memori. */
     @Volatile private var pressureAt = 0L
     /** Tekanan memori baru terjadi (< 60 dtk): hentikan prefetch & kerja yang bisa ditunda (Modul 07). */
