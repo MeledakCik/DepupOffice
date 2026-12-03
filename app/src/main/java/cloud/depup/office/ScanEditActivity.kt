@@ -1589,15 +1589,17 @@ class ScanEditActivity : AppCompatActivity() {
                 val first = pages.firstOrNull() ?: return
                 sizeTvs.forEach { it.text = "Menghitung…" }
                 val count = sizeTvs.size
-                Thread {
+                // Modul 08: estimasi berjalan di pool latar bersama (terbatas), bukan thread baru tiap perubahan opsi;
+                // hasil generasi lama (token berbeda) berhenti di halaman berikutnya & tidak pernah ditampilkan.
+                Perf.io.execute {
                     for (i in 0 until count) {
-                        if (token != my || isFinishing) return@Thread
+                        if (token != my || isFinishing) return@execute
                         val text = if (f == Export.F_WORD && i == 0) "Ringan"
                         else try { "≈ " + Files.fmtSize(Export.estimatePage(this, first, f, i, m, br, ct, a, o) * total) }
                         catch (t: Throwable) { "–" }
                         runOnUiThread { if (token == my && i < sizeTvs.size) sizeTvs[i].text = text }
                     }
-                }.start()
+                }
             }
 
             fun buildOpts() {
