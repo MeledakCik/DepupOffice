@@ -59,7 +59,35 @@ class MarkView(ctx: Context) : View(ctx) {
     // ---------------- tanda tangan: pilih, geser, ubah ukuran bebas, putar, hapus
     /** TTD terpilih (pegangan tampil di sekelilingnya). */
     var selected: PageMarks.Stamp? = null
-        set(v) { field = v; onSelect?.invoke(v); invalidate() }
+        set(v) { field = v; onSelect?.invoke(v); invalidate(); refreshA11y() }
+
+    // Modul 13: alternatif gestur untuk TTD/stempel terpilih — geser, ubah ukuran, putar & hapus lewat aksi
+    // pembaca layar / Switch Access (bukan hanya seret & cubit). Tiap aksi = satu perubahan (onChanged) & diumumkan.
+    private val a11yIds = ArrayList<Int>()
+    private fun refreshA11y() {
+        a11yIds.forEach { androidx.core.view.ViewCompat.removeAccessibilityAction(this, it) }
+        a11yIds.clear()
+        val s = selected ?: return
+        fun act(label: String, said: String, f: (FloatArray) -> Unit) {
+            a11yIds += androidx.core.view.ViewCompat.addAccessibilityAction(this, label) { _, _ ->
+                val g = geo(s); f(g); setGeo(s, g[0], g[1], g[2], g[3])
+                invalidate(); onChanged?.invoke(); announceForAccessibility(said); true
+            }
+        }
+        val step = dst.width() * 0.04f
+        act("Geser TTD ke kiri", "Digeser ke kiri") { it[0] -= step }
+        act("Geser TTD ke kanan", "Digeser ke kanan") { it[0] += step }
+        act("Geser TTD ke atas", "Digeser ke atas") { it[1] -= step }
+        act("Geser TTD ke bawah", "Digeser ke bawah") { it[1] += step }
+        act("Perbesar TTD", "Diperbesar") { it[2] *= 1.12f; it[3] *= 1.12f }
+        act("Perkecil TTD", "Diperkecil") { it[2] /= 1.12f; it[3] /= 1.12f }
+        a11yIds += androidx.core.view.ViewCompat.addAccessibilityAction(this, "Putar TTD 15°") { _, _ ->
+            s.rot = (s.rot + 15f) % 360f; invalidate(); onChanged?.invoke(); announceForAccessibility("Diputar 15 derajat"); true
+        }
+        a11yIds += androidx.core.view.ViewCompat.addAccessibilityAction(this, "Hapus TTD") { _, _ ->
+            marks.items.remove(s); selected = null; onChanged?.invoke(); announceForAccessibility("TTD dihapus"); true
+        }
+    }
     var onSelect: ((PageMarks.Stamp?) -> Unit)? = null
     private enum class Drag { NONE, MOVE, CORNER, RIGHT, BOTTOM, ROTATE, DELETE, PINCH }
     private val SIZE_HANDLES = arrayOf(Drag.CORNER, Drag.RIGHT, Drag.BOTTOM)

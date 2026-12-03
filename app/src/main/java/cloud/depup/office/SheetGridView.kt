@@ -888,9 +888,12 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
                 @Suppress("DEPRECATION") node.setBoundsInParent(Rect(0, 0, 1, 1))
                 return
             }
-            node.contentDescription = "${CellRange.a1(r, c)}: ${src.text(r, c).ifBlank { "kosong" }}"
+            // Modul 13: koordinat, nilai, dan judul kolom (baris 1) agar sel bisa dipahami tanpa melihat layar
+            val head = if (r > 0) src.text(0, c).trim().take(40) else ""
+            node.contentDescription = "${CellRange.a1(r, c)}" + (if (head.isNotEmpty()) ", kolom $head" else "") +
+                ": ${src.text(r, c).ifBlank { "kosong" }}"
             node.isSelected = src.selection().contains(r, c)
-            node.addAction(AccessibilityNodeInfoCompat.ACTION_CLICK)
+            node.addAction(AccessibilityNodeInfoCompat.AccessibilityActionCompat(AccessibilityNodeInfoCompat.ACTION_CLICK, "Pilih sel"))
             node.isClickable = true
             val x = sx(colX(c)).toInt(); val y = sy(rowY(r)).toInt()
             val b = Rect(x, y, x + colWpx(c).toInt().coerceAtLeast(1), y + rowHpx(r).toInt().coerceAtLeast(1))

@@ -1160,7 +1160,11 @@ class MainActivity : AppCompatActivity(), ThemeFade.Host {
             setPadding(dp(10), dp(10), dp(2), dp(10))
             minimumHeight = dp(64)
             isClickable = true; isFocusable = true
-            contentDescription = "${e[1]}, ${readableType(label)}, disematkan. Ketuk untuk membuka, tahan untuk opsi lain"
+            contentDescription = "${e[1]}, ${readableType(label)}, disematkan"
+            androidx.core.view.ViewCompat.replaceAccessibilityAction(this,
+                androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLICK, "Buka", null)
+            androidx.core.view.ViewCompat.replaceAccessibilityAction(this,
+                androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_LONG_CLICK, "Opsi berkas", null)
             setOnClickListener { haptic(this); openIt() }
             setOnLongClickListener { v ->
                 haptic(v); v.squish()
