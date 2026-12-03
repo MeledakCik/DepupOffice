@@ -137,7 +137,9 @@ class DepupApp : Application() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         // RUNNING_LOW (10) ke atas, atau aplikasi di latar: lepaskan cache bitmap.
-        if (level >= TRIM_MEMORY_RUNNING_LOW) Perf.trim()
+        // Tekanan sungguhan (RUNNING_LOW/CRITICAL, MODERATE ke atas) juga menunda prefetch; sekadar pindah ke latar
+        // (UI_HIDDEN / BACKGROUND) cukup melepas cache.
+        if (level >= TRIM_MEMORY_RUNNING_LOW) Perf.trim(pressure = level != TRIM_MEMORY_UI_HIDDEN && level != TRIM_MEMORY_BACKGROUND)
     }
 
     override fun onLowMemory() {

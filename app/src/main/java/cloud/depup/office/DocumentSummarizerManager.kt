@@ -57,7 +57,9 @@ object DocumentSummarizerManager {
         return if (mime == PDF || name.endsWith(".pdf", ignoreCase = true)) {
             val sb = StringBuilder()
             val pfd = ctx.contentResolver.openFileDescriptor(uri, "r") ?: return ""
-            val renderer = android.graphics.pdf.PdfRenderer(pfd)
+            // Modul 07: renderer & descriptor selalu ditutup — juga saat gagal / dibatalkan di tengah halaman
+            val renderer = try { android.graphics.pdf.PdfRenderer(pfd) } catch (e: Throwable) { pfd.close(); throw e }
+            try {
             val count = renderer.pageCount.coerceAtMost(20)
             for (i in 0 until count) {
                 val rd = Pdf.render(renderer, i, 1.2f)
@@ -68,8 +70,7 @@ object DocumentSummarizerManager {
                     rd.bmp.recycle()
                 }
             }
-            renderer.close()
-            pfd.close()
+            } finally { try { renderer.close() } catch (_: Throwable) {}; pfd.close() }
             sb.toString()
         } else if (name.endsWith(".docx", ignoreCase = true)) {
             val input = ctx.contentResolver.openInputStream(uri) ?: return ""

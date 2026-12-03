@@ -39,9 +39,11 @@ object Thumbs {
     private const val RATIO = 1.61f
     private const val DISK_MAX = 60
 
-    private val mem = object : LruCache<String, Bitmap>(10 * 1024 * 1024) {
+    // Modul 07: batas BYTE menyesuaikan perangkat; dilepas saat sistem kekurangan memori (sampul bisa dibangun ulang
+    // dari cache disk — tidak ada data pengguna yang hilang)
+    private val mem = object : LruCache<String, Bitmap>(if (Perf.low) 4 * 1024 * 1024 else 10 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount
-    }
+    }.also { c -> Perf.onTrim { c.evictAll() } }
     /** uri → kunci versi terakhir yang diketahui (agar sampul tampil seketika tanpa menunggu kueri berkas). */
     private val lastKey = ConcurrentHashMap<String, String>()
     private val none = ConcurrentHashMap.newKeySet<String>()
@@ -50,6 +52,7 @@ object Thumbs {
 
     /** Siapkan sampul untuk entri Baru dibuka ([uri, nama, mime, …]) di latar — dipanggil saat aplikasi dibuka. */
     fun prewarm(ctx: Context, entries: List<List<String>>) {
+        if (Perf.pressured) return   // memori sedang sempit: prefetch ditunda, sampul dirender saat terlihat saja
         val app = ctx.applicationContext
         entries.forEach { e -> if (e.size >= 3) queue(app, e[0], e[2], e[1]) }
     }
