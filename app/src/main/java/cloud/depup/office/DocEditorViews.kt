@@ -1379,15 +1379,26 @@ class CullHelper(val v: android.view.ViewGroup) {
             return
         }
         if (!span(tmp)) return
-        val m = marginLocal + marginLocal / 2
-        val lo2 = tmp[0] - m; val hi2 = tmp[1] + m
+        // Jendela terpasang dengan HISTERESIS: pasang bila ≤ 0,6 layar dari tepi layar, lepas baru bila > 1,2 layar.
+        // Biaya Editor.PositionListener (tiap frame, per kolom teks terpasang) sebanding dengan jumlah kolom terpasang;
+        // jendela lama (±1,5 layar di kedua sisi) memasang ±2× lebih banyak paragraf dari yang perlu. Histeresis
+        // mencegah paragraf di tepi jendela dipasang-lepas berulang saat gulir bolak-balik.
+        val attachM = marginLocal * 3 / 5; val keepM = marginLocal + marginLocal / 5
+        val loA = tmp[0] - attachM; val hiA = tmp[1] + attachM
+        val loK = tmp[0] - keepM; val hiK = tmp[1] + keepM
         for (i in 0 until v.childCount) {
             val c = v.getChildAt(i)
             if (c.visibility == View.GONE) continue
-            val near = c.bottom >= lo2 && c.top <= hi2
             val on = c.isAttachedToWindow
-            if (near && !on) { host.virtAttach(i); c.requestLayout(); attached++; EdPerf.virtAttach++ }
-            else if (!near && on && !c.hasFocus() && c.isLaidOut) { host.virtDetach(i); EdPerf.virtDetach++ }
+            if (!on && c.bottom >= loA && c.top <= hiA) {
+                host.virtAttach(i)
+                // ukur ulang hanya bila anak memang meminta tata letak selama terlepas (mis. isinya diubah lewat kode);
+                // bila tidak, posisi & ukurannya masih sah — tanpa ini tiap pemasangan menata ulang SELURUH dokumen
+                if (c.isLayoutRequested) c.requestLayout()
+                attached++; EdPerf.virtAttach++
+            } else if (on && (c.bottom < loK || c.top > hiK) && !c.hasFocus() && c.isLaidOut) {
+                host.virtDetach(i); EdPerf.virtDetach++
+            }
         }
         if (attached > 0) v.invalidate()
     }
