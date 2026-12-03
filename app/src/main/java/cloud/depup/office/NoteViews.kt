@@ -281,7 +281,21 @@ fun AppCompatActivity.pickNoteForWidget() {
     }
 }
 
-/** Hapus catatan setelah konfirmasi. */
+/**
+ * Hapus catatan dari daftar/lobi (Modul 10): langsung terhapus, lalu kapsul "Urungkan" selama 5 dtk — penghapusan yang
+ * bisa dipulihkan tidak perlu dialog konfirmasi. Urungkan mengembalikan catatan yang sama (id, isi, warna, sematan).
+ */
+fun AppCompatActivity.deleteNoteWithUndo(n: Note, onChanged: () -> Unit) {
+    val keep = n.copy()
+    Notes.delete(this, n.id)
+    onChanged()
+    GlassToast.show(this, "Catatan dihapus", GlassToast.Action("Urungkan") {
+        Notes.save(this, keep, touch = false)
+        onChanged()
+    })
+}
+
+/** Hapus catatan setelah konfirmasi (dipakai saat layar langsung ditutup — kapsul Urungkan tak bisa tampil). */
 fun AppCompatActivity.confirmDeleteNote(n: Note, onDeleted: () -> Unit) {
     confirm("Hapus catatan?", "“${NoteViews.headline(n)}” dihapus dari HP ini. Widget yang menampilkannya akan meminta catatan lain.", "Hapus") {
         Notes.delete(this, n.id)
@@ -311,7 +325,7 @@ fun AppCompatActivity.noteActions(id: Long, onChanged: () -> Unit, onDeleted: ()
         pad.add(actionRow(R.drawable.ic_share, "Bagikan", "Kirim sebagai teks", C.PRIMARY, C.PRIMARY_C) { dismiss(); shareNote(n) }, top = 8)
         pad.add(actionRow(R.drawable.ic_copy, "Salin teks", "Tempel di aplikasi lain", C.PRIMARY, C.PRIMARY_C) { dismiss(); copyNote(n) }, top = 8)
         pad.add(actionRow(R.drawable.ic_trash, "Hapus", "Hapus catatan dari HP ini", C.ERROR, C.ERROR_C) {
-            dismiss(); confirmDeleteNote(n, onDeleted)
+            dismiss(); deleteNoteWithUndo(n, onDeleted)
         }, top = 8)
         body.add(pad)
         body.add(View(this), h = dp(12))

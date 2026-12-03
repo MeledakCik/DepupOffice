@@ -3025,11 +3025,13 @@ class DocEditorActivity : AppCompatActivity() {
         val asNew = asNew0 && !secureMode
         if (secureMode && savedFile == null) {
             val out = Files.namedOut(this, docName, "docx")
+            setStatus("Menyimpan…", C.MUTED)   // Modul 10: diterima segera; "Tersimpan" hanya setelah revisi ditulis
             work("Menyimpan…", { synchronized(saveLock) { doc.save(out) } }) { res -> res.onSuccess { onSaved(out, false, rev); after?.invoke() }.onFailure { saveFailed(it) { save(asNew0, after) } } }
             return
         }
         val target = savedFile
         if (!asNew && target != null) {
+            setStatus("Menyimpan…", C.MUTED)   // Modul 10: diterima segera; "Tersimpan" hanya setelah revisi ditulis
             work("Menyimpan…", { synchronized(saveLock) { doc.save(target) } }) { res ->
                 res.onSuccess { onSaved(target, false, rev); after?.invoke() }.onFailure { saveFailed(it) { save(asNew0, after) } }
             }
@@ -3037,6 +3039,7 @@ class DocEditorActivity : AppCompatActivity() {
         }
         saveSheet("Simpan Dokumen Word", "Format asli dokumen tetap dipertahankan", docName, null, 0, "Simpan", ext = "docx") { name, _ ->
             val out = Files.namedOut(this, name, "docx")
+            setStatus("Menyimpan…", C.MUTED)   // Modul 10: diterima segera; "Tersimpan" hanya setelah revisi ditulis
             work("Menyimpan dokumen…", { synchronized(saveLock) { doc.save(out) } }) { res ->
                 res.onSuccess {
                     docName = name; titleTv.text = name
