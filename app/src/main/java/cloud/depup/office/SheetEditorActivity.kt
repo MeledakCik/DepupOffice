@@ -248,7 +248,7 @@ class SheetEditorActivity : AppCompatActivity() {
         SheetDrafts.write(this, draftId, title, null) { f ->
             val tmp = File(f.parentFile, f.name + ".part")
             tmp.writeText(json)
-            if (!tmp.renameTo(f)) { tmp.copyTo(f, overwrite = true); tmp.delete() }
+            Durable.commit(tmp, f, { it.length() > 0L && it.readText().trimStart().startsWith("{") })   // JSON utuh + fsync
         }
     }
 

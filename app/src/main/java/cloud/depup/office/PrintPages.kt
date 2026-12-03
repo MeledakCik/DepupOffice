@@ -107,7 +107,7 @@ object PrintPages {
                     ctx.catalog.m.remove("PageLabels"); ctx.catalog.m.remove("OpenAction")
                 }
             }
-            if (!tmp.renameTo(out)) { tmp.copyTo(out, overwrite = true); tmp.delete() }
+            Durable.commit(tmp, out, Durable.validPdf)   // Modul 11: PDF utuh + fsync sebelum mengganti
             true
         } catch (_: Throwable) {   // termasuk OutOfMemoryError (PDF sangat besar)
             tmp.delete(); out.delete(); false

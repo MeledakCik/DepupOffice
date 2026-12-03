@@ -436,7 +436,8 @@ class DocxDocument private constructor(
             }
             // rename menimpa berkas lama secara ATOMIK (dulu berkas lama dihapus dulu: bila aplikasi mati di antara
             // hapus & ganti nama, dokumen hilang). Hapus+salin hanya cadangan bila rename gagal.
-            if (!tmp.renameTo(out)) { tmp.copyTo(out, overwrite = true); tmp.delete() }
+            // Modul 11: validasi paket (zip terbaca + word/document.xml ada) → fsync → ganti atomik; gagal = berkas lama utuh
+            Durable.commit(tmp, out, Durable.validZip("word/document.xml"))
         } catch (t: Throwable) {
             tmp.delete(); throw t
         }
