@@ -232,6 +232,19 @@ object OfficeView {
      * masih diurai di latar: membuat WebView pertama kali (memuat mesin Chromium) memakan ratusan milidetik, dan kini
      * berjalan bersamaan dengan penguraian — bukan sesudahnya.
      */
+    /**
+     * Blok seleksi bergaya DepUp di halaman dokumen: sorotan biru aksen yang sama dengan editor (bukan biru muda
+     * bawaan Chromium). Pegangannya ikut tema aplikasi (@drawable/sel_handle_*).
+     */
+    private fun markSelection(view: WebView) {
+        val c = C.BLUE_ACCENT
+        val css = "::selection{background:rgba(${(c shr 16) and 255},${(c shr 8) and 255},${c and 255},0.28)}"
+        view.evaluateJavascript(
+            "(function(){if(document.getElementById('dpsel'))return;var s=document.createElement('style');s.id='dpsel';" +
+                "s.textContent='$css';(document.head||document.documentElement).appendChild(s);})()", null
+        )
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     fun newWebView(ctx: Context, kind: String): WebView {
         val wv: WebView = GlassWebView(ctx)
@@ -293,6 +306,8 @@ object OfficeView {
 
             private var readyFired = false
             override fun onPageFinished(view: WebView, url: String?) {
+                markSelection(view)
+                (view as? GlassWebView)?.pushInsets()
                 if (readyFired || onReady == null) return
                 readyFired = true
                 // Beri waktu skrip pemenggalan halaman & font selesai sebelum dicetak.

@@ -18,6 +18,11 @@
         <item name="android:fontFamily">@font/funnel_display_regular</item>
         <item name="fontFamily">@font/funnel_display_regular</item>
         <item name="android:windowAnimationStyle">@style/ScreenMotion</item>
+        <!-- Seleksi teks bergaya DepUp di seluruh aplikasi (kolom teks & halaman dokumen WebView) -->
+        <item name="android:textSelectHandleLeft">@drawable/sel_handle_left</item>
+        <item name="android:textSelectHandleRight">@drawable/sel_handle_right</item>
+        <item name="android:textSelectHandle">@drawable/sel_handle_middle</item>
+        <item name="android:textColorHighlight">@color/sel_highlight</item>
     </style>
 
     <!-- Layar penerima link/berkas yang dibagikan: transparan, hanya dialognya yang tampil di atas aplikasi pembagi. -->

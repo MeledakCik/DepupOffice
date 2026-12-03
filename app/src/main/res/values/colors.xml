@@ -22,4 +22,7 @@
     <color name="widget_muted">#5C5953</color>
     <color name="widget_primary">#1652F6</color>
     <color name="widget_yellow">#FFF0B3</color>
+    <!-- Seleksi teks (pegangan + sorotan) = biru aksen DepUp, sama dengan editor -->
+    <color name="sel_handle">#1652F6</color>
+    <color name="sel_highlight">#471652F6</color>
 </resources>

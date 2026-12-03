@@ -1280,6 +1280,8 @@ class GlassScaffold(
 
     private fun unrecordable(v: View, depth: Int = 0): Boolean {
         if (v.visibility != View.VISIBLE) return false   // halaman tersembunyi tidak ikut diperiksa (lebih ringan)
+        // WebView halaman dokumen (Android 12+): fungsi gambarnya bisa direkam ke node bersama & diburamkan GPU
+        if (v is GlassInsetAware && webBlur()) return false
         if (v is WebView || v is SurfaceView || v is TextureView) return true
         if (v is ViewGroup && depth < 6) for (i in 0 until v.childCount) if (unrecordable(v.getChildAt(i), depth + 1)) return true
         return false
@@ -1345,8 +1347,13 @@ class GlassScaffold(
             if (tt != null && tt === bt) pad(tt, th, bh, true)
             else { tt?.let { pad(it, th, null, true) }; bt?.let { pad(it, null, bh, true) } }
             for (p in pinned) if (p.parent != null) pad(p, th, bh, true)
+            // WebView yang tahu jarak amannya sendiri (lewat CSS): tidak digeser — halamannya mengalir di balik kaca
+            // & diburamkan. Hanya bila blur GPU benar-benar jalan; tanpa blur, halaman tetap di bawah bilah pekat.
+            val aware = if (tt == null && bt == null && webBlur()) insetAware(content) else null
+            if (lastAware !== aware) { lastAware?.glassInsets(0, 0); lastAware = aware }
+            aware?.glassInsets(th, bh)
             val lp = wrap.layoutParams as LayoutParams
-            val mt = if (tt == null) th else 0; val mb = if (bt == null) bh else 0
+            val mt = if (tt == null && aware == null) th else 0; val mb = if (bt == null && aware == null) bh else 0
             if (lp.topMargin != mt || lp.bottomMargin != mb) { lp.topMargin = mt; lp.bottomMargin = mb; wrap.layoutParams = lp
                 topBar.invalidate(); bottomBar.invalidate(); miniBar.invalidate() }
             val block = forceDirect || unrecordable(content)
@@ -1354,6 +1361,28 @@ class GlassScaffold(
             topBar.blocked = block; bottomBar.blocked = block; miniBar.blocked = block
         } finally { applying = false }
     }
+
+    private var lastAware: GlassInsetAware? = null
+
+    /** Halaman WebView boleh direkam & diburamkan: Android 12+ dengan blur menyala. */
+    private fun webBlur() = Glass.BLUR && Build.VERSION.SDK_INT >= 31 && !forceDirect && wrap.node != null
+
+    /** Tampilan [GlassInsetAware] yang tampil & mengisi sebagian besar isi (halaman dokumen), atau null. */
+    private fun insetAware(v: View, depth: Int = 0): GlassInsetAware? {
+        if (v.visibility != View.VISIBLE) return null
+        if (v is GlassInsetAware && v.height >= content.height / 2) return v
+        if (v is ViewGroup && v !is WebView && depth < 6) for (i in 0 until v.childCount) insetAware(v.getChildAt(i), depth + 1)?.let { return it }
+        return null
+    }
+}
+
+/**
+ * Tampilan yang tidak bisa diberi padding biasa (WebView) tetapi bisa menyisakan jarak aman di dalam isinya sendiri,
+ * sehingga boleh digambar di balik bilah kaca.
+ */
+interface GlassInsetAware {
+    /** Jarak (px) yang tertutup bilah atas & bawah. */
+    fun glassInsets(top: Int, bottom: Int)
 }
 
 object Glass {
