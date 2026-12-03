@@ -492,7 +492,7 @@ class NoteEditActivity : AppCompatActivity() {
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(4), dp(10), dp(4))
+            setPadding(dp(Space.SM), dp(Space.XXS), dp(Space.SM), dp(Space.XXS))   // Modul 09: token jarak
         }
         fun glyph(t: String, desc: String, style: Int, serif: Boolean = false, onClick: () -> Unit): TextView = TextView(this).apply {
             text = t; textSize = 18f; setTextColor(C.TEXT); gravity = Gravity.CENTER
@@ -505,11 +505,11 @@ class NoteEditActivity : AppCompatActivity() {
         }
         fmtBold = glyph("B", "Tebal", Typeface.BOLD) { toggleStyle(Typeface.BOLD) }
         fmtItalic = glyph("I", "Miring", Typeface.BOLD_ITALIC, serif = true) { toggleStyle(Typeface.ITALIC) }
-        bar.add(fmtBold!!, w = dp(48), h = dp(44))
-        bar.add(fmtItalic!!, w = dp(48), h = dp(44))
-        bar.add(View(this).apply { setBackgroundColor(C.LINE) }, w = dp(1), h = dp(22), side = 8)
-        bar.add(glyph("\u2022", "Daftar berpoin", Typeface.BOLD) { toggleList(false) }, w = dp(48), h = dp(44))
-        bar.add(glyph("1.", "Daftar bernomor", Typeface.BOLD) { toggleList(true) }, w = dp(48), h = dp(44))
+        bar.add(fmtBold!!, w = dp(Space.TOUCH), h = dp(Space.TOUCH))
+        bar.add(fmtItalic!!, w = dp(Space.TOUCH), h = dp(Space.TOUCH))
+        bar.add(View(this).apply { setBackgroundColor(C.LINE) }, w = dp(1), h = dp(22), side = Space.XS)
+        bar.add(glyph("\u2022", "Daftar berpoin", Typeface.BOLD) { toggleList(false) }, w = dp(Space.TOUCH), h = dp(Space.TOUCH))
+        bar.add(glyph("1.", "Daftar bernomor", Typeface.BOLD) { toggleList(true) }, w = dp(Space.TOUCH), h = dp(Space.TOUCH))
         return bar
     }
 

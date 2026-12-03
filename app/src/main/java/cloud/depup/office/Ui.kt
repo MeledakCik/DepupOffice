@@ -50,6 +50,25 @@ import androidx.appcompat.app.AppCompatActivity
  * Nama konstanta lama (NAVY, BLUE_BG, TEAL, ...) dipertahankan sebagai alias peran agar semua layar ikut
  * berganti. Rasio kontras dihitung di DESIGN_SYSTEM.md.
  */
+/**
+ * Token jarak (Modul 09 Design System): skala 4-8-12-16-24-32-48 dp. Pakai ini untuk padding/margin baru, bukan angka
+ * lepas; pengecualian (editor padat, ukuran kertas dokumen) dicatat di tempatnya.
+ */
+object Space {
+    const val XXS = 4; const val XS = 8; const val SM = 12; const val MD = 16; const val LG = 24; const val XL = 32; const val XXL = 48
+    /** Target sentuh minimum (Android): 48 dp. */
+    const val TOUCH = 48
+}
+
+/**
+ * Peran tipografi (sp, selalu mengikuti ukuran huruf sistem — tinggi teks tidak pernah dikunci). Bobot dipilih lewat
+ * parameter `bold` pada [tv]. Minimum mutlak 12 sp dijaga oleh [tv].
+ */
+object Type {
+    const val DISPLAY = 28f; const val TITLE = 22f; const val HEADING = 18f
+    const val BODY = 15f; const val LABEL = 14f; const val CAPTION = 13f; const val MIN = 12f
+}
+
 object C {
     /** true = tema gelap aktif (diatur otomatis oleh [Theme.apply]). */
     @Volatile var dark = false
@@ -87,13 +106,15 @@ object C {
 
     // ---------- Teks ----------
     val TEXT get() = t(0xFF111111, 0xFFF2F1EE)
-    val MUTED get() = t(0xFF65625D, 0xFF9C9A95)       // teks sekunder (>= 4.8:1 di halaman & kartu)
+    val MUTED get() = t(0xFF5E5B56, 0xFFA3A19C)       // teks sekunder (>= 4.5:1 sampai SURFACE3 — diuji DesignTokensTest)
 
     // ---------- Warna utama / aksen (biru royal di tema terang dan tema gelap) ----------
     val PRIMARY get() = BLUE_ACCENT
     val ON_PRIMARY get() = 0xFFFFFFFF.toInt()
     val PRIMARY_C get() = t(0xFFE8EEFF, 0xFF19254D)    // wadah lembut biru
-    val ON_PRIMARY_C get() = BLUE_ACCENT
+    // teks/ikon di wadah biru lembut: biru tua di terang, biru muda di gelap (biru royal di atas biru gelap
+    // hanya 2,7:1 — gagal WCAG; kini ≥ 6,6:1, diuji DesignTokensTest)
+    val ON_PRIMARY_C get() = t(0xFF1652F6, 0xFF8FAAFF)
 
     // ---------- Status ----------
     val SUCCESS get() = t(0xFF15703A, 0xFF5BD88A)
