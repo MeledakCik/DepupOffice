@@ -104,10 +104,16 @@ fun AppCompatActivity.noteCard(n: Note, widthDp: Int = 0, lines: Int = 10, onOpe
     box.contentDescription = buildString {
         append(head); append(". "); append(NoteViews.summary(n, head))
         if (n.pinned) append(". Disematkan")
-        if (onLong != null) append(". Tekan lama untuk opsi")
     }
     box.setOnClickListener { haptic(box); onOpen() }
-    if (onLong != null) box.setOnLongClickListener { haptic(box); box.squish(); onLong(); true }
+    if (onLong != null) {
+        box.setOnLongClickListener { haptic(box); box.squish(); onLong(); true }
+        // Modul 13: aksi diberi nama fungsi (bukan "tekan lama") — TalkBack: "ketuk dua kali dan tahan untuk Opsi catatan"
+        androidx.core.view.ViewCompat.replaceAccessibilityAction(box,
+            androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_LONG_CLICK, "Opsi catatan", null)
+    }
+    androidx.core.view.ViewCompat.replaceAccessibilityAction(box,
+        androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLICK, "Buka catatan", null)
     box.springPress(0.97f)
 
     val titled = n.title.isNotBlank()
