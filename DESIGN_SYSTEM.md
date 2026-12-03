@@ -21,61 +21,60 @@ Semua layar memakai token ini, sehingga tema **terang/gelap** berganti otomatis 
 | Saya | Brankas, privasi, penyimpanan, **tema (Ikuti HP/Terang/Gelap)**, ukuran huruf, format bawaan, dukungan |
 
 ## Token warna
+Lapisan (Modul 09): **primitive** (nilai hex, hanya di `object C`) → **semantic** (`TEXT`, `MUTED`, `SURFACE`, `PRIMARY_C`, `ERROR_T` …) → **komponen** (`btn`, `chip`, `tile` membaca token semantik). Tema gelap hanya mengganti pemetaan, bukan logika komponen. Alias lama (`NAVY`, `TEAL`, …) menunjuk ke token semantik.
+
 | Token | Terang | Gelap |
 |---|---|---|
-| `BG` | #F5F6FA | #0E1016 |
-| `SURFACE` | #FFFFFF | #181B23 |
-| `SURFACE2` | #EEF0F5 | #232733 |
-| `SURFACE3` | #E3E6EE | #2E3342 |
-| `LINE` | #D5D9E3 | #373C4C |
-| `LINE_STRONG` | #7C8295 | #6A7184 |
-| `TEXT` | #151823 | #ECEEF4 |
-| `MUTED` | #535A6C | #A9AFC1 |
-| `PRIMARY` | #4338CA | #A8B1FF |
-| `ON_PRIMARY` | #FFFFFF | #171452 |
-| `PRIMARY_C` | #E7E6FC | #2E2B6E |
-| `ON_PRIMARY_C` | #2E2A87 | #E2E4FF |
-| `SUCCESS` | #15703A | #5BD88A |
+| `BG` | #F1F0EC | #0F0F0E |
+| `SURFACE` | #FFFFFF | #1B1B1A |
+| `SURFACE2` | #E8E6E1 | #272725 |
+| `SURFACE3` | #DCD9D3 | #34342F |
+| `LINE` | #E4E2DD | #2C2C29 |
+| `LINE_STRONG` | #84817B | #6F6D68 |
+| `TEXT` | #111111 | #F2F1EE |
+| `MUTED` | #5E5B56 | #A3A19C |
+| `PRIMARY` | #1652F6 | #1D56FF |
+| `PRIMARY_C` | #E8EEFF | #19254D |
+| `ON_PRIMARY_C` | #1652F6 | #8FAAFF |
 | `SUCCESS_C` | #DCF5E4 | #15301F |
-| `WARN_T` | #8A4508 | #F6C35A |
+| `SUCCESS_T` | #14532D | #BDF2CF |
 | `WARN_C` | #FDF0CC | #372A0C |
-| `ERR` | #C0262D | #FF8A8A |
-| `ERR_C` | #FCE4E4 | #3A1618 |
-| `PDF` | #B42318 | #FF9C90 |
-| `PDF_C` | #FDE4E1 | #3B1A18 |
-| `DOC` | #1D4ED8 | #93B6FF |
-| `DOC_C` | #DDE8FD | #182A52 |
-| `XLS` | #157A3B | #7DDDA0 |
-| `XLS_C` | #DBF3E2 | #15301F |
-| `IMG` | #7A2BC4 | #D3A8FF |
-| `IMG_C` | #F1E6FD | #2E1B47 |
-| `AMBER` | #F5A524 | #F5B53D |
+| `WARN_T` | #8A4508 | #F6C35A |
+| `ERROR` | #C0262D | #FF8A8A |
+| `ERROR_C` | #FCE4E4 | #3A1618 |
+| `ERROR_T` | #8B1A1A | #FFC9C9 |
 
 Teks di atas warna isian bebas memakai `C.on(bg)` (memilih hitam/putih yang kontrasnya lebih tinggi).
-UI kamera & panel foto selalu gelap; halaman dokumen (Word/PDF) selalu "kertas putih" seperti di Word.
+UI kamera & panel foto selalu gelap; halaman dokumen (Word/PDF) selalu "kertas putih" seperti di Word — tema aplikasi tidak pernah mengubah warna/font dokumen yang diekspor.
 
 ## Kontras (WCAG 2.1)
+Diuji otomatis oleh `app/src/test/.../DesignTokensTest.kt` di kedua tema — build gagal bila token diubah tanpa memenuhi angka di bawah.
+
 | Pasangan | Token | Terang | Gelap |
 |---|---|---|---|
-| Teks utama di latar | `TEXT` / `BG` | 16.4 : 1 | 16.4 : 1 |
-| Teks utama di kartu | `TEXT` / `SURFACE` | 17.7 : 1 | 14.8 : 1 |
-| Teks sekunder di latar | `MUTED` / `BG` | 6.4 : 1 | 8.7 : 1 |
-| Teks sekunder di kolom/chip | `MUTED` / `SURFACE2` | 6.0 : 1 | 6.8 : 1 |
-| Tautan/aksen di kartu | `PRIMARY` / `SURFACE` | 7.9 : 1 | 8.5 : 1 |
-| Teks tombol utama | `ON_PRIMARY` / `PRIMARY` | 7.9 : 1 | 8.3 : 1 |
-| Teks di kartu sorotan | `ON_PRIMARY_C` / `PRIMARY_C` | 9.5 : 1 | 9.9 : 1 |
+| Teks utama di latar | `TEXT` / `BG` | 16.6 : 1 | 17.0 : 1 |
+| Teks utama di kartu | `TEXT` / `SURFACE` | 18.9 : 1 | 15.3 : 1 |
+| Teks sekunder di latar | `MUTED` / `BG` | 5.9 : 1 | 7.4 : 1 |
+| Teks sekunder di kolom/chip | `MUTED` / `SURFACE2` | 5.4 : 1 | 5.8 : 1 |
+| Teks sekunder di item terpilih | `MUTED` / `SURFACE3` | 4.8 : 1 | 4.8 : 1 |
+| Tautan/aksen di kartu (non-teks min 3:1) | `PRIMARY` / `SURFACE` | 5.9 : 1 | 3.1 : 1 |
+| Teks tombol utama | `ON_PRIMARY` / `PRIMARY` | 5.9 : 1 | 5.5 : 1 |
+| Teks di wadah biru lembut | `ON_PRIMARY_C` / `PRIMARY_C` | 5.1 : 1 | 6.6 : 1 |
 | Status sukses | `SUCCESS_T` / `SUCCESS_C` | 7.9 : 1 | 11.4 : 1 |
 | Peringatan | `WARN_T` / `WARN_C` | 6.3 : 1 | 8.6 : 1 |
-| Galat | `ERR_T` / `ERR_C` | 7.7 : 1 | 11.0 : 1 |
-| Lencana PDF | `PDF` / `PDF_C` | 5.4 : 1 | 7.7 : 1 |
-| Lencana Word | `DOC` / `DOC_C` | 5.4 : 1 | 7.0 : 1 |
-| Lencana Excel | `XLS` / `XLS_C` | 4.6 : 1 | 8.6 : 1 |
-| Lencana Gambar | `IMG` / `IMG_C` | 5.9 : 1 | 7.9 : 1 |
-| Batas kontrol (non-teks, min 3:1) | `LINE_STRONG` / `SURFACE` | 3.8 : 1 | 3.5 : 1 |
+| Galat | `ERROR_T` / `ERROR_C` | 7.7 : 1 | 11.0 : 1 |
+| Lencana PDF | `PDF_FG` / `PDF_BG` | 4.6 : 1 | 6.9 : 1 |
+| Lencana Word | `DOC_FG` / `DOC_BG` | 5.2 : 1 | 7.3 : 1 |
+| Lencana Excel | `XLS_FG` / `XLS_BG` | 4.6 : 1 | 7.8 : 1 |
+| Lencana Gambar | `IMG_FG` / `IMG_BG` | 5.0 : 1 | 7.4 : 1 |
+| Batas kontrol (non-teks, min 3:1) | `LINE_STRONG` / `SURFACE` | 3.9 : 1 | 3.3 : 1 |
 
-Semua teks ≥ 4,5 : 1 (AA), kontrol non-teks ≥ 3 : 1.
+Semua teks ≥ 4,5 : 1 (AA), kontrol & lencana non-teks ≥ 3 : 1.
 
-## Tipografi (sp, mengikuti ukuran huruf sistem)
+## Jarak (`Space`)
+Skala 4 · 8 · 12 · 16 · 24 · 32 · 48 dp (`Space.XXS … XXL`), target sentuh `Space.TOUCH` = 48 dp. Angka lepas di layar baru perlu alasan tertulis (mis. editor padat, ukuran kertas).
+
+## Tipografi (`Type`, sp, mengikuti ukuran huruf sistem — tinggi teks tidak dikunci)
 | Peran | Ukuran | Bobot |
 |---|---|---|
 | Judul layar | 22–24 | Bold |
