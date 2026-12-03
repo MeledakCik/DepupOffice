@@ -106,6 +106,7 @@ class MainActivity : AppCompatActivity(), ThemeFade.Host {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        PerfLog.watchFirstFrame(this)   // Modul 16: startup dingin/hangat (hanya saat Pantau kelancaran menyala)
         tab = savedInstanceState?.getInt("tab") ?: 0
         docsMode = savedInstanceState?.getInt("docsMode") ?: 0
         // Tombol Kembali di tab selain Beranda: pulang ke Beranda dulu; baru di Beranda tombol Kembali keluar aplikasi.
@@ -2314,6 +2315,18 @@ class MainActivity : AppCompatActivity(), ThemeFade.Host {
         tc.add(switchRow(R.drawable.ic_spark, "Pantau kelancaran",
             "Tampilkan pil kecil berisi refresh rate, durasi frame p95 dan persentase frame yang terlambat. Untuk menguji kelancaran aplikasi.",
             FrameStats.on) { on -> FrameStats.set(this, on) }.apply { setPadding(0, dp(10), 0, 0) })
+        // Modul 16: hasil uji per layar & startup sebagai CSV — dibandingkan dengan tools/perf/compare.py
+        tc.add(actionRow(R.drawable.ic_share, "Ekspor log performa",
+            "CSV hasil uji (frame p50/p95/p99, telat, latensi input, memori, startup) selama Pantau kelancaran menyala.",
+            shadow = false) {
+            val src = PerfLog.file(this)
+            if (!src.exists() || src.length() == 0L) { toast("Belum ada data. Nyalakan Pantau kelancaran lalu jalankan skenario uji."); return@actionRow }
+            Perf.writer.execute {
+                val out = java.io.File(cacheDir, "perf-log-${PerfLog.now().replace(':', '-')}.csv")
+                try { src.copyTo(out, overwrite = true) } catch (_: Throwable) {}
+                runOnUiThread { if (!isFinishing && out.exists()) Files.share(this, Uri.fromFile(out), "text/csv", false) }
+            }
+        }, top = 6)
         // transparansi & blur kaca yang bisa diatur bebas (hanya bermakna saat efek kaca menyala; tanpa blur kaca pekat)
         if (Glass.adjustable) {
             tc.add(View(this).apply { setBackgroundColor(C.LINE) }, top = 4, h = 1)
