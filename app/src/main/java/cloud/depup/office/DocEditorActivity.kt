@@ -63,7 +63,7 @@ class DocEditorActivity : AppCompatActivity() {
     companion object {
         /** Jumlah baris tabel per potongan pembangunan bertahap. */
         private const val TABLE_CHUNK = 8
-        /** Anggaran waktu membangun tampilan per frame (ms) — sisa frame untuk ukur/gambar & masukan pengguna. */
+        /** Anggaran membangun tampilan maks. per frame (ms) di 60 Hz — sisa frame untuk ukur/gambar & masukan pengguna. */
         private const val FRAME_BUDGET_MS = 6L
         const val EXTRA_URI = "uri"
         const val EXTRA_TEMPLATE = "template"
@@ -1241,7 +1241,7 @@ class DocEditorActivity : AppCompatActivity() {
         val step = object : Runnable {
             override fun run() {
                 if (gen != renderGen || isFinishing) return
-                val deadline = SystemClock.uptimeMillis() + FRAME_BUDGET_MS
+                val deadline = SystemClock.uptimeMillis() + buildBudgetMs()
                 do runOne() while (tasks.isNotEmpty() && SystemClock.uptimeMillis() < deadline)
                 if (tasks.isNotEmpty()) pageBox.postOnAnimation(this) else { flushRender = null; done() }
             }
@@ -1253,6 +1253,23 @@ class DocEditorActivity : AppCompatActivity() {
             done()
         }
         pageBox.postOnAnimation(step)
+    }
+
+    /**
+     * Anggaran membangun blok per frame (ES-02/ES-04): ± 1/3 interval frame layar SEBENARNYA (120 Hz → ± 3 ms,
+     * 60 Hz → 6 ms), karena setiap blok yang ditambahkan juga harus diukur & digambar di frame yang sama. Selama jari
+     * di layar / baru saja menggulir, cukup satu blok per frame — gulir & ketuk didahulukan, sisa dokumen menyusul.
+     */
+    private fun buildBudgetMs(): Long {
+        if (SystemClock.uptimeMillis() - lastTouchAt < 250L) return 1L
+        val hz = try { (if (android.os.Build.VERSION.SDK_INT >= 30) display else @Suppress("DEPRECATION") windowManager.defaultDisplay)?.refreshRate ?: 60f } catch (_: Throwable) { 60f }
+        return (1000f / hz.coerceAtLeast(30f) / 3f).toLong().coerceIn(2L, FRAME_BUDGET_MS)
+    }
+
+    @Volatile private var lastTouchAt = 0L
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        lastTouchAt = SystemClock.uptimeMillis()
+        return super.dispatchTouchEvent(ev)
     }
 
     /** Kerangka tabel yang barisnya ditambahkan bertahap. */
