@@ -133,7 +133,14 @@ class SheetEditorActivity : AppCompatActivity() {
     }
 
     private fun isDirty() = uiBuilt && cleanPrint != fingerprint()
-    private fun markClean() { cleanPrint = fingerprint() }
+    /**
+     * Bersih = isi SAAT ekspor dimulai ([snap]), bukan saat ekspor selesai: edit yang masuk selama ekspor tetap
+     * terhitung "belum disimpan" (dirty diturunkan dari sidik isi, bukan disalin). Draf hanya dibuang bila memang bersih.
+     */
+    private fun markClean(snap: Int) {
+        cleanPrint = snap
+        if (!isDirty()) SheetDrafts.clear(this, draftId)
+    }
 
     private fun styleJson(st: CellStyle) = org.json.JSONArray()
         .put(if (st.bold) 1 else 0).put(if (st.italic) 1 else 0).put(if (st.underline) 1 else 0).put(if (st.strike) 1 else 0)
@@ -2237,19 +2244,20 @@ class SheetEditorActivity : AppCompatActivity() {
         }
         saveSheet(head, sub, defaultName, null, 0, "Ekspor Sekarang", ext = ext) { cleanName, _ ->
             val lines = currentGridlines
+            val snap = fingerprint()   // revisi yang diekspor
             // nilai sel dihitung di thread UI (mesin rumus tidak dipakai bersamaan dari thread lain)
             val grids = sheets.map { printGrid(it, if (sheets.size == 1) title else it.name) }
             when (ext) {
                 "docx" -> {
                     val out = Files.namedOut(this, cleanName, "docx")
                     work("Mengekspor ke Word…", { SheetDocx.write(out, title, grids, lines) }) { r ->
-                        r.onSuccess { markClean(); SheetDrafts.clear(this, draftId); showResult("Dokumen Word Berhasil Dibuat", out, DOCX) }.onFailure { fail(it) }
+                        r.onSuccess { markClean(snap); showResult("Dokumen Word Berhasil Dibuat", out, DOCX) }.onFailure { fail(it) }
                     }
                 }
                 "pdf" -> {
                     val out = Files.namedOut(this, cleanName, "pdf")
                     work("Mengekspor ke PDF…", { SheetPrint.pdf(title, grids, out, lines) }) { r ->
-                        r.onSuccess { markClean(); SheetDrafts.clear(this, draftId); showResult("PDF Berhasil Dibuat", out, PDF) }.onFailure { fail(it) }
+                        r.onSuccess { markClean(snap); showResult("PDF Berhasil Dibuat", out, PDF) }.onFailure { fail(it) }
                     }
                 }
                 else -> {
@@ -2261,7 +2269,7 @@ class SheetEditorActivity : AppCompatActivity() {
                         SheetPrint.pdf(title, grids, pdfFile, lines)
                     }) { res ->
                         res.onSuccess {
-                            markClean(); SheetDrafts.clear(this, draftId)
+                            markClean(snap)
                             showResult("Spreadsheet Berhasil Diekspor", xlsxFile, XLSX, "PDF juga dibuat: ${pdfFile.name}")
                         }.onFailure { fail(it) }
                     }
