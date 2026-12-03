@@ -26,9 +26,10 @@ object GlassMenus {
     const val COPY = 2
     const val PASTE = 3
     const val ALL = 4
+    const val SHARE = 5
 
-    fun label(kind: Int) = when (kind) { CUT -> "Potong"; COPY -> "Salin"; PASTE -> "Tempel"; else -> "Pilih semua" }
-    fun icon(kind: Int) = when (kind) { CUT -> R.drawable.ic_cut; COPY -> R.drawable.ic_copy; PASTE -> R.drawable.ic_paste; else -> R.drawable.ic_full }
+    fun label(kind: Int) = when (kind) { CUT -> "Potong"; COPY -> "Salin"; PASTE -> "Tempel"; SHARE -> "Bagikan"; else -> "Pilih semua" }
+    fun icon(kind: Int) = when (kind) { CUT -> R.drawable.ic_cut; COPY -> R.drawable.ic_copy; PASTE -> R.drawable.ic_paste; SHARE -> R.drawable.ic_share; else -> R.drawable.ic_full }
 
     fun canPaste(ctx: Context): Boolean = try {
         (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).hasPrimaryClip()
@@ -53,12 +54,14 @@ object GlassMenus {
             name.endsWith("_copy") -> return COPY
             name.endsWith("_paste") -> return PASTE
             name.endsWith("select_all") -> return ALL
+            name.endsWith("_share") -> return SHARE
         }
         return when (it.title?.toString()?.trim()?.lowercase()) {
             "cut", "potong" -> CUT
             "copy", "salin" -> COPY
             "paste", "tempel" -> PASTE
             "select all", "pilih semua" -> ALL
+            "share", "bagikan" -> SHARE
             else -> 0
         }
     }
@@ -163,7 +166,32 @@ private class TextGlass(private val tv: TextView) {
  * yang dikenali, menu bawaan dibiarkan apa adanya (tidak pernah kehilangan menu).
  */
 @SuppressLint("ViewConstructor")
-open class GlassWebView(ctx: Context) : WebView(ctx) {
+open class GlassWebView(ctx: Context) : WebView(ctx), GlassInsetAware {
+    private var insTop = -1
+    private var insBottom = -1
+
+    /** Halaman mengalir di balik bilah kaca: jarak aman diberikan sebagai padding body (piksel CSS). */
+    override fun glassInsets(top: Int, bottom: Int) {
+        if (top == insTop && bottom == insBottom) return
+        insTop = top; insBottom = bottom
+        pushInsets()
+    }
+
+    /** Terapkan ulang jarak aman (dipanggil juga setiap halaman selesai dimuat). */
+    fun pushInsets() {
+        if (insTop < 0 || width <= 0) return
+        // px layar → px CSS: lebar tampilan / lebar viewport CSS (berlaku juga untuk halaman Word yang diperkecil)
+        evaluateJavascript(
+            "(function(t,b,w){var d=document.body;if(!d)return;var s=w/(window.innerWidth||w);" +
+                "d.style.paddingTop=(t/s)+'px';d.style.paddingBottom=(b/s)+'px';})($insTop,$insBottom,$width)", null
+        )
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
+        super.onSizeChanged(w, h, ow, oh)
+        if (w != ow) pushInsets()
+    }
+
     override fun startActionMode(callback: ActionMode.Callback?, type: Int): ActionMode? {
         if (callback == null || type != ActionMode.TYPE_FLOATING) return super.startActionMode(callback, type)
         return super.startActionMode(WebGlass(this, callback), type)
@@ -215,8 +243,12 @@ private class WebGlass(private val view: View, private val inner: ActionMode.Cal
 
     override fun onPrepareActionMode(m: ActionMode, menu: Menu): Boolean {
         val r = inner.onPrepareActionMode(m, menu)
-        if (!taken) return r
-        capture(menu)
+        // Chromium baru mengisi menunya di sini (bukan di onCreate): ambil alih begitu butirnya dikenali
+        if (!taken) {
+            if (!capture(menu)) return r
+            taken = true
+            view.viewTreeObserver.addOnScrollChangedListener(scroll)
+        } else capture(menu)
         view.removeCallbacks(showRun); view.postDelayed(showRun, 30)
         return true
     }
@@ -251,7 +283,7 @@ private class WebGlass(private val view: View, private val inner: ActionMode.Cal
         if (!taken || !view.isAttachedToWindow) return
         if (inner is ActionMode.Callback2) inner.onGetContentRect(m, view, rect) else rect.set(0, 0, view.width, view.height)
         val list = ArrayList<SelectionGlass.Item>()
-        for (k in intArrayOf(GlassMenus.CUT, GlassMenus.COPY, GlassMenus.PASTE, GlassMenus.ALL)) {
+        for (k in intArrayOf(GlassMenus.CUT, GlassMenus.COPY, GlassMenus.PASTE, GlassMenus.SHARE, GlassMenus.ALL)) {
             val it = items[k] ?: continue
             list.add(SelectionGlass.Item(GlassMenus.label(k), {
                 if (k != GlassMenus.ALL) SelectionGlass.hide(view)
