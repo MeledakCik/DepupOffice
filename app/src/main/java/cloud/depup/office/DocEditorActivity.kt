@@ -113,7 +113,13 @@ class DocEditorActivity : AppCompatActivity() {
     private lateinit var doc: DocxDocument
     private var docName = "Dokumen"
     private var savedFile: File? = null
-    private var dirty = false
+    /**
+     * Revisi (Modul 06): tiap edit menaikkan revisi ([Revision]); revisi tersimpan hanya naik setelah simpan SUKSES, dan hanya ke
+     * revisi yang benar-benar ditulis. "Ada perubahan" diturunkan dari keduanya — edit yang masuk selama penyimpanan
+     * berjalan tetap dianggap belum tersimpan (draf pemulihannya tidak dibuang).
+     */
+    private val rv = Revision()
+    private val dirty get() = rv.dirty
     /** Id draf pemulihan sesi editor ini ([DocDrafts]). */
     private var draftId = java.util.UUID.randomUUID().toString()
     /** Draf yang akan/telah dipulihkan saat membuka. */
@@ -2036,7 +2042,9 @@ class DocEditorActivity : AppCompatActivity() {
     }
 
     private fun markDirty() {
-        if (!dirty) { dirty = true; setStatus("Ada perubahan", C.AMBER_FILL) }
+        val was = dirty
+        rv.edit()
+        if (!was) setStatus("Ada perubahan", C.AMBER_FILL)
         updateUndoButtons()
     }
 
@@ -2994,17 +3002,18 @@ class DocEditorActivity : AppCompatActivity() {
 
     private fun save(asNew0: Boolean, after: (() -> Unit)? = null) {
         syncAll()
+        val rev = rv.current   // revisi yang akan ditulis (isi dibaca dari dokumen saat ini)
         // dokumen terkunci: tidak ada "simpan sebagai" — selalu berkas yang sama (proteksi ikut tersimpan)
         val asNew = asNew0 && !secureMode
         if (secureMode && savedFile == null) {
             val out = Files.namedOut(this, docName, "docx")
-            work("Menyimpan…", { synchronized(saveLock) { doc.save(out) } }) { res -> res.onSuccess { onSaved(out, false); after?.invoke() }.onFailure { saveFailed(it) { save(asNew0, after) } } }
+            work("Menyimpan…", { synchronized(saveLock) { doc.save(out) } }) { res -> res.onSuccess { onSaved(out, false, rev); after?.invoke() }.onFailure { saveFailed(it) { save(asNew0, after) } } }
             return
         }
         val target = savedFile
         if (!asNew && target != null) {
             work("Menyimpan…", { synchronized(saveLock) { doc.save(target) } }) { res ->
-                res.onSuccess { onSaved(target, false); after?.invoke() }.onFailure { saveFailed(it) { save(asNew0, after) } }
+                res.onSuccess { onSaved(target, false, rev); after?.invoke() }.onFailure { saveFailed(it) { save(asNew0, after) } }
             }
             return
         }
@@ -3013,7 +3022,7 @@ class DocEditorActivity : AppCompatActivity() {
             work("Menyimpan dokumen…", { synchronized(saveLock) { doc.save(out) } }) { res ->
                 res.onSuccess {
                     docName = name; titleTv.text = name
-                    onSaved(out, after == null)
+                    onSaved(out, after == null, rev)
                     after?.invoke()
                 }.onFailure { saveFailed(it) { save(asNew0, after) } }
             }
@@ -3042,11 +3051,15 @@ class DocEditorActivity : AppCompatActivity() {
             .setNegativeButton("Tutup", null).show()
     }
 
-    private fun onSaved(f: File, showSheet: Boolean) {
+    private fun onSaved(f: File, showSheet: Boolean, rev: Long) {
         savedFile = f
-        dirty = false
-        DocDrafts.clear(this, draftId)   // tersimpan: draf pemulihan tidak diperlukan lagi
-        setStatus("Tersimpan · ${SimpleDateFormat("HH:mm", Locale("id")).format(Date())}", C.SUCCESS)
+        rv.committed(rev)   // tulisan lama tidak pernah "membersihkan" revisi yang lebih baru
+        if (dirty) {
+            setStatus("Ada perubahan baru sejak disimpan", C.AMBER_FILL)   // draf tetap dipertahankan
+        } else {
+            DocDrafts.clear(this, draftId)   // tersimpan: draf pemulihan tidak diperlukan lagi
+            setStatus("Tersimpan · ${SimpleDateFormat("HH:mm", Locale("id")).format(Date())}", C.SUCCESS)
+        }
         val uri = Files.uriFor(this, f)
         Recent.add(this, uri, f.name, DOCX)
         Meta.setLastJob(this, "Dokumen Word Tersimpan", f)
