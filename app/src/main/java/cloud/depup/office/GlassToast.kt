@@ -40,19 +40,58 @@ object GlassToast {
     /** Warna kaca notifikasi: abu sangat gelap (bukan hitam pekat) — sama di tema terang & gelap. */
     private const val TOAST_INK = 0xFF1C1C1F.toInt()
 
+    /** Aksi pada kapsul (mis. "Urungkan"): seluruh kapsul jadi tombolnya, tampil lebih lama (5 dtk). */
+    class Action(val label: String, val run: () -> Unit)
+    private var pendingAction: Action? = null
+
+    /**
+     * Snackbar dengan aksi yang bisa dibatalkan (Modul 10): untuk penghapusan yang bisa dipulihkan — tidak perlu
+     * dialog konfirmasi; ketuk kapsul untuk menjalankan [action]. Activity yang sedang ditutup → pesan biasa tanpa aksi.
+     */
+    fun show(act: Activity, msg: String, action: Action) {
+        if (Looper.myLooper() != Looper.getMainLooper()) { main.post { show(act, msg, action) }; return }
+        pendingAction = action
+        show(act, msg, true)
+    }
+
+    private fun label(msg: String, a: Action?): CharSequence {
+        a ?: return msg
+        val sb = android.text.SpannableStringBuilder(msg).append("   ")
+        val st = sb.length
+        sb.append(a.label)
+        sb.setSpan(android.text.style.StyleSpan(android.graphics.Typeface.BOLD), st, sb.length, 0)
+        sb.setSpan(android.text.style.ForegroundColorSpan(0xFF8FAAFF.toInt()), st, sb.length, 0)
+        return sb
+    }
+
+    /** Kapsul ditekan: jalankan aksinya (sekali saja), lalu tutup. */
+    private fun bind(v: View, a: Action?, msg: String) {
+        var used = false
+        v.setOnClickListener {
+            if (a != null && !used) { used = true; try { a.run() } catch (_: Throwable) {} }
+            dismiss(v)
+        }
+        if (a != null) {
+            v.contentDescription = "$msg. Ketuk untuk ${a.label}"
+            androidx.core.view.ViewCompat.replaceAccessibilityAction(v,
+                androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLICK, a.label, null)
+        }
+    }
+
     fun show(act: Activity, msg: String, long: Boolean = true) {
         if (Looper.myLooper() != Looper.getMainLooper()) { main.post { show(act, msg, long) }; return }
+        val action = pendingAction; pendingAction = null
         // Ditunda satu giliran: kalau pemanggil langsung finish(), pakai Toast sistem.
         main.post {
             if (act.isFinishing || act.isDestroyed) {
                 Toast.makeText(act.applicationContext, msg, if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
-            } else try { attach(act, msg, long) } catch (_: Throwable) {
+            } else try { attach(act, msg, long, action) } catch (_: Throwable) {
                 Toast.makeText(act.applicationContext, msg, Toast.LENGTH_SHORT).show()
             }
         }
     }
 
-    private fun attach(act: Activity, msg: String, long: Boolean) {
+    private fun attach(act: Activity, msg: String, long: Boolean, action: Action? = null) {
         val decor = act.window.decorView as? ViewGroup ?: throw IllegalStateException()
         current?.get()?.let { old ->
             val p = old.parent
@@ -61,7 +100,7 @@ object GlassToast {
         // Layar berkaca: kapsul jadi kaca HIDUP yang membaca isi layar real-time (ikut bergerak saat isi di
         // belakangnya bergulir/berubah), bukan tangkapan layar diam.
         val sc = GlassContent.find(decor)?.parent as? GlassScaffold
-        if (sc != null && sc.isAttachedToWindow && sc.height > 0) { attachLive(act, sc, msg, long); return }
+        if (sc != null && sc.isAttachedToWindow && sc.height > 0) { attachLive(act, sc, msg, long, action); return }
 
         val ctx = act
         val dark = C.dark
@@ -92,7 +131,7 @@ object GlassToast {
         }
         capsule.addView(tint, FrameLayout.LayoutParams(0, 0))
         val text = TextView(ctx).apply {
-            this.text = msg
+            this.text = label(msg, action)
             textSize = 14f
             setTextColor(C.ON_PANEL)
             gravity = Gravity.CENTER
@@ -116,7 +155,7 @@ object GlassToast {
         text.maxWidth = maxW
         current = WeakReference(capsule)
 
-        capsule.setOnClickListener { dismiss(capsule) }
+        bind(capsule, action, msg)
         capsule.post {
             if (!capsule.isAttachedToWindow) return@post
             // Lapisan kaca & warna mengikuti ukuran teks (kalau MATCH_PARENT, kapsul WRAP ikut memenuhi layar).
@@ -143,12 +182,12 @@ object GlassToast {
                 android.animation.ObjectAnimator.ofFloat(capsule, View.ALPHA, 1f).apply { duration = Motion.FAST + 30L }.start()
                 capsule.announceForAccessibility(msg)
             }
-            main.postDelayed({ dismiss(capsule) }, if (long) 3200L else 2000L)
+            main.postDelayed({ dismiss(capsule) }, if (action != null) 5000L else if (long) 3200L else 2000L)
         }
     }
 
     /** Kapsul kaca hidup di dalam [sc] (lihat [GlassScaffold.addFloating]). */
-    private fun attachLive(act: Activity, sc: GlassScaffold, msg: String, long: Boolean) {
+    private fun attachLive(act: Activity, sc: GlassScaffold, msg: String, long: Boolean, action: Action? = null) {
         val ctx = act
         val cap = GlassSurface(ctx).apply {
             // kaca GELAP berasap (seperti notifikasi iOS di atas konten terang): isi di belakang masih terasa hidup,
@@ -163,7 +202,7 @@ object GlassToast {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
         val text = TextView(ctx).apply {
-            this.text = msg
+            this.text = label(msg, action)
             textSize = 14f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
@@ -184,7 +223,7 @@ object GlassToast {
         text.maxWidth = min(sc.width - side * 2, ctx.dp(440)).coerceAtLeast(ctx.dp(120))
         sc.addFloating(cap, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = bottom })
         current = WeakReference(cap)
-        cap.setOnClickListener { dismiss(cap) }
+        bind(cap, action, msg)
         cap.post {
             if (!cap.isAttachedToWindow) return@post
             // naik dari bawah dengan pegas, sedikit membesar lalu mendarat memantul lembut — kacanya tetap hidup
@@ -195,7 +234,7 @@ object GlassToast {
             cap.materializeTo(1f, Motion.MED + 120L, Motion.STANDARD, text)
             cap.announceForAccessibility(msg)
         }
-        main.postDelayed({ dismiss(cap) }, if (long) 3200L else 2000L)
+        main.postDelayed({ dismiss(cap) }, if (action != null) 5000L else if (long) 3200L else 2000L)
     }
 
     private fun dismiss(v: View) {

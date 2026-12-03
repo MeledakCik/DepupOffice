@@ -473,18 +473,39 @@ class NoteEditActivity : AppCompatActivity() {
         return out
     }
 
+    /**
+     * Keadaan tombol format mencerminkan PILIHAN sebenarnya (Modul 10): 2 = seluruh teks terpilih bergaya, 1 = campuran
+     * (sebagian), 0 = tidak. Tanpa pilihan → gaya di kursor (ketikan berikutnya).
+     */
+    private fun styleState(e: Spanned, a: Int, z: Int, style: Int): Int {
+        if (a >= z) return if (hasStyle(e, a, style)) 2 else 0
+        var covered = 0; var total = 0
+        val spans = e.getSpans(a, z, StyleSpan::class.java).filter { it.style == style }
+        for (i in a until z) {
+            if (e[i] == '\n') continue
+            total++
+            if (spans.any { e.getSpanStart(it) <= i && e.getSpanEnd(it) > i }) covered++
+        }
+        return when { total == 0 || covered == 0 -> 0; covered == total -> 2; else -> 1 }
+    }
+
     private fun paintFormat() {
         val et = bodyEt ?: return
-        val at = maxOf(0, minOf(et.selectionStart, et.selectionEnd))
-        fun paint(v: View?, on: Boolean) {
+        val a = maxOf(0, minOf(et.selectionStart, et.selectionEnd)); val z = maxOf(et.selectionStart, et.selectionEnd)
+        fun paint(v: View?, state: Int) {
             v ?: return
+            val on = state == 2
             if (on && !v.isActivated && v.isShown) v.boing(0.8f)   // tombol menyala: memantul kecil
-            v.background = rippleBg(100, if (on) C.PRIMARY_C else null)
+            // campuran: wadah netral + huruf biru (tidak hanya warna: wadahnya berbeda dari aktif & mati)
+            v.background = rippleBg(100, when (state) { 2 -> C.PRIMARY_C; 1 -> C.SURFACE3; else -> null })
             v.isActivated = on
-            (v as? TextView)?.setTextColor(if (on) C.PRIMARY else C.TEXT)
+            v.isSelected = on   // pembaca layar: terpilih / tidak
+            if (android.os.Build.VERSION.SDK_INT >= 30)
+                v.stateDescription = when (state) { 2 -> "Aktif"; 1 -> "Sebagian"; else -> "Tidak aktif" }
+            (v as? TextView)?.setTextColor(if (state > 0) C.PRIMARY else C.TEXT)
         }
-        paint(fmtBold, hasStyle(et.text, at, Typeface.BOLD))
-        paint(fmtItalic, hasStyle(et.text, at, Typeface.ITALIC))
+        paint(fmtBold, styleState(et.text, a, z, Typeface.BOLD))
+        paint(fmtItalic, styleState(et.text, a, z, Typeface.ITALIC))
     }
 
     /** Bilah format di bawah (kaca, di atas papan ketik): tebal, miring, poin, nomor. */
