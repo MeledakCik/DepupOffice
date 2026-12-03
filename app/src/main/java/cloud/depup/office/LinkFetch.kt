@@ -91,7 +91,12 @@ object LinkFetch {
     }
 
     /** Unduh [link] (ikuti pengalihan https saja, maks. [MAX_BYTES]). Jalankan di luar thread utama. */
-    fun download(link: String, title: String = ""): Result {
+    fun download(link: String, title: String = ""): Result =
+        // Modul 12: gangguan jaringan sementara / server sibuk (5xx, 429) dicoba ulang maks. 3× dengan backoff;
+        // link salah, perlu login, terlalu besar → langsung gagal (tidak diulang). GET aman diulang (idempoten).
+        Retry.run(deadlineMs = 90_000L) { downloadOnce(link, title) }
+
+    private fun downloadOnce(link: String, title: String): Result {
         var url = directUrl(link)
         if (!url.startsWith("https://")) throw LinkException("Hanya link https yang bisa dibuka.")
         repeat(MAX_HOPS) {
@@ -112,6 +117,10 @@ object LinkFetch {
                     return@repeat
                 }
                 if (code == 401 || code == 403) throw LinkException(NEED_LOGIN)
+                if (code == 429 || code in 500..599) {
+                    val ra = c.getHeaderField("Retry-After")?.trim()?.toLongOrNull()?.coerceIn(1, 10)?.times(1000) ?: 1000L
+                    throw Retry.After(ra, "Server sedang sibuk ($code).")
+                }
                 if (code !in 200..299) throw LinkException("Server menjawab $code. Coba buka link di browser.")
                 if (c.contentLengthLong > MAX_BYTES) throw LinkException("Berkas lebih dari ${MAX_BYTES shr 20} MB.")
                 val bytes = try { c.inputStream.use { Files.readCapped(it, MAX_BYTES) } }
