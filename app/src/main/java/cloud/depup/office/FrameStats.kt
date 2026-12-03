@@ -156,7 +156,12 @@ object FrameStats : Application.ActivityLifecycleCallbacks {
                         frame + String.format(java.util.Locale.ROOT, "\ninput→frame p50 %.0f · p95 %.0f ms", lsorted[(ln - 1) / 2], lsorted[((ln - 1) * 0.95f).toInt()])
                     }
                 }
-                main.post { if (hud === tv) tv.text = text }
+                // Modul 07: memori — heap Java terpakai/batas + native; pantau saat buka-tutup dokumen berulang
+                val rt = Runtime.getRuntime()
+                val mem = String.format(java.util.Locale.ROOT, "\nheap %d/%d MB · native %d MB",
+                    (rt.totalMemory() - rt.freeMemory()) shr 20, rt.maxMemory() shr 20,
+                    android.os.Debug.getNativeHeapAllocatedSize() shr 20)
+                main.post { if (hud === tv) tv.text = text + mem }
             }
             main.postDelayed(this, 1000L)
         }

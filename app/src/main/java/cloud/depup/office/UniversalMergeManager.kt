@@ -39,7 +39,9 @@ object UniversalMergeManager {
                     try {
                         val pfd = ctx.contentResolver.openFileDescriptor(uri, "r")
                         if (pfd != null) {
-                            val renderer = android.graphics.pdf.PdfRenderer(pfd)
+                            // Modul 07: renderer & descriptor selalu ditutup — juga saat gagal / dibatalkan di tengah halaman
+                            val renderer = try { android.graphics.pdf.PdfRenderer(pfd) } catch (e: Throwable) { pfd.close(); throw e }
+                            try {
                             val n = renderer.pageCount
                             for (pIdx in 0 until n) {
                                 pageCount++
@@ -57,8 +59,7 @@ object UniversalMergeManager {
                                 doc.finishPage(pdfPg)
                                 bmp.recycle()
                             }
-                            renderer.close()
-                            pfd.close()
+                            } finally { try { renderer.close() } catch (_: Throwable) {}; pfd.close() }
                         } else skipped.add(shown)
                     } catch (_: Throwable) { skipped.add(shown) }
                 } else {

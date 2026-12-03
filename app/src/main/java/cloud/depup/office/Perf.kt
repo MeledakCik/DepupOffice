@@ -65,7 +65,13 @@ object Perf {
     fun onTrim(hook: () -> Unit) { synchronized(trimHooks) { trimHooks.add(hook) } }
     fun removeTrim(hook: () -> Unit) { synchronized(trimHooks) { trimHooks.remove(hook) } }
 
-    fun trim() {
+    /** Waktu (uptime) terakhir sistem melaporkan tekanan memori. */
+    @Volatile private var pressureAt = 0L
+    /** Tekanan memori baru terjadi (< 60 dtk): hentikan prefetch & kerja yang bisa ditunda (Modul 07). */
+    val pressured get() = pressureAt != 0L && android.os.SystemClock.uptimeMillis() - pressureAt < 60_000L
+
+    fun trim(pressure: Boolean = true) {
+        if (pressure) pressureAt = android.os.SystemClock.uptimeMillis()
         val hooks = synchronized(trimHooks) { trimHooks.toList() }
         hooks.forEach { try { it() } catch (_: Throwable) {} }
     }

@@ -104,7 +104,9 @@ object PdfPageNumberingManager {
             val pHead = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF888888.toInt(); textSize = 10f; isFakeBoldText = true }
 
             val pfd = activity.contentResolver.openFileDescriptor(uri, "r") ?: throw IllegalStateException("Gagal membaca file PDF")
-            val renderer = android.graphics.pdf.PdfRenderer(pfd)
+            // Modul 07: renderer & descriptor selalu ditutup — juga saat gagal / dibatalkan di tengah halaman
+            val renderer = try { android.graphics.pdf.PdfRenderer(pfd) } catch (e: Throwable) { pfd.close(); throw e }
+            try {
             val total = renderer.pageCount
 
             for (i in 0 until total) {
@@ -151,8 +153,7 @@ object PdfPageNumberingManager {
                 bmp.recycle()
             }
 
-            renderer.close()
-            pfd.close()
+            } finally { try { renderer.close() } catch (_: Throwable) {}; pfd.close() }
 
             FileOutputStream(out).use { doc.writeTo(it) }
             doc.close()

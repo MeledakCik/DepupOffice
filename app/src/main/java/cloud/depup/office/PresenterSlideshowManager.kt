@@ -91,7 +91,9 @@ object PresenterSlideshowManager {
 
             fun renderSlide() {
                 val pfd = activity.contentResolver.openFileDescriptor(uri, "r") ?: return
-                val renderer = android.graphics.pdf.PdfRenderer(pfd)
+                // Modul 07: renderer & descriptor selalu ditutup — juga saat gagal / dibatalkan di tengah halaman
+                val renderer = try { android.graphics.pdf.PdfRenderer(pfd) } catch (e: Throwable) { pfd.close(); throw e }
+                try {
                 if (currentSlide in 0 until total) {
                     val pg = renderer.openPage(currentSlide)
                     val bmp = Bitmap.createBitmap(pg.width * 2, pg.height * 2, Bitmap.Config.ARGB_8888)
@@ -100,8 +102,7 @@ object PresenterSlideshowManager {
                     slideIv.setImageBitmap(bmp)
                     statusTv.text = "Slide ${currentSlide + 1} / $total"
                 }
-                renderer.close()
-                pfd.close()
+                } finally { try { renderer.close() } catch (_: Throwable) {}; pfd.close() }
             }
 
             renderSlide()

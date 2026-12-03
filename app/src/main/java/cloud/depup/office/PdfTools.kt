@@ -387,24 +387,29 @@ object PdfTools {
             val pad = activity.vbox().apply { setPadding(activity.dp(16), 0, activity.dp(16), activity.dp(20)) }
 
             val container = activity.vbox(8)
-            val thumbCache = mutableMapOf<Int, Bitmap>()
+            // Modul 07: cache sampul halaman dibatasi BYTE (dokumen 500 halaman tidak menumpuk ratusan MB)
+            val thumbCache = object : android.util.LruCache<Int, Bitmap>(Perf.bitmapCacheBytes() / 2) {
+                override fun sizeOf(key: Int, value: Bitmap) = value.byteCount
+            }
 
             fun getThumb(origIdx: Int, rot: Int): Bitmap? {
                 val key = origIdx * 1000 + rot
                 thumbCache[key]?.let { return it }
                 return try {
                     val pfd = activity.contentResolver.openFileDescriptor(uri, "r") ?: return null
-                    val renderer = android.graphics.pdf.PdfRenderer(pfd)
-                    val pg = renderer.openPage(origIdx)
-                    val w = (pg.width * 0.32f).toInt().coerceAtLeast(100)
-                    val h = (pg.height * 0.32f).toInt().coerceAtLeast(100)
-                    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                    pg.render(bmp, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                    pg.close()
-                    renderer.close()
-                    pfd.close()
+                    // Modul 07: renderer & descriptor selalu ditutup — juga saat gagal / dibatalkan di tengah halaman
+                    val renderer = try { android.graphics.pdf.PdfRenderer(pfd) } catch (e: Throwable) { pfd.close(); throw e }
+                    val bmp = try {
+                        renderer.openPage(origIdx).use { pg ->
+                            val w = (pg.width * 0.32f).toInt().coerceAtLeast(100)
+                            val h = (pg.height * 0.32f).toInt().coerceAtLeast(100)
+                            Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also {
+                                pg.render(it, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            }
+                        }
+                    } finally { try { renderer.close() } catch (_: Throwable) {}; pfd.close() }
                     val result = if (rot % 360 != 0) Pdf.orient(bmp, rot, false) else bmp
-                    thumbCache[key] = result
+                    thumbCache.put(key, result)
                     result
                 } catch (_: Throwable) { null }
             }
