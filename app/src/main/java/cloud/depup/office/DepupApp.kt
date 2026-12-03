@@ -63,6 +63,10 @@ class DepupApp : Application() {
                 // hanya sisa sesi sebelumnya (lebih tua dari proses ini) — salinan yang sedang dibuka tidak tersentuh
                 java.io.File(cacheDir, "unlocked").listFiles()?.filter { it.lastModified() < started }?.forEach { it.deleteRecursively() }
                 cacheDir.listFiles()?.filter { it.name.startsWith("decrypted_") && it.lastModified() < started }?.forEach { it.delete() }
+                // Modul 11: berkas sementara .part dari penulisan yang terputus (aplikasi mati saat menyimpan)
+                val day = started - 24 * 3600_000L
+                Durable.cleanupParts(java.io.File(filesDir, "drafts"), day)
+                Durable.cleanupParts(java.io.File(filesDir, "sheet-drafts"), day)
             } catch (_: Throwable) {}
         }.start()
         Perf.init(this)

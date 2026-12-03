@@ -45,7 +45,7 @@ open class DraftStore(private val dirName: String, private val ext: String) {
             val m = JSONObject().put("name", name).put("saved", savedPath ?: "").put("time", System.currentTimeMillis())
             val tmp = File(dir(ctx), "$id.meta.part")
             tmp.writeText(m.toString())
-            if (!tmp.renameTo(meta(ctx, id))) { tmp.copyTo(meta(ctx, id), overwrite = true); tmp.delete() }
+            Durable.commit(tmp, meta(ctx, id))   // fsync + ganti atomik
             true
         } catch (_: Throwable) {
             false

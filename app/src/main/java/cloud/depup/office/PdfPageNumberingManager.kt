@@ -251,7 +251,7 @@ object PdfPageNumberingManager {
                     }
                 }
             }
-            if (!tmp.renameTo(out)) { tmp.copyTo(out, overwrite = true); tmp.delete() }
+            Durable.commit(tmp, out, Durable.validPdf)   // Modul 11: PDF utuh + fsync sebelum mengganti
             true
         } catch (_: Throwable) {
             tmp.delete(); false
