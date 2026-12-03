@@ -24,7 +24,7 @@ class DepupFileProvider : FileProvider() {
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor? { check(uri); return super.openFile(uri, mode) }
 
-    override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? {
+    override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor {
         check(uri); return super.query(uri, projection, selection, selectionArgs, sortOrder)
     }
 }
