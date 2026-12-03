@@ -49,6 +49,9 @@ object FrameStats : Application.ActivityLifecycleCallbacks {
     private var listener: Any? = null                 // Window.OnFrameMetricsAvailableListener (API 24+)
     private var hud: TextView? = null
     private var host: Activity? = null
+    private var attachedAt = 0L
+    @Volatile private var heapPeak = 0L
+    @Volatile private var nativePeak = 0L
 
     fun init(app: Application) {
         on = app.getSharedPreferences(PREF, Context.MODE_PRIVATE).getBoolean(KEY, false)
@@ -79,6 +82,7 @@ object FrameStats : Application.ActivityLifecycleCallbacks {
         detach(host ?: a)
         host = a
         synchronized(this) { count = 0; idx = 0; latCount = 0; latIdx = 0 }
+        attachedAt = android.os.SystemClock.uptimeMillis(); heapPeak = 0L; nativePeak = 0L
         pendingInput = 0L
         // sentuhan dicatat lewat pembungkus Window.Callback (semua metode lain diteruskan apa adanya)
         val cb = a.window.callback
@@ -123,6 +127,7 @@ object FrameStats : Application.ActivityLifecycleCallbacks {
 
     private fun detach(a: Activity) {
         main.removeCallbacks(tick)
+        record(host)
         val l = listener
         if (l != null && Build.VERSION.SDK_INT >= 24) try { host?.window?.removeOnFrameMetricsAvailableListener(l as Window.OnFrameMetricsAvailableListener) } catch (_: Throwable) {}
         listener = null
@@ -158,6 +163,8 @@ object FrameStats : Application.ActivityLifecycleCallbacks {
                 }
                 // Modul 07: memori — heap Java terpakai/batas + native; pantau saat buka-tutup dokumen berulang
                 val rt = Runtime.getRuntime()
+                heapPeak = maxOf(heapPeak, rt.totalMemory() - rt.freeMemory())
+                nativePeak = maxOf(nativePeak, android.os.Debug.getNativeHeapAllocatedSize())
                 val mem = String.format(java.util.Locale.ROOT, "\nheap %d/%d MB · native %d MB",
                     (rt.totalMemory() - rt.freeMemory()) shr 20, rt.maxMemory() shr 20,
                     android.os.Debug.getNativeHeapAllocatedSize() shr 20)
@@ -166,6 +173,25 @@ object FrameStats : Application.ActivityLifecycleCallbacks {
             }
             main.postDelayed(this, 1000L)
         }
+    }
+
+    /** Modul 16: satu baris log benchmark untuk layar yang baru ditinggalkan (≥ 30 frame agar bermakna). */
+    private fun record(a: Activity?) {
+        a ?: return
+        val dCopy: FloatArray; val lCopy: FloatArray; val n: Int; val ln: Int; var miss = 0
+        synchronized(this) {
+            n = count; ln = latCount
+            dCopy = dur.copyOf(n); lCopy = lat.copyOf(ln)
+            for (i in 0 until n) if (missed[i]) miss++
+        }
+        if (n < 30) return
+        val f = PerfLog.summarize(dCopy, n) ?: return
+        val inp = if (ln >= 5) PerfLog.summarize(lCopy, ln) else null
+        val (daya, termal, batt) = PerfLog.conditions(a)
+        PerfLog.append(a, listOf(PerfLog.now(), BuildConfig.VERSION_NAME, BuildConfig.GIT_SHA, "sesi_layar", a.javaClass.simpleName,
+            hz.toInt(), n, f.p50, f.p95, f.p99, miss * 100f / n, inp?.p50, inp?.p95,
+            (heapPeak shr 20).toInt(), (nativePeak shr 20).toInt(), daya, termal, batt,
+            (android.os.SystemClock.uptimeMillis() - attachedAt) / 1000))
     }
 
     /** Mencatat waktu sentuhan (turun / geser / angkat) lalu meneruskan semuanya ke callback asli tanpa perubahan. */

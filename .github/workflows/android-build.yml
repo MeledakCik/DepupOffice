@@ -85,6 +85,9 @@ jobs:
           chmod +x gradlew
           ./gradlew testDebugUnitTest --stacktrace
 
+      - name: Uji alat benchmark (Modul 16)
+        run: python3 tools/perf/test_compare.py
+
       - name: Check Play signing certificate
         if: startsWith(github.ref, 'refs/tags/')
         env:

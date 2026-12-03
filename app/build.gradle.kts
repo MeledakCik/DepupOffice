@@ -36,6 +36,8 @@ android {
         val releaseCerts = (buildValue("DEPUP_RELEASE_CERTS").split(',') + buildValue("DEPUP_EXTRA_CERTS").split(','))
             .map { it.trim() }.filter { it.isNotBlank() }.distinct().joinToString(",")
         buildConfigField("String", "RELEASE_CERTS", javaString(releaseCerts))
+        // Modul 16: commit build dicatat di log benchmark (CI: GITHUB_SHA; lokal: "lokal")
+        buildConfigField("String", "GIT_SHA", javaString((System.getenv("GITHUB_SHA") ?: "lokal").take(7)))
         // App hanya berbahasa Indonesia (values/ tunggal, tanpa values-xx). Tanpa baris ini, string
         // terjemahan dari AndroidX/Play Services/CameraX untuk puluhan bahasa lain tetap ikut terbundel.
         // (Sengaja TIDAK membatasi density: mipmap launcher sudah kecil, dan membatasi density
