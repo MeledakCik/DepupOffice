@@ -22,6 +22,8 @@ object GlassPerf {
     /** 0 = penuh, 1 = ringan, 2 = paling ringan. Dibaca setiap kali kaca digambar. */
     @Volatile var level = 0
         private set
+    /** Tingkat yang dipakai saat menggambar: hasil ukur GPU atau lantai dari daya/suhu ([Power]), mana yang lebih ringan. */
+    val effective get() = maxOf(level, Power.glassFloor)
 
     private const val WINDOW = 120
     private const val HEAVY_PCT = 15

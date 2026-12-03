@@ -161,7 +161,8 @@ object FrameStats : Application.ActivityLifecycleCallbacks {
                 val mem = String.format(java.util.Locale.ROOT, "\nheap %d/%d MB · native %d MB",
                     (rt.totalMemory() - rt.freeMemory()) shr 20, rt.maxMemory() shr 20,
                     android.os.Debug.getNativeHeapAllocatedSize() shr 20)
-                main.post { if (hud === tv) tv.text = text + mem }
+                val pw = if (Power.level != Power.NORMAL) " · ${Power.label()}" else ""   // Modul 14
+                main.post { if (hud === tv) tv.text = text + mem + pw }
             }
             main.postDelayed(this, 1000L)
         }

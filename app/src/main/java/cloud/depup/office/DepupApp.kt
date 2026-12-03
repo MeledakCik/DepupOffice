@@ -70,6 +70,7 @@ class DepupApp : Application() {
             } catch (_: Throwable) {}
         }.start()
         Perf.init(this)
+        Power.init(this)   // Modul 14: hemat daya & status termal → kerja opsional/efek dekoratif menyesuaikan
         Fonts.warm(this)
         Glass.init(this)
         LiquidGlass.init(this)

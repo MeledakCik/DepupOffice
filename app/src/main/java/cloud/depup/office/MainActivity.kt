@@ -738,7 +738,7 @@ class MainActivity : AppCompatActivity(), ThemeFade.Host {
      * Tidak mengurai dokumen apa pun (RAM tetap hemat); sekali per proses.
      */
     private fun warmEditors() {
-        if (editorsWarm || Perf.low || Perf.pressured) return
+        if (editorsWarm || Perf.low || !Power.optionalAllowed) return
         editorsWarm = true
         val cl = classLoader
         Perf.io.execute {

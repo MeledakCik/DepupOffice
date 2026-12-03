@@ -1471,7 +1471,7 @@ private class SkeletonPage(ctx: Context, private val kind: Int) : View(ctx) {
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        if (!Motion.on()) return
+        if (!Motion.on() || !Power.decorAllowed) return
         pulse = ValueAnimator.ofFloat(1f, 0.45f).apply {
             duration = 900L; repeatMode = ValueAnimator.REVERSE; repeatCount = ValueAnimator.INFINITE
             interpolator = Motion.STANDARD

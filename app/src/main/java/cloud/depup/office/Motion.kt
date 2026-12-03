@@ -280,6 +280,7 @@ fun View.shake(ampDp: Int = 10) {
 
 /** Tahan lama dikenali: kartu "menyelam" sebentar lalu memantul kembali — tanda menu opsi akan muncul. */
 fun View.squish(depth: Float = 0.93f) {
+    if (!Power.decorAllowed) return   // Modul 14: termal berat → tanpa pantulan dekoratif
     if (!Motion.on()) return
     val sp = ViewSprings.of(this)
     sp.to(sp.sc, depth, 1400f, 0.7f)
@@ -288,6 +289,7 @@ fun View.squish(depth: Float = 0.93f) {
 
 /** Muncul memantul dari [from] ke ukuran asli (ikon, lencana, tanda sukses). */
 fun View.boing(from: Float = 0.82f, delay: Long = 0L) {
+    if (!Power.decorAllowed) return   // Modul 14: termal berat → tanpa pantulan dekoratif
     if (!Motion.on()) return
     val sp = ViewSprings.of(this)
     sp.to(sp.sc, 1f, Springs.K_BOING, Springs.Z_BOING, from = from, delayMs = delay)
@@ -443,6 +445,7 @@ fun View.glide(delay: Long = 0L, dyDp: Int = Motion.SHIFT_DP, dxDp: Int = 0) = s
 
 /** Muncul dengan sedikit membesar ke ukuran asli, mendarat dengan pantulan lembut. */
 fun View.pop(from: Float = 0.92f, delay: Long = 0L) {
+    if (!Power.decorAllowed) return   // Modul 14: termal berat → tanpa pantulan dekoratif
     if (!Motion.on()) return
     val sp = ViewSprings.of(this)
     sp.to(sp.sc, 1f, Springs.K_POP, Springs.Z_POP, from = from, delayMs = delay)

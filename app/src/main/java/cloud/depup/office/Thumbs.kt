@@ -52,7 +52,7 @@ object Thumbs {
 
     /** Siapkan sampul untuk entri Baru dibuka ([uri, nama, mime, …]) di latar — dipanggil saat aplikasi dibuka. */
     fun prewarm(ctx: Context, entries: List<List<String>>) {
-        if (Perf.pressured) return   // memori sedang sempit: prefetch ditunda, sampul dirender saat terlihat saja
+        if (!Power.optionalAllowed) return   // memori sempit / hemat daya / panas: prefetch ditunda, sampul dirender saat terlihat saja
         val app = ctx.applicationContext
         entries.forEach { e -> if (e.size >= 3) queue(app, e[0], e[2], e[1]) }
     }
