@@ -1427,6 +1427,9 @@ const val SHELL_DOC = 0
 const val SHELL_SHEET = 1
 const val SHELL_PDF = 2
 
+/** Tag teks status di [loadingShell] — pemanggil bisa memperbarui progres (mis. "… 40%"). */
+const val SHELL_MSG_TAG = "shell_msg"
+
 /**
  * Layar membuka berkas sesuai strategi loading: KERANGKA halaman (skeleton dokumen / tabel / PDF) tampil seketika,
  * jadi layar tidak pernah kosong; putaran + [msg] baru muncul bila memuat > 300 ms (berkas kecil terbuka tanpa
@@ -1444,7 +1447,7 @@ fun Context.loadingShell(msg: String, kind: Int = SHELL_DOC, bg: Int = C.SURFACE
     val row = hbox(Gravity.CENTER)
     row.add(ProgressBar(ctx).apply { indeterminateTintList = ColorStateList.valueOf(C.ACCENT) }, w = dp(22), h = dp(22))
     row.add(tv(msg, 13f, C.MUTED).apply {
-        maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.MIDDLE; setPadding(dp(10), 0, 0, 0)
+        tag = SHELL_MSG_TAG; maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.MIDDLE; setPadding(dp(10), 0, 0, 0)
         maxWidth = sw - dp(100)
     }, w = WRAP)
     row.alpha = 0f
