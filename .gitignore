@@ -18,3 +18,6 @@ __pycache__/
 # Foto contoh auto-crop (desain milik orang lain) — hanya anotasinya yang di-commit
 /tools/autocrop/mock/*.png
 /tools/autocrop/mock/*.jpg
+
+# Hasil build native (CMake/NDK)
+.cxx/
