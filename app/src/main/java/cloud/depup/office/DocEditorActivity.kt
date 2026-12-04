@@ -65,6 +65,10 @@ class DocEditorActivity : AppCompatActivity() {
         private const val TABLE_CHUNK = 8
         /** Anggaran membangun tampilan maks. per frame (ms) di 60 Hz — sisa frame untuk ukur/gambar & masukan pengguna. */
         private const val FRAME_BUDGET_MS = 6L
+        /** Anggaran per frame selama editor masih tertutup layar memuat (frame tak terlihat; animasi memuat tetap jalan). */
+        private const val COVER_BUDGET_MS = 24L
+        /** Batas lama layar memuat menutup editor — lebih dari ini, halaman dibuka & sisa blok menyusul bertahap. */
+        private const val COVER_MAX_MS = 2500L
         const val EXTRA_URI = "uri"
         const val EXTRA_TEMPLATE = "template"
         /** Buka dari draf pemulihan [DocDrafts] (id draf). */
@@ -379,8 +383,12 @@ class DocEditorActivity : AppCompatActivity() {
         val screen = Glass.scaffold(root)
         glass = screen as? GlassScaffold
         setContentView(screen)
-        // dari layar "Membuka dokumen…" ke editor: halaman bergeser naik sedikit ke tempatnya, bukan berkedip
-        pageCard.glide(0, Motion.SHIFT_DP + 2)
+        // ES-02: isi dokumen dibangun DI BALIK layar memuat (kerangka halaman tetap tampil), bukan di depan mata
+        // pengguna — penurunan FPS selama paragraf ditambahkan & diukur tidak terlihat. Layar memuat dibuka begitu
+        // seluruh blok siap, atau paling lambat [COVER_MAX_MS] (dokumen sangat besar: sisanya menyusul bertahap).
+        cover = loadingShell("Menyiapkan halaman…", SHELL_DOC).apply { isClickable = true; isFocusable = true }
+        addContentView(cover, android.view.ViewGroup.LayoutParams(MATCH, MATCH))
+        window.decorView.postDelayed({ uncover() }, COVER_MAX_MS)
         pageCard.post { pageCard.requestFocus() }
 
         onBackPressedDispatcher.addCallback(this, PreviewBack(this) { askClose() })
@@ -1227,6 +1235,7 @@ class DocEditorActivity : AppCompatActivity() {
         var doneCount = 0
         fun runOne() { tasks.removeFirst()(); doneCount++ }
         fun done() {
+            uncover()
             refreshLists()
             updateStatus()
             updateTableTab()
@@ -1261,12 +1270,26 @@ class DocEditorActivity : AppCompatActivity() {
      * di layar / baru saja menggulir, cukup satu blok per frame — gulir & ketuk didahulukan, sisa dokumen menyusul.
      */
     private fun buildBudgetMs(): Long {
+        if (cover != null) return COVER_BUDGET_MS   // tertutup layar memuat: bangun secepatnya, tetap memberi frame
         if (SystemClock.uptimeMillis() - lastTouchAt < 250L) return 1L
         val hz = try { (if (android.os.Build.VERSION.SDK_INT >= 30) display else @Suppress("DEPRECATION") windowManager.defaultDisplay)?.refreshRate ?: 60f } catch (_: Throwable) { 60f }
         return (1000f / hz.coerceAtLeast(30f) / 3f).toLong().coerceIn(2L, FRAME_BUDGET_MS)
     }
 
     @Volatile private var lastTouchAt = 0L
+
+    /** Layar memuat yang menutupi editor selama pembangunan awal (null = sudah dibuka). */
+    private var cover: View? = null
+
+    /** Buka layar memuat: memudar, halaman bergeser naik sedikit ke tempatnya (bukan berkedip). */
+    private fun uncover() {
+        val c = cover ?: return
+        cover = null
+        if (!Motion.on() || !c.isAttachedToWindow) { (c.parent as? android.view.ViewGroup)?.removeView(c); return }
+        pageCard.glide(0, Motion.SHIFT_DP + 2)
+        c.animate().alpha(0f).setDuration(Motion.MED).setInterpolator(Motion.STANDARD)
+            .withEndAction { (c.parent as? android.view.ViewGroup)?.removeView(c) }.start()
+    }
     override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
         lastTouchAt = SystemClock.uptimeMillis()
         return super.dispatchTouchEvent(ev)
