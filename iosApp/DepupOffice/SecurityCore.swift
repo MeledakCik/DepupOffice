@@ -81,7 +81,21 @@ enum RuntimeIntegrity {
         if jailbroken() { f.append("jailbreak") }
         #endif
         if Bundle.main.bundleIdentifier != expectedBundleId { f.append("resigned") }
+        // Proxy penyadap di perangkat sendiri (localhost) — setara NetGuard Android. Proxy kantor/sekolah tidak diblokir.
+        if localProxyActive() { f.append("net-local-proxy") }
         return f
+    }
+
+    /// Proxy HTTP/HTTPS/SOCKS sistem yang mengarah ke perangkat sendiri (127.x / localhost / ::1).
+    /// Proxy ke alamat jaringan (kantor/sekolah) dan PAC tidak dianggap penyadap. Gagal dibaca → tidak memblokir.
+    private static func localProxyActive() -> Bool {
+        guard let raw = CFNetworkCopySystemProxySettings()?.takeRetainedValue() as? [String: Any] else { return false }
+        for key in ["HTTPProxy", "HTTPSProxy", "SOCKSProxy"] {
+            guard let v = raw[key] as? String else { continue }
+            let h = v.trimmingCharacters(in: .whitespaces).lowercased()
+            if h == "localhost" || h.hasPrefix("127.") || h == "::1" || h == "0.0.0.0" { return true }
+        }
+        return false
     }
 
     private static let expectedBundleId = "cloud.depup.office.ios"
@@ -95,6 +109,7 @@ enum RuntimeIntegrity {
             case "hook", "dyld-insert": return "alat injeksi/hook (Frida/Substrate) aktif"
             case "jailbreak": return "perangkat di-jailbreak"
             case "resigned": return "aplikasi ditandatangani ulang / dimodifikasi"
+            case "net-local-proxy": return "proxy penyadap di perangkat ini aktif (localhost) — matikan proxy-nya lalu coba lagi"
             default: return $0
             }
         }.joined(separator: ", ")

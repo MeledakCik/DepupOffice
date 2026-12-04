@@ -23,13 +23,18 @@ import java.util.Locale
  *  - FLAG_SECURE: tangkapan layar ditolak, rekaman layar & casting hanya merekam hitam, gambar riwayat aplikasi gelap;
  *  - Android 13+: snapshot riwayat aplikasi dimatikan;
  *  - layar ditutup hitam saat: aplikasi ke latar (riwayat aplikasi), layar terpisah / jendela mengambang,
- *    layar sedang direkam (deteksi Android 15+), atau ada layar kedua (casting / mirroring ke TV/proyektor).
+ *    layar sedang direkam (deteksi Android 15+), atau ada layar kedua (casting / mirroring ke TV/proyektor);
+ *  - [netWatch] (Dokumen Terlindungi): layar ditutup bila penyadap lalu lintas muncul saat dokumen terbuka
+ *    (HTTP Canary & sejenisnya, proxy lokal — [NetGuard]; proxy/CA instansi tidak); diperiksa ulang tiap kembali ke aplikasi.
  * Pasang dengan [enable]; teruskan onPause/onResume/onMultiWindowModeChanged; lepas di onDestroy.
  */
 class SecureGuard(private val a: Activity) {
     var on = false; private set
     private var paused = false
     private var recording = false
+    /** Aktifkan untuk Dokumen Terlindungi sebelum [enable]. */
+    var netWatch = false
+    private var netIssue: String? = null
     private var cover: View? = null
     private var msg: TextView? = null
     private var recCb: java.util.function.Consumer<Int>? = null
@@ -56,6 +61,17 @@ class SecureGuard(private val a: Activity) {
         } catch (_: Throwable) {}
         try { dm?.registerDisplayListener(dl, null) } catch (_: Throwable) {}
         update()
+        checkNet()
+    }
+
+    /** NetGuard membaca KeyStore CA & daftar paket: dijalankan di luar thread utama. */
+    private fun checkNet() {
+        if (!netWatch) return
+        Thread {
+            val f = try { NetGuard.findings(a) } catch (_: Throwable) { emptyList() }
+            val why = f.firstOrNull()?.let { "Dokumen terlindungi ditutup: " + (NetGuard.describe(it) ?: it) + "." }
+            a.runOnUiThread { if (on) { netIssue = why; update() } }
+        }.apply { isDaemon = true; name = "depup-netguard" }.start()
     }
 
     fun disable() {
@@ -67,7 +83,7 @@ class SecureGuard(private val a: Activity) {
     }
 
     fun onPause() { paused = true; update() }
-    fun onResume() { paused = false; update() }
+    fun onResume() { paused = false; update(); checkNet() }
     fun onMultiWindow() = update()
 
     /** Ada layar lain yang menampilkan isi (casting / mirroring / layar presentasi). */
@@ -79,6 +95,7 @@ class SecureGuard(private val a: Activity) {
     private fun update() {
         if (!on) { cover?.visibility = View.GONE; return }
         val reason = when {
+            netIssue != null -> netIssue
             recording -> "Layar sedang direkam. Dokumen terkunci tidak ditampilkan selama perekaman layar."
             a.isInMultiWindowMode -> "Dokumen terkunci tidak ditampilkan di layar terpisah atau jendela mengambang."
             extraDisplay() -> "Dokumen terkunci tidak ditampilkan saat layar dibagikan ke perangkat lain (casting/mirroring)."

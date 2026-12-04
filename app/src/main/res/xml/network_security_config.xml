@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Sama dengan bawaan Android 7+ (tidak lebih ketat), dinyatakan eksplisit agar tidak berubah tanpa sengaja:
+     - hanya CA sistem yang dipercaya untuk HTTPS aplikasi ini (CA penyadap seperti Burp/HTTP Canary tidak bisa membaca isinya);
+     - HTTP polos dilarang. CA dari MDM sekolah/kantor tetap boleh terpasang di HP; tidak ada yang diblokir karenanya. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

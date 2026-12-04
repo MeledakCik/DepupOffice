@@ -541,7 +541,7 @@ class ViewerActivity : AppCompatActivity() {
 
     private fun build(rawUri: android.net.Uri, uri: android.net.Uri, pdf: OpenedPdf) {
         srcUri = rawUri
-        if (secure) { guard.enable(); AiShield.protect(this) }
+        if (secure) { guard.netWatch = protectedBytes != null; guard.enable(); AiShield.protect(this) }
 
         val name = nameOverride ?: Files.nameOf(this, rawUri)   // nama berkas ASLI (bukan "open_xxx" dari salinan cache)
         val mime = if (nameOverride != null) PDF else intent.getStringExtra("mime") ?: Files.mimeOf(this, uri)

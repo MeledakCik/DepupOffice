@@ -17,7 +17,8 @@ import java.security.SecureRandom
  *  - APK dipaketkan ulang dengan sertifikat lain (kecuali dipasang dari Play Store: Play App Signing);
  *  - debugger terpasang (JDWP / ptrace TracerPid);
  *  - framework hook/instrumentasi (Frida, Xposed/LSPosed, Substrate) dimuat ke proses;
- *  - build rilis yang ditandai debuggable.
+ *  - build rilis yang ditandai debuggable;
+ *  - alat penyadap lalu lintas yang sedang aktif (HTTP Canary & sejenisnya, proxy lokal) — [NetGuard].
  * Bila temuan muncul atau pemeriksaan gagal, kunci sesi tidak pernah diberikan dan akses dokumen dibatalkan.
  */
 object Integrity {
@@ -43,6 +44,9 @@ object Integrity {
             }
         } catch (_: Throwable) { f += "native" }
         try { if (!BuildConfig.DEBUG && !signatureOk(c)) f += "signature" } catch (_: Throwable) { f += "signature-check" }
+        // Penyadap lalu lintas yang SEDANG AKTIF (HTTP Canary, proxy lokal, dll.) — lihat NetGuard.
+        // Proxy kantor/sekolah, CA dari MDM, dan VPN biasa tidak memblokir; error pemeriksaan juga tidak.
+        try { f += NetGuard.findings(c) } catch (_: Throwable) {}
         return f.distinct()
     }
 
@@ -64,7 +68,7 @@ object Integrity {
             "root", "root-check" -> "perangkat terdeteksi root atau sistem dimodifikasi"
             "native", "debugger-check", "hook-check", "signature-check", "app-info" -> "pemeriksaan integritas gagal"
             "context" -> "konteks aplikasi tidak tersedia"
-            else -> it
+            else -> NetGuard.describe(it) ?: it
         }
     }
 

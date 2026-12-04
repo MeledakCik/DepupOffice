@@ -25,11 +25,26 @@
         <package android:name="com.noshufou.android.su" />
         <package android:name="com.thirdparty.superuser" />
         <package android:name="eu.chainfire.supersu" />
+        <!-- Penyadap lalu lintas (NetGuard): Dokumen Terlindungi hanya ditolak bila aplikasi ini SEDANG menyadap (VPN aktif) -->
+        <package android:name="com.guoshi.httpcanary" />
+        <package android:name="com.guoshi.httpcanary.premium" />
+        <package android:name="app.greyshirts.sslcapture" />
+        <package android:name="com.minhui.networkcapture" />
+        <package android:name="com.minhui.networkcapture.pro" />
+        <package android:name="com.emanuelef.remote_capture" />
+        <package android:name="com.reqable.android" />
+        <package android:name="com.network.proxy" />
+        <package android:name="tech.httptoolkit.android.v1" />
+        <package android:name="jp.co.taosoftware.android.packetcapture" />
+        <package android:name="com.egorovandreyrm.pcapremote" />
+        <package android:name="org.proxydroid" />
     </queries>
 
     <application
         android:name=".DepupApp"
         android:allowBackup="false"
+        android:networkSecurityConfig="@xml/network_security_config"
+        android:usesCleartextTraffic="false"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
