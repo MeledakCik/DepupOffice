@@ -66,9 +66,9 @@ class DocEditorActivity : AppCompatActivity() {
         /** Anggaran membangun tampilan maks. per frame (ms) di 60 Hz — sisa frame untuk ukur/gambar & masukan pengguna. */
         private const val FRAME_BUDGET_MS = 6L
         /** Anggaran per frame selama editor masih tertutup layar memuat (frame tak terlihat; animasi memuat tetap jalan). */
-        private const val COVER_BUDGET_MS = 24L
+        private const val COVER_BUDGET_MS = 12L
         /** Batas lama layar memuat menutup editor — lebih dari ini, halaman dibuka & sisa blok menyusul bertahap. */
-        private const val COVER_MAX_MS = 2500L
+        private const val COVER_MAX_MS = 8000L
         const val EXTRA_URI = "uri"
         const val EXTRA_TEMPLATE = "template"
         /** Buka dari draf pemulihan [DocDrafts] (id draf). */
@@ -383,9 +383,9 @@ class DocEditorActivity : AppCompatActivity() {
         val screen = Glass.scaffold(root)
         glass = screen as? GlassScaffold
         setContentView(screen)
-        // ES-02: isi dokumen dibangun DI BALIK layar memuat (kerangka halaman tetap tampil), bukan di depan mata
+        // ES-02: SELURUH isi dokumen dibangun DI BALIK layar memuat (kerangka + progres %), bukan di depan mata
         // pengguna — penurunan FPS selama paragraf ditambahkan & diukur tidak terlihat. Layar memuat dibuka begitu
-        // seluruh blok siap, atau paling lambat [COVER_MAX_MS] (dokumen sangat besar: sisanya menyusul bertahap).
+        // seluruh blok siap; [COVER_MAX_MS] hanya jaring pengaman (dokumen raksasa: sisanya menyusul bertahap).
         cover = loadingShell("Menyiapkan halaman…", SHELL_DOC).apply { isClickable = true; isFocusable = true }
         addContentView(cover, android.view.ViewGroup.LayoutParams(MATCH, MATCH))
         window.decorView.postDelayed({ uncover() }, COVER_MAX_MS)
@@ -1233,7 +1233,13 @@ class DocEditorActivity : AppCompatActivity() {
             if (bi == focusIdx) focusTask = tasks.size - 1
         }
         var doneCount = 0
-        fun runOne() { tasks.removeFirst()(); doneCount++ }
+        val total = tasks.size
+        var shownPct = -1
+        fun runOne() {
+            tasks.removeFirst()(); doneCount++
+            val pct = doneCount * 100 / total / 10 * 10
+            if (cover != null && pct != shownPct) { shownPct = pct; coverMsg?.text = "Menyiapkan halaman… $pct%" }
+        }
         fun done() {
             uncover()
             refreshLists()
@@ -1280,6 +1286,7 @@ class DocEditorActivity : AppCompatActivity() {
 
     /** Layar memuat yang menutupi editor selama pembangunan awal (null = sudah dibuka). */
     private var cover: View? = null
+    private val coverMsg: android.widget.TextView? get() = cover?.findViewWithTag(SHELL_MSG_TAG)
 
     /** Buka layar memuat: memudar, halaman bergeser naik sedikit ke tempatnya (bukan berkedip). */
     private fun uncover() {
