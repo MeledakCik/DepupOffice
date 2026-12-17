@@ -15,6 +15,7 @@ import kotlin.math.roundToInt
 object XlsxHtml {
     private const val MAX_ROWS = 3000
     private const val MAX_COLS = 120
+    private const val TABLE_PAD = 20
     /** Excel sendiri hanya menampilkan 1.024 karakter di dalam sel (sisanya di bilah rumus). Teks sel super panjang
      *  yang diulang di ribuan sel dulu menghasilkan HTML bergiga-giga → kehabisan memori & dokumen tidak tampil. */
     private const val CELL_CHARS = 1024
@@ -72,8 +73,10 @@ object XlsxHtml {
             val (name, path, _) = sh
             body.append("<div class=\"sheet-wrap\" id=\"s$idx\" style=\"display:").append(if (idx == active.coerceIn(0, sheets.size - 1)) "block" else "none").append("\">")
             try {
-                if (pkg.has(path) && pkg.xml(path)?.first("chartsheet") == null) sheet(c, path, body)
-                else body.append("<div class=\"empty\">Lembar grafik tidak dapat ditampilkan.</div>")
+                val part = pkg.sheet(path, MAX_ROWS)
+                if (part == null) body.append("<div class=\"empty\">Lembar ini tidak dapat dibaca.</div>")
+                else if (part.root.child("chartsheet") != null) body.append("<div class=\"empty\">Lembar grafik tidak dapat ditampilkan.</div>")
+                else sheet(c, path, part, body)
             } catch (e: Throwable) { body.append("<div class=\"empty\">Lembar ini tidak dapat dibaca.</div>") }
             body.append("</div>")
             tabs.append("<button class=\"tab").append(if (idx == active) " on" else "").append("\" onclick=\"show($idx)\">").append(OxUtil.esc(name)).append("</button>")
@@ -230,8 +233,8 @@ object XlsxHtml {
 
     private class Cell(val v: String, val rich: String?, val xf: Int, val type: String, val num: Double?, val img: String? = null)
 
-    private fun sheet(c: Ctx, path: String, out: StringBuilder) {
-        val x = c.pkg.xml(path) ?: return
+    private fun sheet(c: Ctx, path: String, part: OPackage.SheetPart, out: StringBuilder) {
+        val x = part.root
         val ws = x.child("worksheet") ?: x
         val rels = c.pkg.rels(path)
         val fmtPr = ws.child("sheetFormatPr")
@@ -304,9 +307,13 @@ object XlsxHtml {
             val tx = c.pkg.xml(tRel.target)?.let { it.child("table") ?: it } ?: return@forEach
             val ref = tx.attr("ref") ?: return@forEach
             val pr = ref.split(':'); if (pr.size != 2) return@forEach
-            val r0 = rowIndex(pr[0]); val c0 = colIndex(pr[0]); val r1 = min(rowIndex(pr[1]), MAX_ROWS - 1); val c1 = min(colIndex(pr[1]), MAX_COLS)
+            val r0 = rowIndex(pr[0]); val c0 = colIndex(pr[0]); val rEnd = rowIndex(pr[1]); val c1 = min(colIndex(pr[1]), MAX_COLS)
             val hdrRows = tx.attr("headerRowCount")?.toIntOrNull() ?: 1
-            val totRows = tx.attr("totalsRowCount")?.toIntOrNull() ?: 0
+            // Tabel yang ditarik sampai dasar lembar (mis. A1:AG1048362) padahal isinya sedikit: cukup sampai isi terakhir
+            // + beberapa baris, bukan ribuan baris belang kosong yang memberatkan WebView.
+            val endless = rEnd >= MAX_ROWS
+            val r1 = if (!endless) rEnd else if (part.more) MAX_ROWS - 1 else min(max(maxR, r0 + hdrRows) + TABLE_PAD, MAX_ROWS - 1)
+            val totRows = if (endless) 0 else tx.attr("totalsRowCount")?.toIntOrNull() ?: 0
             val si = tx.child("tableStyleInfo")
             val name = si?.attr("name") ?: "TableStyleMedium2"
             val stripes = si?.attr("showRowStripes").let { it == null || it == "1" || it == "true" }
@@ -461,7 +468,7 @@ object XlsxHtml {
             }
         }
         out.append("</div>")
-        if (maxR + 1 >= MAX_ROWS) out.append("<div class=\"note\">Menampilkan $MAX_ROWS baris pertama.</div>")
+        if (part.more || maxR + 1 >= MAX_ROWS) out.append("<div class=\"note\">Menampilkan $MAX_ROWS baris pertama.</div>")
     }
 
     private class Anchor(val c0: Int, val r0: Int, val dx0: Double, val dy0: Double, val c1: Int, val r1: Int, val dx1: Double, val dy1: Double,

@@ -267,6 +267,22 @@ class OPackage private constructor(private val zip: ZipFile?, private val eager:
     fun has(p: String) = files.containsKey(p)
     fun xml(p: String): XNode? = synchronized(domCache) { domCache.getOrPut(p) { files[p]?.let { try { XmlDom.parse(it) } catch (_: Throwable) { null } } } }
 
+    /** Lembar kerja yang sudah dipangkas: [root] = DOM, [more] = ada isi di baris sesudah batas. */
+    class SheetPart(val root: XNode, val more: Boolean)
+
+    /**
+     * Lembar kerja [p] tanpa baris sesudah [maxRows], dipangkas SAAT dibaca dari zip. Excel bisa mencatat sampai 1.048.576
+     * baris kosong berformat (XML 50+ MB untuk 50 baris isi): [xml] menolaknya / kehabisan memori. Tidak disimpan di
+     * cache. null = bagian tidak ada; kegagalan baca DILEMPAR supaya pemanggil bisa menampilkan pesan.
+     */
+    fun sheet(p: String, maxRows: Int): SheetPart? {
+        val n = realName(p) ?: return null
+        val src = if (zip == null) ByteArrayInputStream(eager[n] ?: return null) else zip.getInputStream(entries[n] ?: return null)
+        val trim = SheetTrim(maxRows)
+        val bytes = src.use { trim.read(it) }
+        return SheetPart(XmlDom.parse(bytes), trim.more)
+    }
+
     class Rel(val id: String, val type: String, val target: String, val external: Boolean)
 
     /** Hubungan bagian [part]: id → Rel, target sudah berupa jalur penuh di dalam zip. */
@@ -295,6 +311,86 @@ class OPackage private constructor(private val zip: ZipFile?, private val eager:
 
     /** Bagian utama menurut _rels/.rels (officeDocument). */
     fun mainPart(): String? = rels("").values.firstOrNull { it.type.endsWith("/officeDocument") }?.target
+}
+
+/**
+ * Menyalin XML lembar kerja sambil membuang `<row>` sesudah [maxRows] (baris di berkas selalu urut naik). Yang dibuang
+ * tidak pernah masuk RAM; bagian sesudah `</sheetData>` (gabungan sel, tabel, gambar) tetap utuh.
+ */
+internal class SheetTrim(private val maxRows: Int, private val cap: Long = Files.ramCap()) {
+    /** Ada sel berisi (nilai / rumus / teks) di baris yang dibuang. */
+    var more = false
+        private set
+
+    // penyangga sendiri: puluhan juta byte & jutaan tag dilewati tanpa membuat objek per tag
+    private var tag = ByteArray(1024)
+    private var len = 0
+
+    fun read(ins: java.io.InputStream): ByteArray {
+        val out = java.io.ByteArrayOutputStream(64 * 1024)
+        val buf = ByteArray(64 * 1024)
+        var pos = 0; var end = 0
+        fun next(): Int {
+            if (pos == end) { end = ins.read(buf); pos = 0; if (end <= 0) { end = 0; return -1 } }
+            return buf[pos++].toInt() and 0xFF
+        }
+        var row = 0; var skip = false
+        while (true) {
+            val b = next()
+            if (b < 0) break
+            if (b != LT) { if (!skip) { if (out.size() >= cap) throw Files.TooLargeException(cap); out.write(b) }; continue }
+            // satu tag utuh; '>' di dalam nilai atribut tidak menutup tag
+            len = 0; put(b)
+            var quote = 0; var markup = false
+            while (true) {
+                val c = next()
+                if (c < 0) break
+                if (len == 1) markup = c == '!'.code || c == '?'.code
+                put(c)
+                if (quote != 0) { if (c == quote) quote = 0 }
+                else if (!markup && (c == '"'.code || c == '\''.code)) quote = c
+                else if (c == '>'.code) break
+            }
+            if (skip) {
+                if (isTag("/sheetData")) skip = false
+                else if (!more && (isTag("v") || isTag("f") || isTag("is"))) more = true
+            } else if (isTag("row")) {
+                row = rowNo() ?: (row + 1)
+                if (row > maxRows) skip = true
+            }
+            if (!skip) { if (out.size() + len.toLong() > cap) throw Files.TooLargeException(cap); out.write(tag, 0, len) }
+        }
+        return out.toByteArray()
+    }
+
+    private fun put(c: Int) {
+        if (len == tag.size) { if (len * 2L > cap) throw Files.TooLargeException(cap); tag = tag.copyOf(len * 2) }
+        tag[len++] = c.toByte()
+    }
+
+    /** Tag di penyangga bernama [n]? Awalan namespace diabaikan; tag penutup ditulis "/nama". */
+    private fun isTag(n: String): Boolean {
+        val close = n[0] == '/'
+        if (close != (len > 1 && tag[1].toInt() == '/'.code)) return false
+        val from = if (close) 2 else 1
+        var s = from; var e = from
+        while (e < len) {
+            val c = tag[e].toInt()
+            if (c == ':'.code) s = e + 1 else if (c == '>'.code || c == '/'.code || c in 0..32) break
+            e++
+        }
+        val k = if (close) 1 else 0
+        if (e - s != n.length - k) return false
+        for (i in s until e) if (tag[i].toInt() != n[k + i - s].code) return false
+        return true
+    }
+
+    private fun rowNo(): Int? = ROW_NO.find(String(tag, 0, len, Charsets.UTF_8))?.groupValues?.get(1)?.toIntOrNull()
+
+    private companion object {
+        const val LT = '<'.code
+        val ROW_NO = Regex("\\sr\\s*=\\s*[\"'](\\d+)[\"']")
+    }
 }
 
 /**
