@@ -1900,94 +1900,64 @@ class SheetEditorActivity : AppCompatActivity() {
 
     // ================= MENU SELEKSI =================
 
-    private var editMenu: View? = null
+    /** Menu seleksi sedang tampil (kapsul kaca bersama: [SelectionGlass]). */
+    private var editMenuShown = false
 
     /**
-     * Menu aksi seleksi ala iOS: kapsul kaca mendatar di atas seleksi (Potong · Salin · Tempel · …), muncul memantul.
-     * Ketuk "›" untuk alat lainnya (kapsulnya berganti isi dengan geser), "‹" kembali. Hilang saat grid disentuh.
+     * Menu aksi seleksi ala iOS 26: kapsul KACA di atas seleksi (Potong · Salin · Tempel · …) — kapsul yang sama dengan
+     * menu seleksi teks di seluruh aplikasi ([SelectionGlass]). "›" berganti ke halaman aksi berikutnya (kapsul
+     * meluncur & berganti isi), "‹" kembali. Hilang saat grid disentuh.
      */
     private fun showSelectionMenu() {
-        dismissEditMenu(false)
         val rg = selRange()
         val merged = sh.merges.any { it.intersects(rg) }
-        val main = listOf<Pair<String, () -> Unit>>(
-            "Potong" to { copy(true) }, "Salin" to { copy(false) }, "Tempel" to { paste() },
-            "Hapus" to { clearContents() }, "Sunting" to { startEditing() }
+        fun act(f: () -> Unit) = { dismissEditMenu(true); f() }
+        val pages = listOf(
+            listOf(
+                SelectionGlass.Item("Potong", act { copy(true) }, R.drawable.ic_cut),
+                SelectionGlass.Item("Salin", act { copy(false) }, R.drawable.ic_copy),
+                SelectionGlass.Item("Tempel", act { paste() }, R.drawable.ic_paste),
+                SelectionGlass.Item("Hapus", act { clearContents() }),
+                SelectionGlass.Item("Sunting", act { startEditing() })
+            ),
+            listOf(
+                SelectionGlass.Item("Warna isi", act { pickFill() }),
+                SelectionGlass.Item("Warna teks", act { pickTextColor() }),
+                SelectionGlass.Item(if (merged) "Pisahkan" else "Gabung", act { toggleMerge() }),
+                SelectionGlass.Item("Isi ke bawah", act { fill(true) })
+            ),
+            listOf(
+                SelectionGlass.Item("Sisip baris", act { insertRows(rg.top, rg.rows) }),
+                SelectionGlass.Item("Sisip kolom", act { insertCols(rg.left, rg.cols) }),
+                SelectionGlass.Item("Hapus baris", act { deleteRows() }),
+                SelectionGlass.Item("Hapus kolom", act { deleteCols() })
+            ),
+            listOf(
+                SelectionGlass.Item("A→Z", act { sortSelection(true) }),
+                SelectionGlass.Item("Z→A", act { sortSelection(false) }),
+                SelectionGlass.Item("Pas otomatis", act { autoFitSelection() })
+            )
         )
-        val more = listOf<Pair<String, () -> Unit>>(
-            "Warna isi" to { pickFill() }, "Warna teks" to { pickTextColor() },
-            (if (merged) "Pisahkan" else "Gabung") to { toggleMerge() },
-            "Sisip baris" to { insertRows(rg.top, rg.rows) }, "Sisip kolom" to { insertCols(rg.left, rg.cols) },
-            "Hapus baris" to { deleteRows() }, "Hapus kolom" to { deleteCols() },
-            "A→Z" to { sortSelection(true) }, "Z→A" to { sortSelection(false) },
-            "Isi ke bawah" to { fill(true) }, "Pas otomatis" to { autoFitSelection() }
-        )
-        val card = FrameLayout(this).apply {
-            background = shape(if (C.dark) 0xFF3A3A3C.toInt() else 0xF2222326.toInt(), 100)
-            elevation = dp(10).toFloat()
-            outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
-            clipToOutline = true
+        // kotak seleksi dalam koordinat grid
+        val (x1, y1) = grid.rangeCorner(minOf(rg.top, sh.rows.size - 1) - 1, minOf(rg.left, sh.cols - 1) - 1)
+        val (x2, y2) = grid.rangeCorner(minOf(rg.bottom, sh.rows.size - 1), minOf(rg.right, sh.cols - 1))
+        val box = android.graphics.RectF(x1, y1, x2, y2)
+        fun page(i: Int) {
+            val items = ArrayList<SelectionGlass.Item>()
+            if (i > 0) items.add(SelectionGlass.Item("‹", { page(i - 1) }))
+            items.addAll(pages[i])
+            if (i < pages.size - 1) items.add(SelectionGlass.Item("›", { page(i + 1) }))
+            SelectionGlass.show(grid, box, items)
         }
-        val scroll = android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(4), 0, dp(4), 0) }
-        scroll.addView(row)
-        card.addView(scroll, FrameLayout.LayoutParams(WRAP, dp(44)))
-        fun item(label: String, desc: String = label, act: () -> Unit) {
-            if (row.childCount > 0) row.add(View(this).apply { background = shape(0x33FFFFFF, 100) }, w = dp(1), h = dp(18))
-            row.add(tv(label, 14f, 0xFFFFFFFF.toInt(), true).apply {
-                gravity = Gravity.CENTER
-                setPadding(dp(13), 0, dp(13), 0)
-                background = rippleBg(100)
-                isClickable = true
-                contentDescription = desc
-                setOnClickListener { act() }
-                springPress(0.92f)
-            }, w = WRAP, h = dp(38))
-        }
-        fun fillRow(page: Int) {
-            row.removeAllViews()
-            if (page == 0) {
-                for ((l, f) in main) item(l) { dismissEditMenu(true); f() }
-                item("›", "Aksi lainnya") { row.swapContent(Motion.SHIFT_DP, 0) { fillRow(1) }; scroll.scrollTo(0, 0) }
-            } else {
-                item("‹", "Kembali") { row.swapContent(-Motion.SHIFT_DP, 0) { fillRow(0) }; scroll.scrollTo(0, 0) }
-                for ((l, f) in more) item(l) { dismissEditMenu(true); f() }
-            }
-        }
-        fillRow(0)
-        contentFrame.addView(card, FrameLayout.LayoutParams(WRAP, WRAP))
-        editMenu = card
-        card.visibility = View.INVISIBLE
-        card.post {
-            // di atas seleksi bila muat; bila tidak, di bawahnya — selalu di dalam layar
-            val (x1, y1) = grid.rangeCorner(minOf(rg.top, sh.rows.size - 1) - 1, minOf(rg.left, sh.cols - 1) - 1)
-            val (x2, y2) = grid.rangeCorner(minOf(rg.bottom, sh.rows.size - 1), minOf(rg.right, sh.cols - 1))
-            val gl = IntArray(2); val fl = IntArray(2)
-            grid.getLocationInWindow(gl); contentFrame.getLocationInWindow(fl)
-            val ox = gl[0] - fl[0]; val oy = gl[1] - fl[1]
-            val w = card.width.coerceAtMost(contentFrame.width - dp(24))
-            if (card.width > w) { card.layoutParams = (card.layoutParams as FrameLayout.LayoutParams).apply { width = w } }
-            val cx = ox + (x1 + x2) / 2f
-            card.translationX = (cx - w / 2f).coerceIn(dp(12).toFloat(), (contentFrame.width - w - dp(12)).toFloat().coerceAtLeast(dp(12).toFloat()))
-            val above = oy + y1 - card.height - dp(10)
-            val below = oy + y2 + dp(14)
-            card.translationY = (if (above >= dp(8)) above else below).coerceIn(dp(8).toFloat(), (contentFrame.height - card.height - dp(8)).toFloat().coerceAtLeast(0f))
-            card.pivotX = (cx - card.translationX).coerceIn(0f, w.toFloat()); card.pivotY = if (above >= dp(8)) card.height.toFloat() else 0f
-            card.visibility = View.VISIBLE
-            if (Motion.on()) {
-                card.alpha = 0f; card.scaleX = 0.86f; card.scaleY = 0.86f
-                card.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(Motion.SPRING_MS).setInterpolator(Motion.SPRING).start()
-            }
-        }
+        editMenuShown = true
+        page(0)
     }
 
     private fun dismissEditMenu(animate: Boolean = true) {
-        val v = editMenu ?: return
-        editMenu = null
-        if (!animate || !Motion.on()) { contentFrame.removeView(v); return }
-        v.animate().cancel()
-        v.animate().alpha(0f).scaleX(0.92f).scaleY(0.92f).setDuration(Motion.FAST).setInterpolator(Motion.STANDARD)
-            .withEndAction { contentFrame.removeView(v) }.start()
+        if (!editMenuShown) return
+        editMenuShown = false
+        // kapsul kaca selalu memudar sendiri (pegas); [animate] dipertahankan untuk pemanggil lama
+        SelectionGlass.hide(grid)
     }
 
     // ================= SHEET (TAB BAWAH) =================
