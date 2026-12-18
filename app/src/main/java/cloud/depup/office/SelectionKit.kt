@@ -96,6 +96,29 @@ object SelectionKit {
         overlay?.invalidate()
     }
 
+    /**
+     * Activity [a] dihancurkan: lepas lapisan pegangan & loupe miliknya. Objek ini statis — tanpa ini, View terakhir
+     * (dan seluruh editor beserta dokumennya) tertahan di memori sampai editor dibuka lagi (ES-07).
+     */
+    fun release(a: android.app.Activity) {
+        if (!ownedBy(overlay, a) && !ownedBy(loupeHost, a)) return
+        hide()
+        appearAnim?.cancel(); appearAnim = null
+        loupe?.dismiss(); loupe = null; loupeHost = null
+        overlay?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }
+        overlay = null
+    }
+
+    /** [v] dibuat di dalam [a] (konteks View bisa dibungkus ContextThemeWrapper). */
+    internal fun ownedBy(v: View?, a: android.app.Activity): Boolean {
+        var c: android.content.Context? = v?.context
+        while (c != null) {
+            if (c === a) return true
+            c = (c as? android.content.ContextWrapper)?.baseContext
+        }
+        return false
+    }
+
     /** Posisi pegangan berubah (seleksi, gulir, zoom): gambar ulang. */
     fun refresh() { overlay?.invalidate() }
 

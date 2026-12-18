@@ -143,7 +143,7 @@ object SelectionGlass {
             ViewSprings.peek(surface)?.finish()
             surface.translationX = x; surface.translationY = y
             sc.addFloating(surface, lp)
-            cap = surface; owner = anchor
+            cap = surface; owner = anchor; lastHost = java.lang.ref.WeakReference(anchor)
             if (Motion.on()) {
                 // kaca mewujud ala Liquid Glass (pembiasan & blur tumbuh dari nol) sambil membesar dengan pegas
                 surface.materializeNow(0f); lr.alpha = 0f
@@ -155,7 +155,7 @@ object SelectionGlass {
             }
         } else {
             surface.layoutParams = lp
-            owner = anchor
+            owner = anchor; lastHost = java.lang.ref.WeakReference(anchor)
             surface.animate().cancel()
             surface.alpha = 1f
             surface.materializeNow(1f); lr.alpha = 1f
@@ -198,6 +198,25 @@ object SelectionGlass {
     private var popRow: LinearLayout? = null
     private var popOwner: View? = null
 
+    /** View yang terakhir memasang menu (lemah) — penanda Activity pemilik [reshow]. */
+    private var lastHost: java.lang.ref.WeakReference<View>? = null
+
+    /**
+     * Activity [a] dihancurkan: lepas kapsul, popup & [reshow] miliknya. [reshow] menangkap layar pemasangnya —
+     * dulu tetap tertahan di objek statis ini setelah layar ditutup (ES-07).
+     */
+    fun release(a: android.app.Activity) {
+        val host = lastHost?.get()
+        val mine = SelectionKit.ownedBy(owner, a) || SelectionKit.ownedBy(popOwner, a) || host == null || SelectionKit.ownedBy(host, a)
+        if (!mine) return
+        main.removeCallbacks(reshowRun); reshow = null; lastHost = null
+        hidePopup()
+        val c = cap ?: return
+        cap = null; row = null; owner = null
+        c.animate().cancel()
+        (c.parent as? android.view.ViewGroup)?.removeView(c)
+    }
+
     private fun hidePopup() {
         val p = pop ?: return
         pop = null; popRow = null; popOwner = null
@@ -234,7 +253,7 @@ object SelectionGlass {
         val margin = ctx.dp(10)
         val x = (r.centerX() - w / 2f).coerceIn(margin.toFloat(), max(margin, root.width - w - margin).toFloat())
 
-        popOwner = anchor
+        popOwner = anchor; lastHost = java.lang.ref.WeakReference(anchor)
         if (p0 != null) { p0.update(x.toInt(), y.toInt(), w, h); return }
         val bg = android.graphics.drawable.GradientDrawable().apply {
             cornerRadius = ctx.dp(100).toFloat()

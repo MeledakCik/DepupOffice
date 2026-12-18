@@ -135,7 +135,7 @@ class DepupApp : Application() {
             override fun onActivityPaused(a: Activity) { GlassGuard.stop(a); GlassLight.stop(a); GlassPerf.stop() }
             override fun onActivityStopped(a: Activity) {}
             override fun onActivitySaveInstanceState(a: Activity, b: Bundle) {}
-            override fun onActivityDestroyed(a: Activity) {}
+            override fun onActivityDestroyed(a: Activity) { SelectionKit.release(a); SelectionGlass.release(a) }
         })
     }
 
