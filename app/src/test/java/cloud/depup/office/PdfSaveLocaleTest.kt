@@ -24,7 +24,10 @@ class PdfSaveLocaleTest {
             val out = ByteArrayOutputStream()
             PdfSave.write(PdfFile.open(onePagePdf()), out)
             val text = out.toByteArray().toString(ISO_8859_1)
-            val xref = text.substring(text.lastIndexOf("xref\n") + 5, text.lastIndexOf("trailer"))
+            // kata kunci "xref" di awal baris (bukan "startxref" di ujung berkas)
+            val at = text.lastIndexOf("\nxref\n")
+            assertTrue("$tag: tabel xref klasik tidak ditemukan", at >= 0)
+            val xref = text.substring(at + 6, text.indexOf("trailer", at))
             val rows = xref.lines().drop(1).filter { it.isNotBlank() }
             assertTrue("$tag: tabel xref kosong", rows.isNotEmpty())
             for (row in rows) assertTrue("$tag: baris xref tidak sah: '$row'", Regex("^\\d{10} \\d{5} [nf]\r?$").matches(row) && row.all { it.code < 128 })
