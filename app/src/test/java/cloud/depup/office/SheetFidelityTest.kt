@@ -105,7 +105,8 @@ class SheetFidelityTest {
     fun fontsMapLikePreview() {
         assertEquals("DpMetricA", OxUtil.metricFont("Calibri"))
         assertEquals("DpMetricA", OxUtil.metricFont(""))
-        assertEquals("DpMetricA", OxUtil.metricFont("Tahoma"))        // pratinjau: 'Tahoma',Calibri → Carlito
+        assertEquals("DpMetricSans", OxUtil.metricFont("Tahoma"))     // pratinjau: 'Tahoma',Arial → Liberation Sans
+        assertEquals("DpMetricA", OxUtil.metricFont("Nama Font Lain"))
         assertEquals("DpMetricB", OxUtil.metricFont("Cambria"))
         assertEquals("DpMetricSans", OxUtil.metricFont("Arial"))
         assertEquals("DpMetricSans", OxUtil.metricFont("Verdana"))
