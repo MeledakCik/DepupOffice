@@ -491,7 +491,8 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
             val tr = am?.top ?: ar; val tc = am?.left ?: ac
             rf.set(sx(goal[4]), sy(goal[5]), sx(goal[6]), sy(goal[7]))
             val fill = sheet.cell(tr, tc)?.style?.fill ?: 0
-            fillP.color = if (fill != 0) fill else C.SURFACE
+            // sel aktif = warna selnya sendiri / kertas putih (dulu C.SURFACE: hitam di tema gelap)
+            fillP.color = if (fill != 0) fill else PAPER
             rf.inset(1f, 1f)
             roundBox(canvas, rf, px(4f), fillP)
             rf.inset(-1f, -1f)
