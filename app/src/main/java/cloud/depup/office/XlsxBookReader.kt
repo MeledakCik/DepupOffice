@@ -99,10 +99,86 @@ object XlsxBookReader {
         for ((name, rid) in sheetsMeta) {
             val path = rels[rid] ?: continue
             val e = entry(z, path) ?: continue
-            z.getInputStream(e).use { out.add(readSheet(it, name, styles, shared)) }
+            val tableIds = ArrayList<String>()
+            val sheet = z.getInputStream(e).use { readSheet(it, name, styles, shared, tableIds) }
+            if (tableIds.isNotEmpty()) try { applyTables(z, path, tableIds, sheet, theme) } catch (_: Exception) {}
+            out.add(sheet)
         }
         if (out.isEmpty()) return null
         return Book(out)
+    }
+
+    /** Batas sel yang dibuat demi warna tabel (tabel raksasa: hanya sel yang sudah ada yang diwarnai). */
+    private const val TABLE_FILL_CELLS = 200_000
+
+    /**
+     * Gaya Tabel Excel ("Format as Table") dijadikan gaya sel — rumus warnanya sama dengan pratinjau ([XlsxTableLook]).
+     * Format sel sendiri tetap menang (warna isi/teks/garis yang diatur langsung di sel). Tabel yang ditarik sampai
+     * dasar lembar hanya diwarnai sampai baris isi terakhir.
+     */
+    private fun applyTables(z: ZipFile, sheetPath: String, ids: List<String>, sheet: SheetData, theme: IntArray) {
+        val relPath = sheetPath.substringBeforeLast('/', "") + "/_rels/" + sheetPath.substringAfterLast('/') + ".rels"
+        val targets = HashMap<String, String>()
+        entry(z, relPath)?.let { e -> z.getInputStream(e).use { ins -> pull(ins) { p ->
+            if (p.eventType == XmlPullParser.START_TAG && local(p) == "Relationship") {
+                val id = attr(p, "Id"); val t = attr(p, "Target")
+                if (id != null && t != null && attr(p, "TargetMode") != "External") targets[id] = resolve(sheetPath, t)
+            }
+            true
+        } } }
+        var budget = TABLE_FILL_CELLS
+        for (id in ids) {
+            val path = targets[id] ?: continue
+            var ref: String? = null; var style: String? = null; var hdr = 1; var tot = 0; var stripes = true
+            entry(z, path)?.let { e -> z.getInputStream(e).use { ins -> pull(ins) { p ->
+                if (p.eventType == XmlPullParser.START_TAG) when (local(p)) {
+                    "table" -> {
+                        ref = attr(p, "ref")
+                        hdr = attr(p, "headerRowCount")?.toIntOrNull() ?: 1
+                        tot = attr(p, "totalsRowCount")?.toIntOrNull() ?: 0
+                    }
+                    "tableStyleInfo" -> {
+                        style = attr(p, "name")
+                        stripes = attr(p, "showRowStripes").let { it == null || it == "1" || it == "true" }
+                    }
+                }
+                true
+            } } }
+            val parts = ref?.split(':') ?: continue
+            if (parts.size != 2) continue
+            val look = XlsxTableLook.of(style) { theme.getOrNull(it)?.and(0xFFFFFF) } ?: continue
+            val r0 = rowIndex(parts[0]); val c0 = colIndex(parts[0]); val rEnd = rowIndex(parts[1]); val c1 = colIndex(parts[1])
+            if (r0 < 0 || c0 < 0 || c1 < c0) continue
+            val last = sheet.rows.size - 1
+            val endless = rEnd > last
+            val r1 = minOf(rEnd, last)
+            val totRows = if (endless) 0 else tot
+            for (r in r0..r1) {
+                val part = XlsxTableLook.partFor(look, r, r0, r1, hdr, totRows, stripes)
+                for (c in c0..c1) {
+                    val existing = sheet.cell(r, c)
+                    if (existing == null && budget <= 0) continue
+                    val cell = existing ?: sheet.ensure(r, c).also { budget-- }
+                    cell.style = withTable(cell.style, part)
+                }
+            }
+            if (c1 + 1 > sheet.cols) sheet.cols = c1 + 1
+        }
+    }
+
+    private fun withTable(st: CellStyle, p: XlsxTableLook.Part): CellStyle {
+        fun argb(rgb: Int?) = rgb?.let { (0xFF shl 24) or (it and 0xFFFFFF) }
+        val all = p.border
+        return st.copy(
+            fill = if (st.fill != 0) st.fill else argb(p.fill) ?: 0,
+            // warna teks tabel (mis. putih di kepala berwarna) berlaku bila sel tidak punya warna teks sendiri
+            color = if (st.color != 0) st.color else argb(p.color) ?: 0,
+            bold = st.bold || p.bold,
+            bL = if (st.bL != 0) st.bL else all,
+            bR = if (st.bR != 0) st.bR else all,
+            bT = if (st.bT != 0) st.bT else if (p.borderTop != 0) p.borderTop else all,
+            bB = if (st.bB != 0) st.bB else if (p.borderBottom != 0) p.borderBottom else all
+        )
     }
 
     // ---------- tema & warna ----------
@@ -138,10 +214,10 @@ object XlsxBookReader {
         0x993300, 0x993366, 0x333399, 0x333333
     )
 
+    /** Tint Excel = modulasi luminans HSL — rumus yang sama dengan pratinjau ([OxUtil.tint]); dulu campuran RGB. */
     private fun applyTint(c: Int, tint: Double): Int {
         if (tint == 0.0) return c
-        fun ch(v: Int) = (if (tint < 0) v * (1 + tint) else v + (255 - v) * tint).toInt().coerceIn(0, 255)
-        return (0xFF shl 24) or (ch((c shr 16) and 0xFF) shl 16) or (ch((c shr 8) and 0xFF) shl 8) or ch(c and 0xFF)
+        return (0xFF shl 24) or OxUtil.tint(c and 0xFFFFFF, tint.toFloat())
     }
 
     /** Warna dari atribut elemen &lt;color&gt;/&lt;fgColor&gt;; null = otomatis. */
@@ -160,22 +236,29 @@ object XlsxBookReader {
     // ---------- gaya ----------
 
     private class Font(var bold: Boolean = false, var italic: Boolean = false, var underline: Boolean = false,
-                       var strike: Boolean = false, var size: Float = 0f, var color: Int = 0)
+                       var strike: Boolean = false, var size: Float = 0f, var color: Int = 0, var name: String = "")
+
+    /** Garis tepi kiri/atas/kanan/bawah ([Border]). */
+    private class Edges(val v: IntArray = IntArray(4))
 
     private fun readStyles(z: ZipFile, path: String, theme: IntArray): List<CellStyle> {
         val numFmts = HashMap<Int, String>()
         val fonts = ArrayList<Font>()
         val fills = ArrayList<Int>()
         val xfs = ArrayList<CellStyle>()
+        val borders = ArrayList<Edges>()
         var section = ""
         var font: Font? = null
         var fillSolid = false; var fillColor = 0; var inFill = false
-        var xfOpen: IntArray? = null   // numFmtId, fontId, fillId
-        var xfAlign = HAlign.AUTO; var xfWrap = false
+        var edges: Edges? = null; var side = -1; var sideKind = Border.NONE
+        var xfOpen: IntArray? = null   // numFmtId, fontId, fillId, borderId
+        var xfAlign = HAlign.AUTO; var xfWrap = false; var xfV = VAlign.BOTTOM
         fun finishXf() {
             val x = xfOpen ?: return
             val f = fonts.getOrNull(x[1]) ?: Font()
+            val b = borders.getOrNull(x[3])?.v ?: IntArray(4)
             val code = numFmts[x[0]]
+            val fmtCode = if (x[0] == 0 || x[0] == 49) "" else (code ?: XlsxHtml.BUILTIN[x[0]] ?: "")
             val nf = when {
                 x[0] == 0 || x[0] == 49 -> CellNumFmt.GENERAL
                 x[0] in 1..4 || x[0] in 37..40 -> if (x[0] == 1 || x[0] == 3 || x[0] == 37 || x[0] == 38) CellNumFmt.THOUSANDS else CellNumFmt.NUMBER
@@ -187,7 +270,10 @@ object XlsxBookReader {
             xfs.add(CellStyle.intern(CellStyle(
                 bold = f.bold, italic = f.italic, underline = f.underline, strike = f.strike, color = f.color,
                 fill = fills.getOrNull(x[2]) ?: 0, align = xfAlign,
-                size = if (f.size > 0f && kotlin.math.abs(f.size - 11f) > 0.01f) f.size else 0f, numFmt = nf, wrap = xfWrap
+                size = if (f.size > 0f && kotlin.math.abs(f.size - 11f) > 0.01f) f.size else 0f, numFmt = nf, wrap = xfWrap,
+                // "" = Calibri (bawaan editor & penulis xlsx) — sel biasa tetap bergaya bawaan
+                font = if (f.name.equals("Calibri", true)) "" else f.name, vAlign = xfV,
+                bL = b[0], bT = b[1], bR = b[2], bB = b[3], fmt = fmtCode
             )))
             xfOpen = null
         }
@@ -202,7 +288,17 @@ object XlsxBookReader {
                     "u" -> font?.let { it.underline = attr(p, "val") != "none" }
                     "strike" -> font?.let { it.strike = attr(p, "val") != "0" && attr(p, "val") != "false" }
                     "sz" -> font?.let { it.size = attr(p, "val")?.toFloatOrNull() ?: 0f }
-                    "color" -> font?.let { f ->
+                    "name" -> font?.let { it.name = attr(p, "val").orEmpty() }
+                    "border" -> if (section == "borders") { edges = Edges(); side = -1 }
+                    "left", "start", "top", "right", "end", "bottom" -> if (edges != null) {
+                        side = when (n) { "left", "start" -> 0; "top" -> 1; "right", "end" -> 2; else -> 3 }
+                        sideKind = Border.kindOf(attr(p, "style"))
+                        // garis tanpa elemen warna = otomatis (hitam)
+                        if (sideKind != Border.NONE) edges!!.v[side] = Border.of(sideKind, 0)
+                    }
+                    "color" -> if (edges != null && side >= 0) {
+                        if (sideKind != Border.NONE) edges!!.v[side] = Border.of(sideKind, (color(p, theme) ?: 0) and 0xFFFFFF)
+                    } else font?.let { f ->
                         // hitam / warna teks tema = otomatis (tetap terbaca di tema gelap)
                         val c = color(p, theme)
                         f.color = if (c == null || attr(p, "theme") == "1" || (c and 0xFFFFFF) == 0) 0 else c
@@ -211,17 +307,21 @@ object XlsxBookReader {
                     "patternFill" -> if (inFill) fillSolid = attr(p, "patternType").let { it != null && it != "none" && it != "gray125" }
                     "fgColor" -> if (inFill) fillColor = color(p, theme) ?: 0
                     "xf" -> if (section == "cellXfs") {
-                        xfOpen = intArrayOf(attr(p, "numFmtId")?.toIntOrNull() ?: 0, attr(p, "fontId")?.toIntOrNull() ?: 0, attr(p, "fillId")?.toIntOrNull() ?: 0)
-                        xfAlign = HAlign.AUTO; xfWrap = false
+                        xfOpen = intArrayOf(attr(p, "numFmtId")?.toIntOrNull() ?: 0, attr(p, "fontId")?.toIntOrNull() ?: 0,
+                            attr(p, "fillId")?.toIntOrNull() ?: 0, attr(p, "borderId")?.toIntOrNull() ?: 0)
+                        xfAlign = HAlign.AUTO; xfWrap = false; xfV = VAlign.BOTTOM
                     }
                     "alignment" -> if (xfOpen != null) {
                         xfAlign = when (attr(p, "horizontal")) { "left" -> HAlign.LEFT; "center", "centerContinuous" -> HAlign.CENTER; "right" -> HAlign.RIGHT; else -> HAlign.AUTO }
                         xfWrap = attr(p, "wrapText") == "1" || attr(p, "wrapText") == "true"
+                        xfV = when (attr(p, "vertical")) { "top" -> VAlign.TOP; "center", "justify", "distributed" -> VAlign.CENTER; else -> VAlign.BOTTOM }
                     }
                 }
                 XmlPullParser.END_TAG -> when (local(p)) {
                     "font" -> { font?.let { if (section == "fonts") fonts.add(it) }; font = null }
                     "fill" -> if (inFill) { fills.add(if (fillSolid) fillColor else 0); inFill = false }
+                    "left", "start", "top", "right", "end", "bottom" -> side = -1
+                    "border" -> if (section == "borders") { edges?.let { borders.add(it) }; edges = null }
                     "xf" -> if (section == "cellXfs") finishXf()
                     "cellXfs" -> return@pull false
                 }
@@ -281,11 +381,20 @@ object XlsxBookReader {
 
     private class SharedF(val r: Int, val c: Int, val text: String)
 
-    private fun readSheet(ins: InputStream, name: String, styles: List<CellStyle>, shared: List<String>): SheetData {
+    private fun readSheet(ins: InputStream, name: String, styles: List<CellStyle>, shared: List<String>, tableIds: MutableList<String>): SheetData {
         val sheet = SheetData(name, mutableListOf(), 1)
         val rows = sheet.rows
         val colW = HashMap<Int, Float>()
         val rowH = HashMap<Int, Float>()
+        // Tinggi baris yang belum tentu dipakai: Excel bisa mencatat ~1 juta baris kosong bertinggi khusus di bawah isi.
+        // Ditampung ringkas (larik primitif) dan baru dipindah ke rowH bila ada isi di bawahnya — dulu HashMap sejuta
+        // entri + sejuta ArrayList kosong.
+        var pendR = IntArray(256); var pendH = FloatArray(256); var pendN = 0
+        fun commitPending(upTo: Int) {
+            var i = 0
+            while (i < pendN && pendR[i] <= upTo) { rowH[pendR[i]] = pendH[i]; i++ }
+            if (i > 0) { System.arraycopy(pendR, i, pendR, 0, pendN - i); System.arraycopy(pendH, i, pendH, 0, pendN - i); pendN -= i }
+        }
         val sharedF = HashMap<String, SharedF>()
         var maxCol = -1
         var defRowHt = 15f
@@ -296,7 +405,10 @@ object XlsxBookReader {
         var fShared: String? = null; var fRef: String? = null; var fType = ""
 
         fun put(r: Int, c: Int, text: String, st: CellStyle) {
-            if (text.isEmpty() && st.isDefault) return
+            // sel kosong yang gayanya tidak tampak (hanya font / format angka) tidak disimpan: lembar dengan format
+            // kolom ditarik sampai baris 1.048.576 dulu membuat jutaan sel kosong
+            if (text.isEmpty() && !st.visibleWhenEmpty) return
+            commitPending(r)
             while (rows.size <= r) rows.add(ArrayList())
             val list = rows[r]
             while (list.size < c) list.add(SheetCell(""))
@@ -307,7 +419,12 @@ object XlsxBookReader {
         pull(ins) { p ->
             when (p.eventType) {
                 XmlPullParser.START_TAG -> when (local(p)) {
-                    "sheetFormatPr" -> attr(p, "defaultRowHeight")?.toFloatOrNull()?.let { defRowHt = it }
+                    "sheetFormatPr" -> {
+                        attr(p, "defaultRowHeight")?.toFloatOrNull()?.let { defRowHt = it; sheet.rowH.def = SheetUnits.ofPt(it) }
+                        (attr(p, "defaultColWidth")?.toFloatOrNull() ?: attr(p, "baseColWidth")?.toFloatOrNull()?.plus(0.71f))
+                            ?.let { sheet.colW.def = SheetUnits.ofChars(it) }
+                    }
+                    "tablePart" -> attr(p, "id")?.let { tableIds.add(it) }
                     "col" -> {
                         val mn = (attr(p, "min")?.toIntOrNull() ?: 1) - 1
                         val mx = ((attr(p, "max")?.toIntOrNull() ?: (mn + 1)) - 1).coerceAtMost(mn + 4096)
@@ -316,16 +433,19 @@ object XlsxBookReader {
                         val custom = attr(p, "customWidth") == "1" || attr(p, "customWidth") == "true"
                         for (c in mn..mx) {
                             if (hidden) colW[c] = 0f
-                            else if (w != null && (custom || kotlin.math.abs(w - 8.43f) > 0.6f)) colW[c] = w * SheetData.DP_PER_CHAR
+                            else if (w != null && (custom || kotlin.math.abs(SheetUnits.ofChars(w) - sheet.colW.def) >= 1f)) colW[c] = SheetUnits.ofChars(w)
                         }
                     }
                     "row" -> {
                         row = attr(p, "r")?.toIntOrNull()?.minus(1) ?: (row + 1); col = -1
                         val hidden = attr(p, "hidden") == "1" || attr(p, "hidden") == "true"
                         val ht = attr(p, "ht")?.toFloatOrNull()
-                        if (hidden) rowH[row] = 0f
-                        else if (ht != null && (attr(p, "customHeight") == "1" || kotlin.math.abs(ht - defRowHt) > 0.6f)) rowH[row] = ht * SheetData.DP_PER_PT
-                        while (rows.size <= row) rows.add(ArrayList())
+                        val h = if (hidden) 0f
+                            else if (ht != null && (attr(p, "customHeight") == "1" || kotlin.math.abs(ht - defRowHt) > 0.01f)) SheetUnits.ofPt(ht) else -1f
+                        if (h >= 0f) {
+                            if (pendN == pendR.size) { pendR = pendR.copyOf(pendN * 2); pendH = pendH.copyOf(pendN * 2) }
+                            pendR[pendN] = row; pendH[pendN] = h; pendN++
+                        }
                     }
                     "c" -> {
                         type = attr(p, "t").orEmpty()
@@ -381,8 +501,9 @@ object XlsxBookReader {
         sheet.cols = (maxCol + 1).coerceAtLeast(2)
         for (m in sheet.merges) if (m.right + 1 > sheet.cols) sheet.cols = m.right + 1
         if (rows.isEmpty()) rows.add(ArrayList())
-        // baris kosong di ujung bawah dibuang
+        // baris kosong di ujung bawah dibuang (tinggi baris sesudah isi terakhir tidak pernah dipakai)
         while (rows.size > 1 && rows.last().isEmpty()) rows.removeAt(rows.size - 1)
+        commitPending(rows.size - 1)
         for ((c, w) in colW) if (c < sheet.cols + 64) sheet.colW.set(c, w)
         for ((r, h) in rowH) if (r < rows.size) sheet.rowH.set(r, h)
         sheet.merges.removeAll { it.top >= rows.size }

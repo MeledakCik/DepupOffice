@@ -29,6 +29,46 @@ object CellNumFmt {
 /** Perataan mendatar. AUTO = seperti Excel: angka rata kanan, teks rata kiri. */
 object HAlign { const val AUTO = 0; const val LEFT = 1; const val CENTER = 2; const val RIGHT = 3 }
 
+/** Perataan tegak. BOTTOM = bawaan Excel (dan pratinjau). */
+object VAlign { const val BOTTOM = 0; const val CENTER = 1; const val TOP = 2 }
+
+/**
+ * Garis tepi satu sisi sel, dikemas dalam Int: 8 bit atas = jenis garis, 24 bit bawah = warna RGB. 0 = tanpa garis.
+ * Jenis mengikuti nama Excel supaya bisa ditulis kembali apa adanya.
+ */
+object Border {
+    const val NONE = 0; const val THIN = 1; const val MEDIUM = 2; const val THICK = 3; const val DASHED = 4
+    const val DOTTED = 5; const val DOUBLE = 6; const val HAIR = 7; const val MEDIUM_DASHED = 8
+    private val NAMES = arrayOf("", "thin", "medium", "thick", "dashed", "dotted", "double", "hair", "mediumDashed")
+
+    fun of(kind: Int, rgb: Int): Int = if (kind == NONE) 0 else (kind shl 24) or (rgb and 0xFFFFFF)
+    fun kind(b: Int): Int = b ushr 24
+    fun rgb(b: Int): Int = b and 0xFFFFFF
+    /** Tebal garis dalam piksel Excel 100% (sama dengan pratinjau). */
+    fun width(b: Int): Float = when (kind(b)) { MEDIUM, MEDIUM_DASHED -> 2f; THICK, DOUBLE -> 3f; NONE -> 0f; else -> 1f }
+
+    /** Nama gaya Excel ("thin", "mediumDashDot", …) → jenis; varian titik-garis diperlakukan sebagai putus-putus. */
+    fun kindOf(name: String?): Int = when (name) {
+        null, "", "none" -> NONE
+        "thin" -> THIN; "medium" -> MEDIUM; "thick" -> THICK; "dashed", "dashDot", "dashDotDot", "slantDashDot" -> DASHED
+        "dotted" -> DOTTED; "double" -> DOUBLE; "hair" -> HAIR; "mediumDashed", "mediumDashDot", "mediumDashDotDot" -> MEDIUM_DASHED
+        else -> THIN
+    }
+    fun nameOf(kind: Int): String = NAMES.getOrElse(kind) { "thin" }
+}
+
+/**
+ * Satuan ukuran baris/kolom editor = piksel Excel pada zoom 100% — sama persis dengan pratinjau (XlsxHtml):
+ * tinggi 15 pt = 20, lebar 8,43 karakter = 64. Editor mengalikan dengan kerapatan layar × zoom saat menggambar.
+ */
+object SheetUnits {
+    fun ofPt(pt: Float): Float = pt * 4f / 3f
+    fun toPt(u: Float): Float = u * 0.75f
+    /** Lebar Excel (karakter) → satuan; rumus yang sama dengan pratinjau: ⌊lebar × 7 + 5⌋. */
+    fun ofChars(w: Float): Float = if (w <= 0f) 0f else floor(w * 7.0 + 5.0).toFloat()
+    fun toChars(u: Float): Float = if (u <= 0f) 0f else (maxOf(0f, u - 5f) / 7f * 100f).let { kotlin.math.round(it) / 100f }
+}
+
 data class CellStyle(
     val bold: Boolean = false,
     val italic: Boolean = false,
@@ -43,9 +83,19 @@ data class CellStyle(
     val size: Float = 0f,
     val numFmt: Int = CellNumFmt.GENERAL,
     /** Teks dibungkus ke beberapa baris di dalam sel. */
-    val wrap: Boolean = false
+    val wrap: Boolean = false,
+    /** Nama font dokumen (mis. "Calibri", "Tahoma"); "" = bawaan buku kerja. */
+    val font: String = "",
+    val vAlign: Int = VAlign.BOTTOM,
+    /** Garis tepi kiri/atas/kanan/bawah ([Border]). */
+    val bL: Int = 0, val bT: Int = 0, val bR: Int = 0, val bB: Int = 0,
+    /** Kode format angka asli Excel (mis. "#,##0.00;[Red]-#,##0.00"); "" = pakai [numFmt]. */
+    val fmt: String = ""
 ) {
     val isDefault get() = this == DEFAULT
+    val hasBorder get() = (bL or bT or bR or bB) != 0
+    /** Sel kosong bergaya ini tetap tampak (isi/garis). Gaya font saja pada sel kosong tidak terlihat. */
+    val visibleWhenEmpty get() = fill != 0 || hasBorder
 
     companion object {
         val DEFAULT = CellStyle()
@@ -171,7 +221,7 @@ class SheetData(
     val rows: MutableList<MutableList<SheetCell>> = mutableListOf(),
     var cols: Int = 4
 ) {
-    /** Lebar kolom & tinggi baris dalam dp. */
+    /** Lebar kolom & tinggi baris dalam satuan [SheetUnits]. */
     val colW = Axis(DEFAULT_COL_W)
     val rowH = Axis(DEFAULT_ROW_H)
     val merges = ArrayList<CellRange>()
@@ -192,11 +242,14 @@ class SheetData(
     }
 
     companion object {
-        const val DEFAULT_COL_W = 96f
-        const val DEFAULT_ROW_H = 40f
-        /** dp ↔ satuan Excel (lebar = karakter, tinggi = pt) — 96 dp ≈ 8,43 karakter, 40 dp ≈ 15 pt. */
-        const val DP_PER_CHAR = 11.4f
-        const val DP_PER_PT = 40f / 15f
+        /** 8,43 karakter Excel ([SheetUnits]). */
+        const val DEFAULT_COL_W = 64f
+        /** 15 pt ([SheetUnits]). */
+        const val DEFAULT_ROW_H = 20f
+        /** Versi satuan ukuran di draf; draf lama (tanpa versi) memakai dp lama (kolom 96, baris 40). */
+        const val UNITS_VERSION = 2
+        const val OLD_COL_SCALE = 64f / 96f
+        const val OLD_ROW_SCALE = 20f / 40f
     }
 }
 
