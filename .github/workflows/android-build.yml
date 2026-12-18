@@ -96,18 +96,20 @@ jobs:
         if: always()
         run: |
           python3 - <<'PY'
-          import glob, xml.etree.ElementTree as ET, collections
-          fs = glob.glob('app/build/reports/lint-results-debug.xml') + glob.glob('app/build/intermediates/lint_intermediate_text_report/**/*.xml', recursive=True)
-          print('files', fs)
-          if not fs: raise SystemExit
-          r = ET.parse(fs[0]).getroot(); c = collections.Counter()
-          for i in r.iter('issue'):
-              c[(i.get('severity'), i.get('id'))] += 1
-          for (sev, iid), n in sorted(c.items(), key=lambda x: (x[0][0] != 'Fatal', x[0][0] != 'Error', -x[1])): print(f'SUM {sev} {iid} {n}')
-          for i in r.iter('issue'):
-              if i.get('severity') in ('Fatal','Error') or i.get('category') in ('Correctness','Security'):
-                  loc = i.find('location'); f = loc.get('file','').split('/app/')[-1] if loc is not None else ''
-                  print(f"ISS {i.get('severity')} {i.get('id')} {f}:{loc.get('line') if loc is not None else ''} :: {i.get('message')[:220]}")
+          import json, collections
+          d = json.load(open('app/build/reports/lint-results-debug.sarif'))
+          rules = {}; c = collections.Counter(); rows = []
+          for run in d['runs']:
+              for r in run['tool']['driver'].get('rules', []):
+                  rules[r['id']] = (r.get('properties',{}).get('tags') or [''])[0]
+              for res in run.get('results', []):
+                  rid = res['ruleId']; lvl = res.get('level','warning'); c[(lvl, rules.get(rid,''), rid)] += 1
+                  loc = res['locations'][0]['physicalLocation'] if res.get('locations') else {}
+                  f = loc.get('artifactLocation',{}).get('uri',''); ln = loc.get('region',{}).get('startLine','')
+                  rows.append((lvl, rules.get(rid,''), rid, f, ln, res['message']['text'][:200]))
+          for k, n in sorted(c.items(), key=lambda x: -x[1]): print('SUM', *k, n)
+          for r in rows:
+              if r[0] == 'error' or r[1] in ('Correctness','Security','Performance'): print('ISS', *r[:5], '::', r[5])
           PY
 
       - name: Unggah laporan lint & test
