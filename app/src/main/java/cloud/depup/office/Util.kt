@@ -308,9 +308,18 @@ object Files {
             put(MediaStore.MediaColumns.DISPLAY_NAME, target)
             put(MediaStore.MediaColumns.MIME_TYPE, mime)
             put(MediaStore.MediaColumns.RELATIVE_PATH, mediaPath(subFolder(target.substringAfterLast('.', ""))))
+            put(MediaStore.MediaColumns.IS_PENDING, 1)   // tak terlihat aplikasi lain sampai salinan utuh (ES-11)
         }
         val dst = r.insert(MediaStore.Files.getContentUri("external"), cv) ?: throw IOException("Gagal membuat file di $ROOT_LABEL")
-        r.openInputStream(src)!!.use { i -> r.openOutputStream(dst)!!.use { o -> i.copyTo(o) } }
+        try {
+            val ins = r.openInputStream(src) ?: throw IOException("Berkas sumber tidak bisa dibaca")
+            ins.use { i -> (r.openOutputStream(dst) ?: throw IOException("Gagal menulis ke $ROOT_LABEL")).use { o -> i.copyTo(o) } }
+            r.update(dst, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+        } catch (t: Throwable) {
+            // dulu entri kosong/terpotong tertinggal di Documents/DepUp Office dengan nama pilihan pengguna
+            try { r.delete(dst, null, null) } catch (_: Throwable) {}
+            throw t
+        }
         val n = nameOf(ctx, dst)
         Recent.add(ctx, dst, n, mime)
         return Renamed(dst, n)

@@ -1557,11 +1557,13 @@ fun AppCompatActivity.renameFlow(origin: android.net.Uri, currentName: String, c
                     .setTitle("Tidak bisa mengubah file asli")
                     .setMessage("Aplikasi file manager hanya memberi akses baca untuk file ini, jadi namanya tidak bisa diubah di tempat asalnya. Simpan salinan bernama \"$newName\" ke Documents/DepUp Office?")
                     .setPositiveButton("Simpan Salinan") { _, _ ->
-                        try {
-                            val c = Files.saveCopy(this, copySource, newName, currentName)
-                            toast("Salinan disimpan di Documents/DepUp Office: ${c.name}")
-                            onDone(c)
-                        } catch (t: Throwable) { fail(t) }
+                        // menyalin seluruh isi berkas: di latar, bukan di thread UI (berkas besar dulu bisa ANR — ES-08)
+                        work("Menyimpan salinan…", { Files.saveCopy(this, copySource, newName, currentName) }) { r ->
+                            r.onSuccess { c ->
+                                toast("Salinan disimpan di Documents/DepUp Office: ${c.name}")
+                                onDone(c)
+                            }.onFailure { fail(it) }
+                        }
                     }
                     .setNegativeButton("Batal", null)
                     .show()
