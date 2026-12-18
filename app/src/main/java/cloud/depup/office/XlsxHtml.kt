@@ -317,39 +317,11 @@ object XlsxHtml {
             val si = tx.child("tableStyleInfo")
             val name = si?.attr("name") ?: "TableStyleMedium2"
             val stripes = si?.attr("showRowStripes").let { it == null || it == "1" || it == "true" }
-            val m = Regex("TableStyle(Light|Medium|Dark)(\\d+)").find(name) ?: return@forEach
-            val kind = m.groupValues[1]; val num = m.groupValues[2].toInt()
-            val k = (num - 1) % 7
-            val accent = if (k == 0) (c.theme.getOrNull(1) ?: 0) else (c.theme.getOrNull(3 + k) ?: 0x4472C4)
-            val group = (num - 1) / 7
-            fun tintc(t: Float) = OxUtil.tint(accent, t)
-            val hdrCss: String; val bandCss: String?; val bodyCss: String
-            when (kind) {
-                "Light" -> when (group) {
-                    0 -> { hdrCss = "font-weight:bold;border-bottom:1px solid ${OxUtil.hex(accent)};"; bandCss = "background:${OxUtil.hex(tintc(0.8f))};"; bodyCss = "" }
-                    1 -> { hdrCss = "font-weight:bold;color:#fff;background:${OxUtil.hex(accent)};"; bandCss = null; bodyCss = "border-bottom:1px solid ${OxUtil.hex(tintc(0.4f))};" }
-                    else -> { hdrCss = "font-weight:bold;border:1px solid ${OxUtil.hex(accent)};"; bandCss = "background:${OxUtil.hex(tintc(0.8f))};"; bodyCss = "border:1px solid ${OxUtil.hex(accent)};" }
-                }
-                "Medium" -> when (group) {
-                    0 -> { hdrCss = "font-weight:bold;color:#fff;background:${OxUtil.hex(accent)};"; bandCss = "background:${OxUtil.hex(tintc(0.8f))};"; bodyCss = "border-bottom:1px solid ${OxUtil.hex(tintc(0.4f))};" }
-                    1 -> { hdrCss = "font-weight:bold;color:#fff;background:#000;"; bandCss = "background:${OxUtil.hex(tintc(0.6f))};"; bodyCss = "background:${OxUtil.hex(tintc(0.8f))};" }
-                    2 -> { hdrCss = "font-weight:bold;color:#fff;background:${OxUtil.hex(accent)};border:1px solid #fff;"; bandCss = "background:${OxUtil.hex(tintc(0.6f))};"; bodyCss = "background:${OxUtil.hex(tintc(0.8f))};border:1px solid #fff;" }
-                    else -> { hdrCss = "font-weight:bold;"; bandCss = "background:${OxUtil.hex(tintc(0.6f))};"; bodyCss = "background:${OxUtil.hex(tintc(0.8f))};border:1px solid ${OxUtil.hex(tintc(0.4f))};" }
-                }
-                else -> when (group) {
-                    0 -> { hdrCss = "font-weight:bold;color:#fff;background:#000;"; bandCss = "background:${OxUtil.hex(OxUtil.tint(accent, -0.25f))};color:#fff;"; bodyCss = "background:${OxUtil.hex(accent)};color:#fff;" }
-                    else -> { hdrCss = "font-weight:bold;color:#fff;background:#000;"; bandCss = "background:${OxUtil.hex(tintc(0.4f))};"; bodyCss = "background:${OxUtil.hex(tintc(0.6f))};" }
-                }
-            }
-            for (rr in r0..r1) for (cc in c0..c1) {
-                val key = (rr.toLong() shl 20) or cc.toLong()
-                val css = when {
-                    rr < r0 + hdrRows -> hdrCss
-                    totRows > 0 && rr > r1 - totRows -> "font-weight:bold;border-top:2px double ${OxUtil.hex(accent)};"
-                    stripes && bandCss != null && (rr - r0 - hdrRows) % 2 == 0 -> bodyCss + bandCss
-                    else -> bodyCss
-                }
-                tableFx[key] = css
+            // rupa gaya tabel: fungsi bersama dengan editor (warna tabel sama di pratinjau & saat diedit)
+            val look = XlsxTableLook.of(name) { c.theme.getOrNull(it) } ?: return@forEach
+            for (rr in r0..r1) {
+                val css = XlsxTableLook.partFor(look, rr, r0, r1, hdrRows, totRows, stripes).css()
+                for (cc in c0..c1) tableFx[(rr.toLong() shl 20) or cc.toLong()] = css
             }
             maxR = max(maxR, r1); maxC = max(maxC, c1)
         }
@@ -514,7 +486,7 @@ object XlsxHtml {
 
     private fun fmtCode(c: Ctx, id: Int): String = c.numFmts[id] ?: BUILTIN[id] ?: "General"
 
-    private val BUILTIN = mapOf(
+    internal val BUILTIN = mapOf(
         0 to "General", 1 to "0", 2 to "0.00", 3 to "#,##0", 4 to "#,##0.00", 9 to "0%", 10 to "0.00%", 11 to "0.00E+00", 12 to "# ?/?", 13 to "# ??/??",
         14 to "dd/mm/yyyy", 15 to "d-mmm-yy", 16 to "d-mmm", 17 to "mmm-yy", 18 to "h:mm AM/PM", 19 to "h:mm:ss AM/PM", 20 to "h:mm", 21 to "h:mm:ss",
         22 to "dd/mm/yyyy h:mm", 37 to "#,##0 ;(#,##0)", 38 to "#,##0 ;[Red](#,##0)", 39 to "#,##0.00;(#,##0.00)", 40 to "#,##0.00;[Red](#,##0.00)",

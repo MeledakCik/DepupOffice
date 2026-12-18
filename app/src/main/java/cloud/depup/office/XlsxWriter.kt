@@ -39,10 +39,12 @@ object XlsxWriter {
     private class Styles {
         val fonts = ArrayList<String>()
         val fills = ArrayList<String>()
+        val borders = ArrayList<String>()
         val numFmts = LinkedHashMap<String, Int>()
         val xfs = ArrayList<String>()
         private val fontIdx = HashMap<String, Int>()
         private val fillIdx = HashMap<String, Int>()
+        private val borderIdx = HashMap<String, Int>()
         private val xfIdx = HashMap<String, Int>()
         private val styleIdx = HashMap<Pair<CellStyle, String>, Int>()
 
@@ -51,12 +53,26 @@ object XlsxWriter {
             font("<b/><sz val=\"11\"/><color theme=\"1\"/><name val=\"Calibri\"/><family val=\"2\"/>")
             fill("<patternFill patternType=\"none\"/>")
             fill("<patternFill patternType=\"gray125\"/>")
+            border("<left/><right/><top/><bottom/><diagonal/>")
             xf("<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/>")
             xf("<xf numFmtId=\"0\" fontId=\"1\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyFont=\"1\"/>")
         }
 
         private fun font(x: String) = fontIdx.getOrPut(x) { fonts.add(x); fonts.size - 1 }
         private fun fill(x: String) = fillIdx.getOrPut(x) { fills.add(x); fills.size - 1 }
+        private fun border(x: String) = borderIdx.getOrPut(x) { borders.add(x); borders.size - 1 }
+
+        /** Garis tepi sel ([Border]) → elemen &lt;border&gt;; 0 = tanpa garis. */
+        private fun borderOf(st: CellStyle): Int {
+            if (!st.hasBorder) return 0
+            fun side(n: String, b: Int) = if (b == 0) "<$n/>" else
+                "<$n style=\"${Border.nameOf(Border.kind(b))}\"><color rgb=\"${argb(Border.rgb(b))}\"/></$n>"
+            return border(side("left", st.bL) + side("right", st.bR) + side("top", st.bT) + side("bottom", st.bB) + "<diagonal/>")
+        }
+
+        /** Kode format asli berkas: nomor bawaan Excel bila ada, selain itu format khusus. */
+        private fun codeFmt(code: String): Int =
+            XlsxHtml.BUILTIN.entries.firstOrNull { it.value == code }?.key ?: custom(code)
         private fun xf(x: String) = xfIdx.getOrPut(x) { xfs.add(x); xfs.size - 1 }
         private fun argb(c: Int) = String.format("FF%06X", c and 0xFFFFFF)
 
@@ -81,18 +97,24 @@ object XlsxWriter {
                 if (st.underline) append("<u/>")
                 append("<sz val=\"").append(trimNumber(size.toDouble())).append("\"/>")
                 if (st.color != 0) append("<color rgb=\"").append(argb(st.color)).append("\"/>") else append("<color theme=\"1\"/>")
-                append("<name val=\"Calibri\"/><family val=\"2\"/>")
+                // nama font dari berkas: hanya karakter aman (ditulis ke atribut XML)
+                val name = st.font.filter { it.isLetterOrDigit() || it in " -_.+()" }.trim().ifEmpty { "Calibri" }
+                append("<name val=\"").append(esc(name)).append("\"/><family val=\"2\"/>")
             }
             val fontId = font(f)
             val fillId = if (st.fill != 0) fill("<patternFill patternType=\"solid\"><fgColor rgb=\"${argb(st.fill)}\"/><bgColor indexed=\"64\"/></patternFill>") else 0
-            val nf = numFmt(st.numFmt, currency)
+            val nf = if (st.fmt.isNotEmpty()) codeFmt(st.fmt) else numFmt(st.numFmt, currency)
+            val borderId = borderOf(st)
             val h = when (st.align) { HAlign.LEFT -> "left"; HAlign.CENTER -> "center"; HAlign.RIGHT -> "right"; else -> null }
-            val align = if (h != null || st.wrap) "<alignment" + (if (h != null) " horizontal=\"$h\"" else "") +
-                (if (st.wrap) " wrapText=\"1\"" else "") + " vertical=\"center\"/>" else ""
+            // bawah = bawaan Excel (tidak perlu ditulis)
+            val v = when (st.vAlign) { VAlign.TOP -> "top"; VAlign.CENTER -> "center"; else -> null }
+            val align = if (h != null || st.wrap || v != null) "<alignment" + (if (h != null) " horizontal=\"$h\"" else "") +
+                (if (v != null) " vertical=\"$v\"" else "") + (if (st.wrap) " wrapText=\"1\"" else "") + "/>" else ""
             xf(
-                "<xf numFmtId=\"$nf\" fontId=\"$fontId\" fillId=\"$fillId\" borderId=\"0\" xfId=\"0\"" +
+                "<xf numFmtId=\"$nf\" fontId=\"$fontId\" fillId=\"$fillId\" borderId=\"$borderId\" xfId=\"0\"" +
                     (if (nf != 0) " applyNumberFormat=\"1\"" else "") + (if (fontId != 0) " applyFont=\"1\"" else "") +
-                    (if (fillId != 0) " applyFill=\"1\"" else "") + (if (align.isNotEmpty()) " applyAlignment=\"1\">$align</xf>" else "/>")
+                    (if (fillId != 0) " applyFill=\"1\"" else "") + (if (borderId != 0) " applyBorder=\"1\"" else "") +
+                    (if (align.isNotEmpty()) " applyAlignment=\"1\">$align</xf>" else "/>")
             )
         }
 
@@ -102,7 +124,7 @@ object XlsxWriter {
                 numFmts.entries.joinToString("") { "<numFmt numFmtId=\"${it.value}\" formatCode=\"${esc(it.key)}\"/>" } + "</numFmts>" else "") +
             "<fonts count=\"${fonts.size}\">" + fonts.joinToString("") { "<font>$it</font>" } + "</fonts>" +
             "<fills count=\"${fills.size}\">" + fills.joinToString("") { "<fill>$it</fill>" } + "</fills>" +
-            "<borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders>" +
+            "<borders count=\"${borders.size}\">" + borders.joinToString("") { "<border>$it</border>" } + "</borders>" +
             "<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>" +
             "<cellXfs count=\"${xfs.size}\">" + xfs.joinToString("") + "</cellXfs>" +
             "<cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles>" +
@@ -197,7 +219,7 @@ object XlsxWriter {
         if (widths != null) {
             // lebar dari editor (kolom yang tidak diubah = lebar bawaan)
             for (c in 0 until cols) {
-                val w = widths[c] ?: (SheetData.DEFAULT_COL_W / SheetData.DP_PER_CHAR)
+                val w = widths[c] ?: SheetUnits.toChars(SheetData.DEFAULT_COL_W)
                 if (w <= 0f) sb.append("<col min=\"${c + 1}\" max=\"${c + 1}\" width=\"0\" hidden=\"1\" customWidth=\"1\"/>")
                 else sb.append("<col min=\"${c + 1}\" max=\"${c + 1}\" width=\"${trimNumber(Math.round(w * 100) / 100.0)}\" customWidth=\"1\"/>")
             }
