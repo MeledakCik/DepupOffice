@@ -549,6 +549,29 @@ object OxUtil {
         return if (n.isEmpty()) fallback else "'" + n.replace("'", "") + "'," + fallback
     }
 
+    /**
+     * Berkas font pengganti (aset fonts/<nama>-Regular.ttf, dst.) untuk nama font Office — hasilnya sama dengan yang
+     * dipakai pratinjau lewat [fontStack] + [fontFaces]: nama dikenal → padanannya; font lain (mis. Tahoma) →
+     * cadangan [fontStack] (Times/Courier/Arial/Calibri).
+     */
+    fun metricFont(name: String?): String {
+        val low = (name ?: "").trim().lowercase()
+        return when {
+            low in setOf("calibri", "calibri light", "carlito") -> "DpMetricA"
+            low in setOf("cambria", "caladea") -> "DpMetricB"
+            low in setOf("arial", "helvetica", "liberation sans", "arial mt", "aptos", "aptos display", "aptos narrow") -> "DpMetricSans"
+            low in setOf("times new roman", "times", "liberation serif") -> "DpMetricSerif"
+            low in setOf("courier new", "courier", "liberation mono") -> "DpMetricMono"
+            // fontStack = "'Nama',<cadangan>" (atau cadangan saja): ambil keluarga pertama cadangannya
+            else -> when (fontStack(name).let { st -> if (st.startsWith("'")) st.substringAfter("',") else st }.substringBefore(',').trim('\'', ' ')) {
+                "Times New Roman" -> "DpMetricSerif"
+                "Courier New" -> "DpMetricMono"
+                "Arial" -> "DpMetricSans"
+                else -> "DpMetricA"
+            }
+        }
+    }
+
     /** CSS @font-face: nama font Office dipetakan ke font pengganti yang ukurannya (metrik) sama. */
     fun fontFaces(base: String): String {
         val sb = StringBuilder()

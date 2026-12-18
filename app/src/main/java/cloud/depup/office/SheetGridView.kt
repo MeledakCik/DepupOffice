@@ -4,7 +4,6 @@ import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PointF
@@ -17,6 +16,9 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import android.util.TypedValue
 import android.view.GestureDetector
+import android.view.ScaleGestureDetector
+import android.graphics.DashPathEffect
+import android.graphics.Typeface
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.SoundEffectConstants
@@ -74,7 +76,25 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
         const val PHASE_START = 0; const val PHASE_MOVE = 1; const val PHASE_END = 2
         private const val STRIDE = 4096
         /** Ukuran huruf sel (pt) → sp: 11 pt bawaan tampil 12 sp. */
-        private const val SP_PER_PT = 12f / 11f
+        const val MIN_ZOOM = 0.5f
+        const val MAX_ZOOM = 3f
+        /** Lembar digambar di atas "kertas" putih seperti pratinjau & Excel, di tema apa pun. */
+        private const val PAPER = 0xFFFFFFFF.toInt()
+        private const val GRID = 0xFFE1E3E6.toInt()   // = garis kisi pratinjau (XlsxHtml)
+        private const val INK = 0xFF000000.toInt()
+
+        /** Font pengganti metrik-sama (sama dengan pratinjau), dibaca sekali per berkas. */
+        private val faces = HashMap<String, Typeface>()
+        fun face(ctx: Context, font: String, bold: Boolean, italic: Boolean): Typeface {
+            val suf = when { bold && italic -> "BoldItalic"; bold -> "Bold"; italic -> "Italic"; else -> "Regular" }
+            val file = "fonts/" + OxUtil.metricFont(font) + "-" + suf + ".ttf"
+            return synchronized(faces) {
+                faces.getOrPut(file) {
+                    try { Typeface.createFromAsset(ctx.assets, file) }
+                    catch (_: Exception) { Typeface.create(Typeface.SANS_SERIF, (if (bold) Typeface.BOLD else 0) or (if (italic) Typeface.ITALIC else 0)) }
+                }
+            }
+        }
     }
 
     private val density = resources.displayMetrics.density
@@ -83,7 +103,8 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
 
     private val headH = px(28f)
     private var headW = px(40f)
-    private val textPad = px(5f)
+    /** Jarak teks ke tepi sel = padding sel pratinjau (3 px Excel), ikut zoom. */
+    private val textPad get() = 3f * unit
     private val edgeGrab = px(12f)
     private val handleR = px(7f)
     private val touchSlop = ViewConfiguration.get(ctx).scaledTouchSlop
@@ -106,7 +127,6 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
     private val selRect = RectF()
     private val corner = Path()
     private val cornerFx = android.graphics.CornerPathEffect(px(2.5f))
-    private val bodyTf = Fonts.body(ctx)
     private val headTf = Fonts.head(ctx)
 
     init {
@@ -117,14 +137,44 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
 
     private val sheet get() = src.sheet()
 
-    // ---------- geometri (piksel; ukuran disimpan dp) ----------
+    // ---------- zoom ----------
 
-    private fun colX(c: Int): Double = sheet.colW.pos(c) * density
-    private fun rowY(r: Int): Double = sheet.rowH.pos(r) * density
-    private fun colWpx(c: Int): Float = sheet.colW.size(c) * density
-    private fun rowHpx(r: Int): Float = sheet.rowH.size(r) * density
-    private fun colAt(x: Double): Int = sheet.colW.indexAt(x / density)
-    private fun rowAt(y: Double): Int = sheet.rowH.indexAt(y / density)
+    /** Perbesaran tampilan (1 = 100%: satu satuan [SheetUnits] = 1 dp). */
+    var zoom = 1f
+        private set
+    /** Dipanggil tiap zoom berubah (penunjuk persen di bilah alat). */
+    var onZoom: ((Float) -> Unit)? = null
+    /** Piksel layar per satuan ukuran lembar. */
+    private val unit get() = density * zoom
+
+    /** Ubah zoom dengan titik [fx],[fy] (koordinat view) tetap di tempat — seperti mencubit di Excel/Sheets. */
+    fun setZoom(z: Float, fx: Float = headW + (width - headW) / 2f, fy: Float = headH + (height - headH) / 2f) {
+        val nz = z.coerceIn(MIN_ZOOM, MAX_ZOOM)
+        if (abs(nz - zoom) < 0.0005f) return
+        if (width == 0) { zoom = nz; onZoom?.invoke(zoom); return }   // belum diukur: tanpa titik tumpu
+        val cx = (offX + (fx - headW)) / unit
+        val cy = (offY + (fy - headH)) / unit
+        zoom = nz
+        offX = cx * unit - (fx - headW)
+        offY = cy * unit - (fy - headH)
+        scroller.forceFinished(true)
+        clamp(); snapSel = true
+        wrapCache.evictAll()
+        onZoom?.invoke(zoom)
+        invalidate()
+        a11y.invalidateRoot()
+    }
+
+    fun zoomBy(f: Float) = setZoom(zoom * f)
+
+    // ---------- geometri (piksel; ukuran disimpan dalam satuan SheetUnits) ----------
+
+    private fun colX(c: Int): Double = sheet.colW.pos(c) * unit
+    private fun rowY(r: Int): Double = sheet.rowH.pos(r) * unit
+    private fun colWpx(c: Int): Float = sheet.colW.size(c) * unit
+    private fun rowHpx(r: Int): Float = sheet.rowH.size(r) * unit
+    private fun colAt(x: Double): Int = sheet.colW.indexAt(x / unit)
+    private fun rowAt(y: Double): Int = sheet.rowH.indexAt(y / unit)
 
     private fun metrics() {
         headW = max(px(40f), headP.measureText(sheet.rows.size.coerceAtLeast(1).toString()) + px(16f))
@@ -187,6 +237,7 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
 
         canvas.save()
         canvas.clipRect(headW, headH, w, h)
+        canvas.drawColor(PAPER)
         if (r1 >= r0) {
             // 1) warna isi sel
             for (r in r0..r1) {
@@ -201,7 +252,7 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
             }
             // 2) garis kisi
             if (src.gridlines()) {
-                lineP.color = C.LINE
+                lineP.color = GRID
                 val bottom = min(h, sy(rowY(r1 + 1)))
                 val right = min(w, sx(colX(c1 + 1)))
                 for (c in c0..c1 + 1) { val x = sx(colX(c)); canvas.drawLine(x, headH, x, bottom, lineP) }
@@ -211,10 +262,12 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
             for (m in mergesInView) {
                 mergeRect(m)
                 val fill = sh.cell(m.top, m.left)?.style?.fill ?: 0
-                fillP.color = if (fill != 0) fill else C.SURFACE
+                fillP.color = if (fill != 0) fill else PAPER
                 canvas.drawRect(rf.left + 1, rf.top + 1, rf.right - 1, rf.bottom - 1, fillP)
-                if (src.gridlines()) { lineP.color = C.LINE; canvas.drawRect(rf, lineP) }
+                if (src.gridlines()) { lineP.color = GRID; canvas.drawRect(rf, lineP) }
             }
+            // garis tepi sel (format sel & gaya Tabel Excel)
+            drawBorders(canvas, r0, r1, c0, c1)
             // 3) teks
             for (r in r0..r1) {
                 val rh = rowHpx(r); if (rh <= 0f) continue
@@ -251,27 +304,64 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
         return false
     }
 
-    private fun autoColor(fill: Int): Int {
-        if (fill == 0) return C.TEXT
-        return if (Color.luminance(fill) > 0.45f) 0xFF1A1A1A.toInt() else Color.WHITE
+    private val borderP = Paint().apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.SQUARE }
+    private var dashFx: DashPathEffect? = null; private var dotFx: DashPathEffect? = null; private var fxUnit = 0f
+
+    /** Satu sisi garis tepi dari ([x1],[y1]) ke ([x2],[y2]). */
+    private fun edge(canvas: Canvas, b: Int, x1: Float, y1: Float, x2: Float, y2: Float) {
+        if (b == 0) return
+        if (fxUnit != unit) { fxUnit = unit; dashFx = DashPathEffect(floatArrayOf(4f * unit, 2f * unit), 0f); dotFx = DashPathEffect(floatArrayOf(unit, unit), 0f) }
+        val k = Border.kind(b)
+        val wpx = max(1f, Border.width(b) * unit)
+        borderP.color = (0xFF shl 24) or Border.rgb(b)
+        borderP.pathEffect = when (k) { Border.DASHED, Border.MEDIUM_DASHED -> dashFx; Border.DOTTED, Border.HAIR -> dotFx; else -> null }
+        if (k == Border.DOUBLE) {
+            // dua garis tipis berjarak (seperti Excel)
+            borderP.strokeWidth = max(1f, unit * 0.75f)
+            val d = wpx / 2f
+            if (y1 == y2) { canvas.drawLine(x1, y1 - d, x2, y2 - d, borderP); canvas.drawLine(x1, y1 + d, x2, y2 + d, borderP) }
+            else { canvas.drawLine(x1 - d, y1, x2 - d, y2, borderP); canvas.drawLine(x1 + d, y1, x2 + d, y2, borderP) }
+            return
+        }
+        borderP.strokeWidth = wpx
+        canvas.drawLine(x1, y1, x2, y2, borderP)
     }
 
-    private fun chroma(c: Int): Int {
-        val r = Color.red(c); val g = Color.green(c); val b = Color.blue(c)
-        return maxOf(r, g, b) - minOf(r, g, b)
+    /** Garis tepi semua sel tampak; sisi di DALAM sel gabungan tidak digambar (Excel juga tidak). */
+    private fun drawBorders(canvas: Canvas, r0: Int, r1: Int, c0: Int, c1: Int) {
+        val sh = sheet
+        for (r in r0..r1) {
+            val rh = rowHpx(r); if (rh <= 0f) continue
+            val row = sh.rows.getOrNull(r) ?: continue
+            val y = sy(rowY(r))
+            for (c in c0..min(c1, row.size - 1)) {
+                val st = row[c].style
+                if (!st.hasBorder) continue
+                val cw = colWpx(c); if (cw <= 0f) continue
+                val x = sx(colX(c))
+                var m: CellRange? = null
+                for (mm in mergesInView) if (mm.contains(r, c)) { m = mm; break }
+                if (m == null || c == m.left) edge(canvas, st.bL, x, y, x, y + rh)
+                if (m == null || r == m.top) edge(canvas, st.bT, x, y, x + cw, y)
+                if (m == null || c == m.right) edge(canvas, st.bR, x + cw, y, x + cw, y + rh)
+                if (m == null || r == m.bottom) edge(canvas, st.bB, x, y + rh, x + cw, y + rh)
+            }
+        }
     }
 
+
+    /**
+     * Gaya teks sel — sama dengan pratinjau: font pengganti metrik-sama untuk nama font dokumen, ukuran pt × 4/3 piksel
+     * Excel (ikut zoom), warna asli di atas kertas putih (tidak dibalik di tema gelap).
+     */
     private fun applyStyle(st: CellStyle) {
-        cellP.typeface = if (st.bold) headTf else bodyTf
-        cellP.textSkewX = if (st.italic) -0.22f else 0f
+        cellP.typeface = face(context, st.font, st.bold, st.italic)
+        cellP.textSkewX = 0f
         cellP.isUnderlineText = st.underline
         cellP.isStrikeThruText = st.strike
-        cellP.textSize = sp((if (st.size > 0f) st.size else CellStyle.BASE_SIZE) * SP_PER_PT)
-        var color = if (st.color != 0) st.color else autoColor(st.fill)
-        // tema gelap tanpa warna isi: teks gelap eksplisit tetap terbaca (seperti Google Sheets mode gelap)
-        // (hanya hitam/abu-abu gelap — warna seperti merah tua tetap warnanya)
-        if (st.color != 0 && st.fill == 0 && C.dark && Color.luminance(color) < 0.2f && chroma(color) < 48) color = C.TEXT
-        cellP.color = color
+        cellP.textSize = SheetUnits.ofPt(if (st.size > 0f) st.size else CellStyle.BASE_SIZE) * unit
+        // warna otomatis Excel = hitam (juga di atas isi gelap) — sama dengan pratinjau
+        cellP.color = if (st.color != 0) st.color else INK
     }
 
     private fun drawText(canvas: Canvas, r: Int, c: Int, x: Float, y: Float, cw: Float, rh: Float, lastVisibleCol: Int) {
@@ -291,7 +381,12 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
             // tata letak teks terbungkus disimpan: dulu dibuat ulang tiap frame untuk tiap sel terbungkus yang tampak
             val sl = wrapCache.get(k) ?: StaticLayout.Builder.obtain(text, 0, text.length, cellP, w).setAlignment(la).build()
                 .also { wrapCache.put(k, it) }
-            canvas.translate(x + textPad, y + max(textPad / 2, (rh - sl.height) / 2f))
+            val ty = when (st.vAlign) {
+                VAlign.TOP -> y + unit
+                VAlign.CENTER -> y + max(unit, (rh - sl.height) / 2f)
+                else -> y + max(unit, rh - sl.height - unit)
+            }
+            canvas.translate(x + textPad, ty)
             sl.draw(canvas)
             canvas.restore()
             return
@@ -324,7 +419,12 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
             HAlign.CENTER -> x + (cw - w2) / 2f
             else -> left + textPad
         }
-        canvas.drawText(shown, tx, y + rh / 2f - (cellP.descent() + cellP.ascent()) / 2f, cellP)
+        val base = when (st.vAlign) {
+            VAlign.TOP -> y + unit - cellP.ascent()
+            VAlign.CENTER -> y + rh / 2f - (cellP.descent() + cellP.ascent()) / 2f
+            else -> y + rh - unit - cellP.descent()      // bawah = bawaan Excel & pratinjau
+        }
+        canvas.drawText(shown, tx, base, cellP)
         canvas.restore()
     }
 
@@ -443,6 +543,8 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
             if (rf.height() > 0f) roundBox(canvas, rf, px(8f), fillP)
             fillP.isAntiAlias = false
         }
+        // nomor baris mengecil bila baris sangat pendek (zoom jauh) supaya tidak saling menumpuk
+        headP.textSize = min(sp(11f), max(px(7f), sheet.rowH.def * unit * 0.72f))
         if (r1 >= r0) for (r in r0..r1) {
             val rh = rowHpx(r); if (rh <= 0f) continue
             val y = sy(rowY(r))
@@ -451,6 +553,7 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
             canvas.drawText((r + 1).toString(), headW / 2f, y + rh / 2f - (headP.descent() + headP.ascent()) / 2f, headP)
         }
         canvas.restore()
+        headP.textSize = sp(11f)
         // baris judul kolom
         fillP.color = C.SURFACE2
         canvas.drawRect(0f, 0f, w, headH, fillP)
@@ -556,8 +659,33 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
         }
     })
 
+    /** Mencubit (dua jari) di area sel = zoom; titik di antara jari tetap di tempat. */
+    private var pinched = false
+    private val scaler = ScaleGestureDetector(ctx, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScaleBegin(d: ScaleGestureDetector): Boolean {
+            if (mode != Mode.CELLS && mode != Mode.NONE) return false
+            pinched = true; scroller.forceFinished(true)
+            parent?.requestDisallowInterceptTouchEvent(true)
+            return true
+        }
+        override fun onScale(d: ScaleGestureDetector): Boolean { setZoom(zoom * d.scaleFactor, d.focusX, d.focusY); return true }
+    }).apply { isQuickScaleEnabled = false }   // ketuk-ganda tetap = sunting sel
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) pinched = false
+        if (mode == Mode.CELLS || mode == Mode.NONE) {
+            scaler.onTouchEvent(e)
+            if (pinched || e.pointerCount > 1) {
+                // jari kedua: batalkan ketuk/gulir/tekan-lama yang sedang dikenali — ini gerakan zoom
+                if (e.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+                    val cancel = MotionEvent.obtain(e).apply { action = MotionEvent.ACTION_CANCEL }
+                    gestures.onTouchEvent(cancel); cancel.recycle()
+                }
+                if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) { pinched = false; endGesture() }
+                return true
+            }
+        }
         if (e.actionMasked == MotionEvent.ACTION_DOWN) {
             downX = e.x; downY = e.y; lastX = e.x; lastY = e.y
             headMoved = false; selectMenu = false
@@ -665,8 +793,8 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
             Mode.RESIZE_COL, Mode.RESIZE_ROW -> {
                 val col = mode == Mode.RESIZE_COL
                 if (headMoved) {
-                    val delta = ((if (col) e.x else e.y) - resizeStart) / density
-                    val size = (resizeFrom + delta).coerceIn(if (col) 16f else 18f, if (col) 1200f else 600f)
+                    val delta = ((if (col) e.x else e.y) - resizeStart) / unit
+                    val size = (resizeFrom + delta).coerceIn(if (col) 6f else 8f, if (col) 800f else 400f)
                     if (col) sheet.colW.set(resizeIdx, size) else sheet.rowH.set(resizeIdx, size)
                     structureChanged()
                     src.resized(col, resizeIdx, resizeFrom, size, end)
@@ -786,7 +914,7 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
         }
         for (r in 0 until min(n, limit)) measure(r)
         for (r in max(visTop, limit) until min(n, visTop + 60)) measure(r)
-        return if (widest == 0f) SheetData.DEFAULT_COL_W else ((widest + textPad * 2 + px(6f)) / density).coerceIn(24f, 1200f)
+        return if (widest == 0f) SheetData.DEFAULT_COL_W else ((widest + textPad * 2 + 4f * unit) / unit).coerceIn(8f, 800f)
     }
 
     /** Tinggi baris yang pas: teks dibungkus / huruf besar (dp). */
@@ -802,7 +930,7 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
             } else cellP.fontMetrics.let { it.descent - it.ascent }
             tallest = max(tallest, h)
         }
-        return if (tallest == 0f) SheetData.DEFAULT_ROW_H else max(24f, (tallest + px(14f)) / density)
+        return if (tallest == 0f) SheetData.DEFAULT_ROW_H else max(SheetData.DEFAULT_ROW_H, (tallest + 4f * unit) / unit)
     }
 
     // ---------- gulir terprogram ----------

@@ -145,11 +145,15 @@ class SheetEditorActivity : AppCompatActivity() {
     private fun styleJson(st: CellStyle) = org.json.JSONArray()
         .put(if (st.bold) 1 else 0).put(if (st.italic) 1 else 0).put(if (st.underline) 1 else 0).put(if (st.strike) 1 else 0)
         .put(st.color).put(st.fill).put(st.align).put(st.size.toDouble()).put(st.numFmt).put(if (st.wrap) 1 else 0)
+        .put(st.font).put(st.vAlign).put(st.bL).put(st.bT).put(st.bR).put(st.bB).put(st.fmt)
 
+    /** Draf lama (10 kolom) tetap terbaca; rata tegaknya dulu selalu tengah. */
     private fun styleFrom(a: org.json.JSONArray) = CellStyle(
         bold = a.optInt(0) == 1, italic = a.optInt(1) == 1, underline = a.optInt(2) == 1, strike = a.optInt(3) == 1,
         color = a.optInt(4), fill = a.optInt(5), align = a.optInt(6), size = a.optDouble(7, 0.0).toFloat(),
-        numFmt = a.optInt(8), wrap = a.optInt(9) == 1
+        numFmt = a.optInt(8), wrap = a.optInt(9) == 1,
+        font = a.optString(10, ""), vAlign = a.optInt(11, VAlign.CENTER),
+        bL = a.optInt(12), bT = a.optInt(13), bR = a.optInt(14), bB = a.optInt(15), fmt = a.optString(16, "")
     )
 
     /** Semua sheet → JSON draf (rumus disimpan mentah, gaya, ukuran, gabungan). */
@@ -171,7 +175,8 @@ class SheetEditorActivity : AppCompatActivity() {
             val rh = org.json.JSONObject(); for ((k, v) in s.rowH.sizes) rh.put(k.toString(), v.toDouble())
             val mg = org.json.JSONArray(); for (m in s.merges) mg.put(org.json.JSONArray().put(m.top).put(m.left).put(m.bottom).put(m.right))
             arr.put(org.json.JSONObject().put("name", s.name).put("cols", s.cols).put("styles", styles).put("rows", rows)
-                .put("colW", cw).put("rowH", rh).put("merges", mg))
+                .put("colW", cw).put("rowH", rh).put("merges", mg)
+                .put("units", SheetData.UNITS_VERSION).put("defW", s.colW.def.toDouble()).put("defH", s.rowH.def.toDouble()))
         }
         return org.json.JSONObject().put("v", 2)
             .put("title", if (::sheetTitleEt.isInitialized) sheetTitleEt.text.toString() else "")
@@ -203,8 +208,13 @@ class SheetEditorActivity : AppCompatActivity() {
             }
             if (s.rows.isEmpty()) s.rows.add(MutableList(4) { SheetCell("") })
             s.cols = o.optInt("cols", s.rows.maxOf { it.size }).coerceAtLeast(1)
-            o.optJSONObject("colW")?.let { m -> m.keys().forEach { k -> k.toIntOrNull()?.let { s.colW.set(it, m.optDouble(k).toFloat()) } } }
-            o.optJSONObject("rowH")?.let { m -> m.keys().forEach { k -> k.toIntOrNull()?.let { s.rowH.set(it, m.optDouble(k).toFloat()) } } }
+            // draf dari versi sebelum satuan Excel (dp lama: kolom 96, baris 40) diskalakan ke satuan sekarang
+            val old = o.optInt("units") < SheetData.UNITS_VERSION
+            val kw = if (old) SheetData.OLD_COL_SCALE else 1f; val kh = if (old) SheetData.OLD_ROW_SCALE else 1f
+            s.colW.def = o.optDouble("defW", SheetData.DEFAULT_COL_W.toDouble()).toFloat()
+            s.rowH.def = o.optDouble("defH", SheetData.DEFAULT_ROW_H.toDouble()).toFloat()
+            o.optJSONObject("colW")?.let { m -> m.keys().forEach { k -> k.toIntOrNull()?.let { s.colW.set(it, m.optDouble(k).toFloat() * kw) } } }
+            o.optJSONObject("rowH")?.let { m -> m.keys().forEach { k -> k.toIntOrNull()?.let { s.rowH.set(it, m.optDouble(k).toFloat() * kh) } } }
             o.optJSONArray("merges")?.let { m -> for (k in 0 until m.length()) m.getJSONArray(k).let { a -> s.merges.add(CellRange(a.getInt(0), a.getInt(1), a.getInt(2), a.getInt(3))) } }
             list.add(s)
         }
@@ -359,14 +369,14 @@ class SheetEditorActivity : AppCompatActivity() {
             listOf("INV-002", "CV Jaya Abadi", "30 Okt 2024", "8500000"),
             listOf("TOTAL", "", "", "=SUM(D2:D3)")
         ), setOf(0), setOf(3)).also { s ->
-            s.colW.set(1, 140f); s.colW.set(3, 130f)
+            s.colW.set(1, 93f); s.colW.set(3, 87f)
             s.rows.drop(1).forEach { r -> r[3].style = r[3].style.copy(numFmt = CellNumFmt.CURRENCY) }
         }
         TEMPLATE_PRESENSI -> "Presensi & Daftar Hadir" to sheetOf("Sheet1", listOf(
             listOf("Nama Karyawan", "Hadir", "Izin", "Status"),
             listOf("Budi Pratama", "22", "0", "=IF(C2=0,\"Lengkap\",\"Ada izin\")"),
             listOf("Siti Aminah", "21", "1", "=IF(C3=0,\"Lengkap\",\"Ada izin\")")
-        ), setOf(0)).also { it.colW.set(0, 140f) }
+        ), setOf(0)).also { it.colW.set(0, 93f) }
         TEMPLATE_BLANK -> "Spreadsheet Baru" to SheetData("Sheet1", MutableList(30) { mutableListOf<SheetCell>() }, 8)
         else -> "Laporan_Keuangan_Depup" to sheetOf("Sheet1", listOf(
             listOf("Produk/Item", "Qty", "Harga Satuan", "Total (Rp)"),
@@ -376,7 +386,7 @@ class SheetEditorActivity : AppCompatActivity() {
             listOf("Server Vault Storage", "4", "450000", "=B5*C5"),
             listOf("TOTAL PENDAPATAN", "=SUM(B2:B5)", "", "=SUM(D2:D5)")
         ), setOf(0), setOf(5)).also { s ->
-            s.colW.set(0, 160f); s.colW.set(2, 110f); s.colW.set(3, 120f)
+            s.colW.set(0, 107f); s.colW.set(2, 73f); s.colW.set(3, 80f)
             for (r in 1..5) for (c in 2..3) s.rows[r].getOrNull(c)?.let { cell -> cell.style = cell.style.copy(numFmt = CellNumFmt.THOUSANDS) }
         }
     }
@@ -404,6 +414,11 @@ class SheetEditorActivity : AppCompatActivity() {
         @Suppress("ClickableViewAccessibility")
         grid.setOnTouchListener { _, e -> if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN) dismissEditMenu(); false }
         cardGrid.addView(grid, FrameLayout.LayoutParams(MATCH, WRAP))
+        cardGrid.addView(zoomBar(), FrameLayout.LayoutParams(WRAP, WRAP, Gravity.BOTTOM or Gravity.END).apply {
+            bottomMargin = dp(60); marginEnd = dp(10)   // di atas kapsul ringkasan seleksi
+        })
+        // teks sistem diperbesar (aksesibilitas) → lembar mulai lebih besar juga
+        grid.setZoom(resources.configuration.fontScale.coerceIn(1f, 2f))
         gridBox.add(cardGrid, w = MATCH, h = WRAP)
         pad.add(gridBox, w = MATCH, h = WRAP)
         contentFrame.addView(pad, FrameLayout.LayoutParams(MATCH, MATCH))
@@ -780,6 +795,53 @@ class SheetEditorActivity : AppCompatActivity() {
         return t
     }
 
+    /**
+     * Kapsul zoom melayang di pojok lembar: −, persen (ketuk = kembali 100%), +. Alternatif tombol untuk gestur cubit
+     * (ES-13); target sentuh 44 dp.
+     */
+    private fun zoomBar(): View {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = shape(C.SURFACE, 100, C.LINE, 1)
+            elevation = dp(4).toFloat()
+            setPadding(dp(2), 0, dp(2), 0)
+        }
+        fun iconBtn(icon: Int, desc: String, onClick: () -> Unit) = android.widget.ImageView(this).apply {
+            setImageResource(icon)
+            imageTintList = android.content.res.ColorStateList.valueOf(C.TEXT)
+            scaleType = android.widget.ImageView.ScaleType.CENTER
+            background = rippleBg(100)
+            contentDescription = desc; tooltipText = desc
+            isClickable = true
+            setOnClickListener { onClick() }
+            springPress(0.86f)
+        }
+        val out = iconBtn(R.drawable.ic_zoom_out, "Perkecil") { grid.zoomBy(1f / 1.25f) }
+        val pct = tv("100%", 13f, C.TEXT, true).apply {
+            gravity = Gravity.CENTER
+            minWidth = dp(52)
+            background = rippleBg(100)
+            isClickable = true
+            setOnClickListener { grid.setZoom(1f) }
+            springPress(0.92f)
+        }
+        val inn = iconBtn(R.drawable.ic_zoom_in, "Perbesar") { grid.zoomBy(1.25f) }
+        bar.addView(out, LinearLayout.LayoutParams(dp(44), dp(44)))
+        bar.addView(pct, LinearLayout.LayoutParams(WRAP, dp(44)))
+        bar.addView(inn, LinearLayout.LayoutParams(dp(44), dp(44)))
+        fun sync(z: Float) {
+            val p = kotlin.math.round(z * 100).toInt()
+            pct.text = "$p%"
+            pct.contentDescription = "Zoom $p persen. Ketuk untuk kembali ke 100 persen"
+            out.isEnabled = z > SheetGridView.MIN_ZOOM + 0.001f; out.alpha = if (out.isEnabled) 1f else 0.35f
+            inn.isEnabled = z < SheetGridView.MAX_ZOOM - 0.001f; inn.alpha = if (inn.isEnabled) 1f else 0.35f
+        }
+        grid.onZoom = { sync(it) }
+        sync(grid.zoom)
+        return bar
+    }
+
     /** Pemisah kelompok: kapsul berikutnya dimulai baru (jarak antar-kapsul sudah memisahkan). */
     private fun sep() {
         if (toolGroup == null && toolsRow.childCount > 0) (toolsRow.getChildAt(toolsRow.childCount - 1).layoutParams as? LinearLayout.LayoutParams)?.marginEnd = dp(10)
@@ -1065,10 +1127,12 @@ class SheetEditorActivity : AppCompatActivity() {
         if (raw.isEmpty()) return ""
         val isF = raw.startsWith("=") && raw.length > 1
         val fmt = cell.style.numFmt
-        if (!isF && fmt == CellNumFmt.GENERAL) return raw
+        val code = cell.style.fmt
+        if (!isF && fmt == CellNumFmt.GENERAL && code.isEmpty()) return raw
         return when (val v = valueOf(s, r, c)) {
             null -> ""
-            is Double -> fmtNum(v, fmt)
+            // kode format asli berkas: mesin format yang sama dengan pratinjau
+            is Double -> if (code.isNotEmpty()) (try { XlsxHtml.format(v, code, false).first } catch (_: Exception) { fmtNum(v, fmt) }) else fmtNum(v, fmt)
             is Boolean -> if (v) "TRUE" else "FALSE"
             else -> v.toString()
         }
@@ -1486,7 +1550,8 @@ class SheetEditorActivity : AppCompatActivity() {
         val labels = CellNumFmt.LABELS.mapIndexed { i, l -> if (i == CellNumFmt.CURRENCY) "$l ($currentCurrency)" else l }.toTypedArray()
         AlertDialog.Builder(this).setTitle("Format Angka").setSingleChoiceItems(labels, activeStyle().numFmt) { d, i ->
             d.dismiss()
-            applyStyle("Format angka") { it.copy(numFmt = i) }
+            // pilihan sendiri menggantikan kode format asli dari berkas
+            applyStyle("Format angka") { it.copy(numFmt = i, fmt = "") }
         }.setNegativeButton("Batal", null).show()
     }
 
@@ -1630,8 +1695,8 @@ class SheetEditorActivity : AppCompatActivity() {
     private fun askSize(col: Boolean) {
         val rg = selClamped() ?: return
         val axis = if (col) sh.colW else sh.rowH
-        val unit = if (col) SheetData.DP_PER_CHAR else SheetData.DP_PER_PT
-        val curV = axis.size(if (col) rg.left else rg.top) / unit
+        val curSize = axis.size(if (col) rg.left else rg.top)
+        val curV = if (col) SheetUnits.toChars(curSize) else SheetUnits.toPt(curSize)
         val et = field(if (col) "Lebar (karakter)" else "Tinggi (pt)", number = true).apply { setText(String.format(Locale.ROOT, "%.1f", curV)) }
         val box = vbox(12).apply { setPadding(dp(20), dp(8), dp(20), dp(8)); add(et) }
         AlertDialog.Builder(this).setTitle(if (col) "Lebar Kolom" else "Tinggi Baris")
@@ -1639,7 +1704,7 @@ class SheetEditorActivity : AppCompatActivity() {
             .setView(box)
             .setPositiveButton("Terapkan") { _, _ ->
                 val v = et.text.toString().replace(',', '.').toFloatOrNull() ?: return@setPositiveButton
-                val dpV = (v * unit).coerceIn(0f, if (col) 1200f else 600f)
+                val dpV = (if (col) SheetUnits.ofChars(v) else SheetUnits.ofPt(v)).coerceIn(0f, if (col) 800f else 400f)
                 structural(if (col) "Lebar kolom" else "Tinggi baris", false) {
                     for (i in (if (col) rg.left..rg.right else rg.top..rg.bottom)) axis.set(i, dpV)
                     emptyList()
@@ -2291,9 +2356,12 @@ class SheetEditorActivity : AppCompatActivity() {
         val styles = HashMap<Long, CellStyle>()
         s.rows.forEachIndexed { r, row -> row.forEachIndexed { c, cell -> if (!cell.style.isDefault) styles[key(r, c)] = cell.style } }
         val widths = HashMap<Int, Float>()
-        for ((c, w) in s.colW.sizes) widths[c] = w / SheetData.DP_PER_CHAR
+        // ukuran bawaan lembar yang bukan bawaan Excel (mis. dari berkas asal) ditulis per kolom/baris
+        if (s.colW.def != SheetData.DEFAULT_COL_W) for (c in 0 until s.cols) widths[c] = SheetUnits.toChars(s.colW.def)
+        for ((c, w) in s.colW.sizes) widths[c] = SheetUnits.toChars(w)
         val heights = HashMap<Int, Float>()
-        for ((r, h) in s.rowH.sizes) heights[r] = h / SheetData.DP_PER_PT
+        if (s.rowH.def != SheetData.DEFAULT_ROW_H) for (r in s.rows.indices) heights[r] = SheetUnits.toPt(s.rowH.def)
+        for ((r, h) in s.rowH.sizes) heights[r] = SheetUnits.toPt(h)
         return XlsxWriter.Sheet(
             name, rows, emptySet(), s.cols,
             formulas = { r, c -> fx[key(r, c)] },
