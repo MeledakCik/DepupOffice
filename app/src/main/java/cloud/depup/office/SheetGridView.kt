@@ -91,7 +91,12 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
             return synchronized(faces) {
                 faces.getOrPut(file) {
                     try { Typeface.createFromAsset(ctx.assets, file) }
-                    catch (_: Exception) { Typeface.create(Typeface.SANS_SERIF, (if (bold) Typeface.BOLD else 0) or (if (italic) Typeface.ITALIC else 0)) }
+                    catch (_: Exception) {
+                        // gaya Typeface = salah satu konstanta (bukan gabungan flag) — lint WrongConstant
+                        Typeface.create(Typeface.SANS_SERIF, when {
+                            bold && italic -> Typeface.BOLD_ITALIC; bold -> Typeface.BOLD; italic -> Typeface.ITALIC; else -> Typeface.NORMAL
+                        })
+                    }
                 }
             }
         }
@@ -230,10 +235,8 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
         val c1 = colAt(offX + w - headW).coerceIn(0, cols - 1)
 
         mergesInView.clear()
-        if (r1 >= r0) {
-            val view = CellRange(r0, c0, r1, c1)
-            for (m in sh.merges) if (m.intersects(view)) mergesInView.add(m)
-        }
+        // tanpa objek baru per frame (lint DrawAllocation)
+        if (r1 >= r0) for (m in sh.merges) if (m.bottom >= r0 && m.top <= r1 && m.right >= c0 && m.left <= c1) mergesInView.add(m)
 
         canvas.save()
         canvas.clipRect(headW, headH, w, h)

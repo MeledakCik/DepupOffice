@@ -98,7 +98,9 @@ object PdfSave {
         for (n in 1 until size) {
             val o = offs[n]
             if (o == null) sb.append("0000000000 00001 f\r\n")
-            else sb.append(String.format("%010d %05d n\r\n", o, if (ctx.objs.containsKey(n) || n == encN) 0 else f.genOf(n)))
+            // Locale.ROOT: di HP berbahasa Arab/Persia/Bengali dsb. %d memakai digit lokal (٠١٢…) — tabel xref jadi
+            // tidak sah dan PDF hasil simpan tidak bisa dibuka aplikasi lain
+            else sb.append(String.format(java.util.Locale.ROOT, "%010d %05d n\r\n", o, if (ctx.objs.containsKey(n) || n == encN) 0 else f.genOf(n)))
             if (sb.length > 64000) { w.ascii(sb.toString()); sb.setLength(0) }
         }
         w.ascii(sb.toString())
