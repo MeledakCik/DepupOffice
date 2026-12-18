@@ -92,6 +92,24 @@ jobs:
         continue-on-error: true
         run: ./gradlew lintDebug --stacktrace
 
+      - name: Ringkasan lint
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET, collections
+          fs = glob.glob('app/build/reports/lint-results-debug.xml') + glob.glob('app/build/intermediates/lint_intermediate_text_report/**/*.xml', recursive=True)
+          print('files', fs)
+          if not fs: raise SystemExit
+          r = ET.parse(fs[0]).getroot(); c = collections.Counter()
+          for i in r.iter('issue'):
+              c[(i.get('severity'), i.get('id'))] += 1
+          for (sev, iid), n in sorted(c.items(), key=lambda x: (x[0][0] != 'Fatal', x[0][0] != 'Error', -x[1])): print(f'SUM {sev} {iid} {n}')
+          for i in r.iter('issue'):
+              if i.get('severity') in ('Fatal','Error') or i.get('category') in ('Correctness','Security'):
+                  loc = i.find('location'); f = loc.get('file','').split('/app/')[-1] if loc is not None else ''
+                  print(f"ISS {i.get('severity')} {i.get('id')} {f}:{loc.get('line') if loc is not None else ''} :: {i.get('message')[:220]}")
+          PY
+
       - name: Unggah laporan lint & test
         if: always()
         uses: actions/upload-artifact@v4
