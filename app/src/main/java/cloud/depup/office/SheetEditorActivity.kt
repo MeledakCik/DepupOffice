@@ -1132,7 +1132,7 @@ class SheetEditorActivity : AppCompatActivity() {
         return when (val v = valueOf(s, r, c)) {
             null -> ""
             // kode format asli berkas: mesin format yang sama dengan pratinjau
-            is Double -> if (code.isNotEmpty()) (try { XlsxHtml.format(v, code, false).first } catch (_: Exception) { fmtNum(v, fmt) }) else fmtNum(v, fmt)
+            is Double -> if (code.isNotEmpty()) (try { NumFmt.format(v, code, false).first } catch (_: Exception) { fmtNum(v, fmt) }) else fmtNum(v, fmt)
             is Boolean -> if (v) "TRUE" else "FALSE"
             else -> v.toString()
         }
