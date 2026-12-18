@@ -88,6 +88,19 @@ jobs:
       - name: Uji alat benchmark (Modul 16)
         run: python3 tools/perf/test_compare.py
 
+      - name: Android Lint (audit sementara)
+        continue-on-error: true
+        run: ./gradlew lintDebug --stacktrace
+
+      - name: Unggah laporan lint & test
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: audit-reports
+          path: |
+            app/build/reports/
+            app/build/test-results/
+
       - name: Check Play signing certificate
         if: startsWith(github.ref, 'refs/tags/')
         env:
