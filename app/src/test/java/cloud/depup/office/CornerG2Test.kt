@@ -23,9 +23,9 @@ class CornerG2Test {
         return arrayOf(doubleArrayOf(-1.0, 0.0), doubleArrayOf(-q, 0.0), doubleArrayOf(-m2, 0.0), doubleArrayOf(-m, -m))
     }
 
-    // cerminan terhadap garis bagi sudut: (x, y) -> (-y, -x), urutan dibalik
+    // cerminan terhadap garis bagi sudut (garis y = x di sudut ini): (x, y) -> (y, x), urutan dibalik
     private fun secondCubic(p: Array<DoubleArray>): Array<DoubleArray> =
-        Array(4) { i -> val s = p[3 - i]; doubleArrayOf(-s[1], -s[0]) }
+        Array(4) { i -> val s = p[3 - i]; doubleArrayOf(s[1], s[0]) }
 
     private fun point(p: Array<DoubleArray>, t: Double): DoubleArray {
         val a = (1 - t).pow(3); val b = 3 * (1 - t).pow(2) * t; val c = 3 * (1 - t) * t * t; val d = t.pow(3)
