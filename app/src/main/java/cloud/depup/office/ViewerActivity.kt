@@ -107,6 +107,12 @@ class ViewerActivity : AppCompatActivity() {
     companion object {
         /** Langsung buka dialog cetak (Simpan sebagai PDF) setelah dokumen Office selesai tampil. */
         const val EXTRA_AUTO_PRINT = "auto_print"
+        /** Jeda tanya "sudah selesai ditata?" ke halaman Office (lihat revealWhenReady). */
+        private const val OFFICE_READY_POLL_MS = 100L
+        /** Batas paling lama kerangka memuat menutupi dokumen Office yang sudah dimuat WebView. */
+        private const val OFFICE_REVEAL_MAX_MS = 20_000L
+        /** Setelah ini berhenti menanyai halaman (dokumen tak pernah melapor siap) — tidak memboroskan baterai. */
+        private const val OFFICE_READY_GIVE_UP_MS = 180_000L
     }
 
     /**
@@ -927,6 +933,7 @@ class ViewerActivity : AppCompatActivity() {
             if (parsed || isFinishing || isDestroyed) return@post
             preWeb = try { OfficeView.newWebView(this, kind) } catch (_: Throwable) { null }
         }
+        val startedAt = android.os.SystemClock.uptimeMillis()
         // tumpukan besar: dokumen bertingkat dalam (tabel di dalam tabel, grup shape) aman dari StackOverflow
         Thread(null, {
             val r = try { Result.success(OfficeView.render(this, uri, name, kind)) } catch (e: Throwable) { Result.failure(e) }
@@ -951,8 +958,11 @@ class ViewerActivity : AppCompatActivity() {
                         officeWeb = it
                         it.overScrollMode = View.OVER_SCROLL_NEVER
                         if (secure) { lockWeb(it); AiShield.apply(it) }
-                        holder.removeAllViews()
-                        holder.addView(it, FrameLayout.LayoutParams(MATCH, MATCH))
+                        // WebView dipasang DI BAWAH layar memuat: pemenggalan halaman (dokumen tebal bisa beberapa
+                        // detik) berjalan di balik kerangka yang bergerak, bukan sebagai layar kosong di depan pengguna.
+                        // Kerangka baru dilepas saat halaman melapor selesai ditata (lihat revealWhenReady).
+                        holder.addView(it, 0, FrameLayout.LayoutParams(MATCH, MATCH))
+                        revealWhenReady(it, holder, loading, doc.kind, startedAt)
                         // garis kemajuan baca yang sama dengan PDF, mengikuti posisi gulir dokumen
                         progLine?.visibility = View.VISIBLE
                         progFill?.scaleX = 0f
@@ -965,6 +975,53 @@ class ViewerActivity : AppCompatActivity() {
                 }.onFailure { e -> try { ready?.destroy() } catch (_: Throwable) {}; officeError(holder, uri, name, mime, stage, "Berkas tidak bisa ditampilkan", e) }
             }
         }, "office-render", 64L * 1024 * 1024).start()
+    }
+
+    /**
+     * Lepas kerangka memuat [shell] saat dokumen di [wv] selesai ditata — skrip halaman memberi tanda `data-ready` di
+     * <body> (Word: sesudah pemenggalan halaman; Excel/PowerPoint: sesudah font siap). Pertanyaan ke halaman ikut antre di
+     * belakang skrip tata letak, jadi jawabannya datang tepat saat halaman siap. Paling lambat [OFFICE_REVEAL_MAX_MS]
+     * kerangka tetap dilepas, supaya tidak ada keadaan yang menahan dokumen di balik kerangka selamanya.
+     * Bila "Pantau kelancaran" menyala, lama membuka & lama tata letak dicatat ke log performa (Modul 16).
+     */
+    private fun revealWhenReady(wv: android.webkit.WebView, holder: FrameLayout, shell: View, kind: String, startedAt: Long) {
+        var shown = false
+        var settled = false
+        // selama tertutup kerangka, isi WebView tidak dibacakan pembaca layar (yang terdengar: pesan memuat)
+        wv.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        fun show() {
+            if (shown) return
+            shown = true
+            wv.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+            if (shell.parent !== holder) return
+            if (Motion.on()) shell.animate().alpha(0f).setDuration(Motion.FAST).withEndAction { holder.removeView(shell) }.start()
+            else holder.removeView(shell)
+        }
+        val probe = "(function(){var b=document.body;return b&&b.getAttribute('data-ready')=='1'?" +
+            "((b.getAttribute('data-layout-ms')||'-1')+' '+(b.getAttribute('data-pages')||'0')):''})()"
+        // Tanya terus sampai halaman siap — juga SESUDAH jaring pengaman membuka kerangka, supaya lama membuka tetap
+        // tercatat untuk dokumen yang sangat berat; berhenti bila layar ditutup atau setelah [OFFICE_READY_GIVE_UP_MS].
+        val poll = object : Runnable {
+            override fun run() {
+                if (settled || isFinishing || isDestroyed || officeWeb !== wv) return
+                if (android.os.SystemClock.uptimeMillis() - startedAt > OFFICE_READY_GIVE_UP_MS) { settled = true; show(); return }
+                try {
+                    wv.evaluateJavascript(probe) { v ->
+                        if (settled) return@evaluateJavascript
+                        val s = v?.trim()?.removeSurrounding("\"").orEmpty()
+                        if (s.isNotEmpty() && s != "null") {
+                            settled = true
+                            val p = s.split(' ')
+                            PerfLog.officeOpen(this@ViewerActivity, kind, android.os.SystemClock.uptimeMillis() - startedAt,
+                                p.getOrNull(0)?.toLongOrNull() ?: -1L, p.getOrNull(1)?.toIntOrNull() ?: 0)
+                            show()
+                        } else wv.postDelayed(this, OFFICE_READY_POLL_MS)
+                    }
+                } catch (_: Throwable) { settled = true; show() }
+            }
+        }
+        wv.postDelayed(poll, OFFICE_READY_POLL_MS)
+        holder.postDelayed({ show() }, OFFICE_REVEAL_MAX_MS)
     }
 
     /** Kegagalan ditampilkan jelas (dengan nama error) — bukan diam-diam jatuh ke pratinjau teks yang tanpa tabel. */

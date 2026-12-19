@@ -304,7 +304,9 @@ class SheetEditorActivity : AppCompatActivity() {
             } catch (_: Throwable) { book = null }
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
-                sourceName = Files.baseName(name)
+                // salinan cache dari penampil bernama "open_<nama>" — judul & nama simpan memakai nama ASLI
+                // (sama seperti editor dokumen), bukan "open_laporan"
+                sourceName = Files.baseName(name).removePrefix("open_").ifBlank { null }
                 val got = book
                 val title = if (!got.isNullOrEmpty()) {
                     sheets.clear(); sheets.addAll(got)

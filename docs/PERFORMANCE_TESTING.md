@@ -8,7 +8,7 @@ Angka di bawah adalah **ambang usulan**, bukan hasil ukur — kalibrasi dari bas
 | Alat | Untuk | Tempat |
 |---|---|---|
 | Setelan → **Pantau kelancaran** | Pil langsung: Hz, p95 frame vs anggaran, % telat, latensi input p50/p95, heap/native, status daya | aplikasi |
-| Setelan → **Ekspor log performa** | CSV satu baris per layar yang ditinggalkan (`sesi_layar`) + `startup_dingin` / `startup_hangat` | aplikasi |
+| Setelan → **Ekspor log performa** | CSV satu baris per layar yang ditinggalkan (`sesi_layar`) + `startup_dingin` / `startup_hangat` + `buka_docx`/`buka_xlsx`/`buka_pptx` (mulai mengurai → isi siap tampil) + `tata_letak_docx` (pemenggalan halaman di WebView; kolom `layar` memuat jumlah halaman, mis. `ViewerActivity:500hal`) | aplikasi |
 | `tools/perf/make_fixtures.py` | Fixture sintetis deterministik: Word 10/100/500 halaman, Excel 5.000 baris + rumus, `manifest.json` (SHA-256) | repo |
 | `tools/perf/compare.py` | Bandingkan dua CSV: median, p95, regresi %, tandai > 10 % (kode keluar 1 = gagal gate) | repo |
 | Perfetto / Android Studio Profiler | Trace penyebab (bagian `depup:work`, `depup:draft`, `depup:thumb`) & heap | Android Studio |
@@ -34,7 +34,7 @@ yang lebih panjang, tinggalkan layar tepat setelah bagian yang diukur.
 |---|---|---|
 | Startup dingin | Tutup paksa → buka (×10) | Beranda lengkap, "Baru dibuka" benar |
 | Startup hangat | Kembali ke Home → buka lagi (×10) | Tab & posisi gulir tetap |
-| Dokumen besar | Buka `doc_500.docx` → gulir cepat 30 dtk → keluar | Halaman 500 & tabel terakhir tampil |
+| Dokumen besar | Buka `doc_500.docx` → gulir cepat 30 dtk → keluar | Halaman 500 & tabel terakhir tampil; `buka_docx` & `tata_letak_docx` (500hal) tercatat, kerangka memuat tampil sampai halaman siap (tanpa layar kosong) |
 | Mengetik | `doc_100.docx`, ketik 1 paragraf, Simpan | Isi tersimpan identik setelah dibuka ulang |
 | Spreadsheet | `sheet_formula.xlsx`, ubah C2 → keluar | F2 & jumlah F5002 ikut berubah benar |
 | Ekspor | `doc_100.docx` → PDF | PDF terbuka, 100+ halaman, sumber utuh |

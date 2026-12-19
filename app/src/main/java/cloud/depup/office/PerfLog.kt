@@ -68,6 +68,24 @@ object PerfLog {
 
     fun now(): String = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", java.util.Locale.ROOT).format(java.util.Date())
 
+    // ------------------------------------------------------------------ membuka dokumen Office
+
+    /**
+     * Satu baris `buka_<jenis>`: mulai mengurai → isi siap tampil (sudah ditata), dan untuk Word satu baris
+     * `tata_letak_docx`: lama pemenggalan halaman di WebView. Kolom layar memuat jumlah halaman (mis.
+     * "ViewerActivity:500hal") agar dokumen beda ukuran tidak dibandingkan satu sama lain. Tanpa nama/isi berkas.
+     */
+    fun officeOpen(a: android.app.Activity, kind: String, totalMs: Long, layoutMs: Long, pages: Int) {
+        if (!FrameStats.on || totalMs < 0) return
+        val hz = try { (if (android.os.Build.VERSION.SDK_INT >= 30) a.display else @Suppress("DEPRECATION") a.windowManager.defaultDisplay)?.refreshRate ?: 60f } catch (_: Throwable) { 60f }
+        val layar = if (pages > 0) "ViewerActivity:${pages}hal" else "ViewerActivity"
+        val (daya, termal, batt) = conditions(a)
+        append(a, listOf(now(), BuildConfig.VERSION_NAME, BuildConfig.GIT_SHA, "buka_$kind", layar, hz.toInt(),
+            1, totalMs.toFloat(), totalMs.toFloat(), totalMs.toFloat(), null, null, null, null, null, daya, termal, batt, null))
+        if (layoutMs >= 0) append(a, listOf(now(), BuildConfig.VERSION_NAME, BuildConfig.GIT_SHA, "tata_letak_$kind", layar, hz.toInt(),
+            1, layoutMs.toFloat(), layoutMs.toFloat(), layoutMs.toFloat(), null, null, null, null, null, daya, termal, batt, null))
+    }
+
     // ------------------------------------------------------------------ startup
 
     /** Pasang pengamat frame pertama Beranda (sekali). Murah: satu OnDrawListener yang langsung dilepas. */

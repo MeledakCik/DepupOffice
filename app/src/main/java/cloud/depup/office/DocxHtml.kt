@@ -1417,6 +1417,12 @@ function newPage(si,firstOfSect){
 function overflow(rec){var c=rec.c;var last=c.lastElementChild;if(!last)return false;
  var cb=c.getBoundingClientRect().bottom;var lb=last.getBoundingClientRect().bottom+parseFloat(getComputedStyle(last).marginBottom||0)*0;return lb>cb+1;}
 var blocks=[];for(var i=0;i<flow.children.length;i++)blocks.push(flow.children[i]);
+// Wadah #flow (tersembunyi, berisi SEMUA blok yang belum dipasang) dilepas dari dokumen sebelum pemenggalan. Dulu ia
+// tetap terpasang: tiap blok yang dipindah ke halaman membuat seluruh sisa #flow ditata ulang pada pengukuran
+// berikutnya — kuadratik terhadap jumlah blok (dokumen 500 halaman: lebih dari 20 detik di HP uji). Blok hanya diukur
+// SETELAH dipasang ke halaman, jadi hasil pemenggalan tetap sama persis. Disimpan di window agar jalur cadangan bisa
+// menampilkannya bila tata letak gagal total.
+window.__flowEl=flow;if(flow.parentNode)flow.parentNode.removeChild(flow);
 // lebar sementara supaya tab dihitung pada lebar kolom yang benar
 var cur=null,curS=-1;
 // Tabel panjang dipasang BERTAHAP: baris yang belum dipasang disimpan di t.__more dan ditambahkan per CH baris selama
@@ -1496,15 +1502,19 @@ pages.forEach(function(rec,i){try{var s=SECTS[rec.s];
  }
  }catch(err){if(window.console)console.log('page: '+err);}
 });
-flow.parentNode.removeChild(flow);
+window.__flowEl=null;
+document.body.setAttribute('data-pages',String(N));
 document.body.setAttribute('data-ready','1');
 }
 // tunggu font pengganti termuat dulu: ukuran teks menentukan tab & pemenggalan halaman
 (function(){var done=false;function go(){if(done)return;done=true;
+ // lama pemenggalan (ms) dicatat di <body data-layout-ms> — dibaca penampil untuk log performa (Modul 16)
+ var t0=Date.now();
  try{__layout();}catch(err){
   // tata letak gagal total: tampilkan isi apa adanya (tetap lengkap dengan tabel), jangan sampai kosong
-  var f=document.getElementById('flow');if(f){f.style.cssText='position:static;visibility:visible;background:#fff;padding:24px;margin:8px auto;max-width:900px';}
-  document.body.setAttribute('data-ready','1');if(window.console)console.log('layout gagal: '+err);}}
+  var f=document.getElementById('flow')||window.__flowEl;if(f){if(!f.parentNode)document.body.appendChild(f);f.style.cssText='position:static;visibility:visible;background:#fff;padding:24px;margin:8px auto;max-width:900px';}
+  document.body.setAttribute('data-ready','1');if(window.console)console.log('layout gagal: '+err);}
+ document.body.setAttribute('data-layout-ms',String(Date.now()-t0));}
  if(document.fonts&&document.fonts.ready){document.fonts.ready.then(go);setTimeout(go,2500);}else go();})();
 """
 }
