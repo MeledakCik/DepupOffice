@@ -675,6 +675,28 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
         override fun onScale(d: ScaleGestureDetector): Boolean { setZoom(zoom * d.scaleFactor, d.focusX, d.focusY); return true }
     }).apply { isQuickScaleEnabled = false }   // ketuk-ganda tetap = sunting sel
 
+    /**
+     * Roda mouse / trackpad (keyboard + mouse, DeX, Chromebook, cermin layar): gulir lembar seperti di Excel —
+     * roda = turun/naik, Shift+roda atau geser mendatar = kiri/kanan, Ctrl+roda = zoom di titik penunjuk.
+     * Sebelumnya lembar diam saja saat roda diputar.
+     */
+    override fun onGenericMotionEvent(e: MotionEvent): Boolean {
+        if (e.actionMasked != MotionEvent.ACTION_SCROLL || !e.isFromSource(android.view.InputDevice.SOURCE_CLASS_POINTER)) return super.onGenericMotionEvent(e)
+        val v = e.getAxisValue(MotionEvent.AXIS_VSCROLL)
+        val h = e.getAxisValue(MotionEvent.AXIS_HSCROLL)
+        if (v == 0f && h == 0f) return super.onGenericMotionEvent(e)
+        if (e.metaState and android.view.KeyEvent.META_CTRL_ON != 0) {
+            if (v != 0f) setZoom(zoom * (if (v > 0f) 1.1f else 1f / 1.1f), e.x, e.y)
+            return true
+        }
+        val vc = ViewConfiguration.get(context)
+        scroller.forceFinished(true)
+        if (e.metaState and android.view.KeyEvent.META_SHIFT_ON != 0 && h == 0f) offX -= v * vc.scaledHorizontalScrollFactor
+        else { offY -= v * vc.scaledVerticalScrollFactor; offX += h * vc.scaledHorizontalScrollFactor }
+        clamp(); invalidate()
+        return true
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (e.actionMasked == MotionEvent.ACTION_DOWN) pinched = false
