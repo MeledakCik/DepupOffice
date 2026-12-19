@@ -256,41 +256,178 @@ fun Context.toast(s: String) {
     if (act != null) GlassToast.show(act, s) else Toast.makeText(this, s, Toast.LENGTH_LONG).show()
 }
 
-/** Bentuk rounded-rect. [strokeColor]/[strokeDp] menggambar garis tepi bila diisi. */
+/**
+ * Bentuk bersudut membulat. [strokeColor]/[strokeDp] menggambar garis tepi bila diisi. Sudutnya kontinu G2
+ * (lihat [Corner]) — tetap sebuah GradientDrawable, jadi pemanggil yang mengubah warna/garis tepinya tidak berubah.
+ */
 fun Context.shape(color: Int, radiusDp: Int = 16, strokeColor: Int = 0, strokeDp: Int = 0): GradientDrawable =
-    GradientDrawable().apply {
+    G2Drawable().apply {
         setColor(color)
         cornerRadius = dp(radiusDp).toFloat()
         if (strokeDp > 0 && strokeColor != 0) setStroke(dp(strokeDp), strokeColor)
     }
 
 /**
- * Sudut "kontinu" seperti ikon & kartu Apple: lengkungnya mulai lebih awal dan menyatu halus ke sisi lurus
- * (tidak ada sambungan tajam antara busur dan garis seperti rounded-rect biasa). Koefisien mengikuti kurva
- * UIBezierPath(roundedRect:) iOS. Bila radius terlalu besar untuk ukurannya (bentuk pil), dipakai busur biasa.
+ * Sudut kontinu G2 untuk seluruh UI. Rounded-rect biasa menyambung garis lurus (kelengkungan 0) langsung ke busur
+ * lingkaran (kelengkungan 1/r): posisi & arah tangen sama (G1), tetapi kelengkungan meloncat — pantulan cahaya &
+ * tepi kaca tampak "patah" di sambungan. Di sini tiap sudut adalah seperempat superelips |x|ⁿ+|y|ⁿ = aⁿ:
+ *  - kelengkungan tepat 0 di kedua ujung (n > 2) → menyambung G2 ke sisi lurus;
+ *  - dua kubik Bézier simetris terhadap garis bagi sudut → posisi, tangen & kelengkungan sama di tengah (G2);
+ *  - kelengkungan di tengah = kelengkungan superelips eksak, galat bentuk < 0,1 % dari a;
+ *  - shader kaca (LiquidGlass) memakai rumus yang sama, jadi tepi lukisan, garis luar & kaca berimpit.
+ * Ukuran: lengkung mulai K·r dari sudut (seperti sudut kontinu iOS) dengan kedalaman di garis bagi = lingkaran r.
+ * Bentuk pil (r ≥ setengah sisi pendek) memakai n lebih kecil supaya ujungnya tetap bulat — tetap G2.
  */
-fun android.graphics.Path.addContinuousRect(l: Float, t: Float, r: Float, b: Float, radius: Float) {
-    val w = r - l; val h = b - t
-    val k = 1.52866f
-    if (radius <= 0f) { addRect(l, t, r, b, android.graphics.Path.Direction.CW); return }
-    if (radius * k * 2f > minOf(w, h)) { val rr = minOf(radius, w / 2f, h / 2f); addRoundRect(l, t, r, b, rr, rr, android.graphics.Path.Direction.CW); return }
-    val rad = radius
-    // titik P(a, c) di sekitar sudut O: mundur a·r dari sudut di sisi masuk, maju c·r di sisi keluar
-    fun corner(ox: Float, oy: Float, ix: Float, iy: Float, jx: Float, jy: Float, first: Boolean) {
-        fun px(a: Float, c: Float) = ox - a * rad * ix + c * rad * jx
-        fun py(a: Float, c: Float) = oy - a * rad * iy + c * rad * jy
-        if (first) moveTo(px(k, 0f), py(k, 0f)) else lineTo(px(k, 0f), py(k, 0f))
-        cubicTo(px(1.08849f, 0f), py(1.08849f, 0f), px(0.86840f, 0f), py(0.86840f, 0f), px(0.66993f, 0.06549f), py(0.66993f, 0.06549f))
-        lineTo(px(0.63149f, 0.07491f), py(0.63149f, 0.07491f))
-        cubicTo(px(0.37282f, 0.16906f), py(0.37282f, 0.16906f), px(0.16906f, 0.37282f), py(0.16906f, 0.37282f), px(0.07491f, 0.63149f), py(0.07491f, 0.63149f))
-        lineTo(px(0.06549f, 0.66993f), py(0.06549f, 0.66993f))
-        cubicTo(px(0f, 0.86840f), py(0f, 0.86840f), px(0f, 1.08849f), py(0f, 1.08849f), px(0f, k), py(0f, k))
+object Corner {
+    const val K = 1.52866f
+    const val N_FULL = 3.28f
+    const val N_PILL = 2.4f
+
+    /** Panjang lengkung a (px) di tiap sisi untuk radius [r] pada kotak [w]×[h]. */
+    fun size(r: Float, w: Float, h: Float): Float = if (r <= 0f) 0f else minOf(r * K, w / 2f, h / 2f).coerceAtLeast(0f)
+
+    /** Eksponen superelips: penuh bila ruangnya cukup, menurun ke [N_PILL] saat sudut dibatasi ukuran (pil). */
+    fun exponent(r: Float, a: Float): Float {
+        if (r <= 0f) return N_FULL
+        val f = a / (r * K)
+        val t = ((f - 1f / K) / (1f - 1f / K)).coerceIn(0f, 1f)
+        return N_PILL + (N_FULL - N_PILL) * t
     }
-    corner(r, t, 1f, 0f, 0f, 1f, true)     // kanan atas
-    corner(r, b, 0f, 1f, -1f, 0f, false)   // kanan bawah
-    corner(l, b, -1f, 0f, 0f, -1f, false)  // kiri bawah
-    corner(l, t, 0f, -1f, 1f, 0f, false)   // kiri atas
+
+    /**
+     * Titik kendali satu sudut dalam satuan a: [0] = q (P1, di sisi), [1] = 2m (P2, di sisi), [2] = m (titik tengah
+     * di garis bagi). P0, P1, P2 segaris di sisi → kelengkungan 0 di P0. q dipilih supaya kelengkungan di titik
+     * tengah = kelengkungan superelips: κ = (n−1)/(√2·t), t = 2^(−1/n).
+     */
+    fun ctrl(n: Float): FloatArray {
+        val t = Math.pow(2.0, -1.0 / n).toFloat()
+        val m = 1f - t
+        val q = 2f * m + 3f * m * m * (n - 1f) / t
+        return floatArrayOf(q, 2f * m, m)
+    }
+}
+
+/**
+ * Tambahkan satu sudut G2: [ox],[oy] = titik sudut; ([ux],[uy]) = arah sisi masuk (menuju sudut);
+ * ([vx],[vy]) = arah sisi keluar (menjauhi sudut); [a] = panjang lengkung di tiap sisi.
+ */
+private fun android.graphics.Path.g2Corner(ox: Float, oy: Float, ux: Float, uy: Float, vx: Float, vy: Float, a: Float, n: Float) {
+    if (a <= 0f) { lineTo(ox, oy); return }
+    val c = Corner.ctrl(n)
+    val q = c[0] * a; val m2 = c[1] * a; val m = c[2] * a
+    lineTo(ox - a * ux, oy - a * uy)
+    cubicTo(ox - q * ux, oy - q * uy, ox - m2 * ux, oy - m2 * uy, ox - m * ux + m * vx, oy - m * uy + m * vy)
+    cubicTo(ox + m2 * vx, oy + m2 * vy, ox + q * vx, oy + q * vy, ox + a * vx, oy + a * vy)
+}
+
+/** Rounded-rect bersudut kontinu G2 (searah jarum jam), satu radius untuk keempat sudut. */
+fun android.graphics.Path.addContinuousRect(l: Float, t: Float, r: Float, b: Float, radius: Float) =
+    addContinuousRect(l, t, r, b, radius, radius, radius, radius)
+
+/** Versi per sudut: kiri-atas, kanan-atas, kanan-bawah, kiri-bawah. */
+fun android.graphics.Path.addContinuousRect(l: Float, t: Float, r: Float, b: Float, tl: Float, tr: Float, br: Float, bl: Float) {
+    val w = r - l; val h = b - t
+    if (w <= 0f || h <= 0f) return
+    if (tl <= 0f && tr <= 0f && br <= 0f && bl <= 0f) { addRect(l, t, r, b, android.graphics.Path.Direction.CW); return }
+    val aTl = Corner.size(tl, w, h); val aTr = Corner.size(tr, w, h); val aBr = Corner.size(br, w, h); val aBl = Corner.size(bl, w, h)
+    moveTo(l + aTl, t)
+    g2Corner(r, t, 1f, 0f, 0f, 1f, aTr, Corner.exponent(tr, aTr))     // kanan atas
+    g2Corner(r, b, 0f, 1f, -1f, 0f, aBr, Corner.exponent(br, aBr))    // kanan bawah
+    g2Corner(l, b, -1f, 0f, 0f, -1f, aBl, Corner.exponent(bl, aBl))   // kiri bawah
+    g2Corner(l, t, 0f, -1f, 1f, 0f, aTl, Corner.exponent(tl, aTl))    // kiri atas
     close()
+}
+
+/** Jalur kerja bersama untuk [drawContinuousRect] — hanya dipakai di utas UI/render yang sama. */
+private val g2Scratch by lazy { android.graphics.Path() }
+
+/**
+ * Pengganti drawRoundRect bersudut G2. Sudut sangat kecil (< 2 px) tak terbedakan dari busur biasa dan
+ * tetap memakai drawRoundRect (lebih murah).
+ */
+fun Canvas.drawContinuousRect(l: Float, t: Float, r: Float, b: Float, radius: Float, paint: Paint) {
+    if (radius * Corner.K < 2f) { drawRoundRect(l, t, r, b, radius, radius, paint); return }
+    g2Scratch.rewind(); g2Scratch.addContinuousRect(l, t, r, b, radius); drawPath(g2Scratch, paint)
+}
+
+fun Canvas.drawContinuousRect(rect: RectF, radius: Float, paint: Paint) = drawContinuousRect(rect.left, rect.top, rect.right, rect.bottom, radius, paint)
+
+/**
+ * Garis luar bersudut G2 untuk bayangan/potongan. Bentuk jalur hanya dipakai untuk memotong mulai Android 13
+ * ([clip]); di bawahnya rounded-rect biasa (bayangan tetap jalur sejak Android 11).
+ */
+fun android.graphics.Outline.setContinuousRect(l: Int, t: Int, r: Int, b: Int, radius: Float, clip: Boolean = false) {
+    if (radius <= 0f || Build.VERSION.SDK_INT < 30 || (clip && Build.VERSION.SDK_INT < 33)) { setRoundRect(l, t, r, b, radius); return }
+    val p = android.graphics.Path(); p.addContinuousRect(l.toFloat(), t.toFloat(), r.toFloat(), b.toFloat(), radius)
+    setPath(p)
+}
+
+/**
+ * GradientDrawable bersudut G2. Warna (termasuk ColorStateList), garis tepi, alfa & color filter tetap diatur
+ * lewat API GradientDrawable biasa; hanya bentuk persegi berwarna rata yang digambar ulang — gradien, garis
+ * putus-putus & oval memakai gambar bawaan.
+ */
+open class G2Drawable : GradientDrawable() {
+    private var rad = 0f
+    private var radii: FloatArray? = null
+    private var strokeW = 0
+    private var strokeC: ColorStateList? = null
+    private var dashed = false
+    private var paint: Paint? = null
+    private var path: android.graphics.Path? = null
+    private val pathFor = android.graphics.Rect()
+    private val rect = RectF()
+
+    override fun setCornerRadius(radius: Float) { super.setCornerRadius(radius); rad = radius; radii = null; pathFor.setEmpty() }
+    override fun setCornerRadii(radii: FloatArray?) { super.setCornerRadii(radii); this.radii = radii?.copyOf(); pathFor.setEmpty() }
+    override fun setStroke(width: Int, color: Int) { super.setStroke(width, color); strokeW = width; strokeC = ColorStateList.valueOf(color); dashed = false; pathFor.setEmpty() }
+    override fun setStroke(width: Int, colorStateList: ColorStateList?) { super.setStroke(width, colorStateList); strokeW = width; strokeC = colorStateList; dashed = false; pathFor.setEmpty() }
+    override fun setStroke(width: Int, color: Int, dashWidth: Float, dashGap: Float) { super.setStroke(width, color, dashWidth, dashGap); strokeW = width; strokeC = ColorStateList.valueOf(color); dashed = dashWidth > 0f; pathFor.setEmpty() }
+    override fun setStroke(width: Int, colorStateList: ColorStateList?, dashWidth: Float, dashGap: Float) { super.setStroke(width, colorStateList, dashWidth, dashGap); strokeW = width; strokeC = colorStateList; dashed = dashWidth > 0f; pathFor.setEmpty() }
+
+    private fun g2(): Boolean = shape == RECTANGLE && colors == null && !dashed && (rad > 0f || radii?.any { it > 0f } == true)
+
+    private fun buildPath(): android.graphics.Path {
+        val p = path ?: android.graphics.Path().also { path = it }
+        if (pathFor != bounds) {
+            pathFor.set(bounds)
+            val half = strokeW / 2f
+            rect.set(bounds); rect.inset(half, half)
+            p.rewind()
+            val rr = radii
+            if (rr != null && rr.size >= 8) p.addContinuousRect(rect.left, rect.top, rect.right, rect.bottom, rr[0], rr[2], rr[4], rr[6])
+            else p.addContinuousRect(rect.left, rect.top, rect.right, rect.bottom, rad)
+        }
+        return p
+    }
+
+    private fun withAlpha(c: Int): Int = Color.argb(Color.alpha(c) * alpha / 255, Color.red(c), Color.green(c), Color.blue(c))
+
+    override fun draw(canvas: Canvas) {
+        if (!g2()) { super.draw(canvas); return }
+        if (bounds.isEmpty) return
+        val p = buildPath()
+        val pt = paint ?: Paint(Paint.ANTI_ALIAS_FLAG).also { paint = it }
+        pt.colorFilter = colorFilter
+        color?.let { csl ->
+            pt.style = Paint.Style.FILL
+            pt.color = withAlpha(csl.getColorForState(state, csl.defaultColor))
+            if (Color.alpha(pt.color) > 0) canvas.drawPath(p, pt)
+        }
+        val sc = strokeC
+        if (strokeW > 0 && sc != null) {
+            pt.style = Paint.Style.STROKE; pt.strokeWidth = strokeW.toFloat()
+            pt.color = withAlpha(sc.getColorForState(state, sc.defaultColor))
+            if (Color.alpha(pt.color) > 0) canvas.drawPath(p, pt)
+        }
+    }
+
+    override fun getOutline(outline: android.graphics.Outline) {
+        // jalur garis luar baru bisa MEMOTONG isi (clipToOutline) mulai Android 13; di bawahnya rounded-rect biasa
+        if (!g2() || Build.VERSION.SDK_INT < 33 || bounds.isEmpty) { super.getOutline(outline); return }
+        outline.setPath(buildPath())
+        outline.alpha = alpha / 255f
+    }
 }
 
 /** Isian bersudut kontinu: warna rata atau gradien atas→bawah ([color2]), garis tepi opsional. */
@@ -316,7 +453,8 @@ class SquircleDrawable(
         }
     }
     override fun getOutline(outline: android.graphics.Outline) {
-        if (Build.VERSION.SDK_INT >= 30) outline.setPath(path) else outline.setRoundRect(bounds, radiusPx)
+        // jalur hanya bisa memotong isi (clipToOutline) mulai Android 13
+        if (Build.VERSION.SDK_INT >= 33) outline.setPath(path) else outline.setRoundRect(bounds, radiusPx)
     }
     override fun setAlpha(alpha: Int) {}
     override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) {}
@@ -407,7 +545,7 @@ fun View.floating(radiusDp: Int) {
     outlineProvider = object : android.view.ViewOutlineProvider() {
         override fun getOutline(view: View, outline: android.graphics.Outline) {
             if (view.width <= 0 || view.height <= 0) return
-            outline.setRoundRect(0, 0, view.width, view.height, minOf(ctx.dp(radiusDp).toFloat(), view.height / 2f))
+            outline.setContinuousRect(0, 0, view.width, view.height, minOf(ctx.dp(radiusDp).toFloat(), view.height / 2f))
         }
     }
     elevation = ctx.dp(10).toFloat()
@@ -420,7 +558,7 @@ fun View.elevate(radiusDp: Int, elevationDp: Float = 3f, tint: Int = C.TEXT) {
     outlineProvider = object : android.view.ViewOutlineProvider() {
         override fun getOutline(view: View, outline: android.graphics.Outline) {
             if (view.width <= 0 || view.height <= 0) return
-            outline.setRoundRect(0, 0, view.width, view.height, ctx.dp(radiusDp).toFloat())
+            outline.setContinuousRect(0, 0, view.width, view.height, ctx.dp(radiusDp).toFloat())
         }
     }
     clipToOutline = false
@@ -874,10 +1012,10 @@ class ScanFrameView(ctx: Context) : View(ctx) {
         val w = width.toFloat(); val h = height.toFloat()
         val pw = w * 0.34f; val ph = h * 0.74f
         val pl = (w - pw) / 2f; val pt = (h - ph) / 2f
-        c.drawRoundRect(pl, pt, pl + pw, pt + ph, dp(4).toFloat(), dp(4).toFloat(), paper)
+        c.drawContinuousRect(pl, pt, pl + pw, pt + ph, dp(4).toFloat(), paper)
         for (i in 0..4) {
             val y = pt + ph * (0.16f + i * 0.16f)
-            c.drawRoundRect(pl + pw * 0.12f, y, pl + pw * (if (i % 2 == 0) 0.88f else 0.62f), y + dp(3), dp(2).toFloat(), dp(2).toFloat(), ink)
+            c.drawContinuousRect(pl + pw * 0.12f, y, pl + pw * (if (i % 2 == 0) 0.88f else 0.62f), y + dp(3), dp(2).toFloat(), ink)
         }
         val m = dp(10).toFloat(); val L = dp(20).toFloat()
         val x1 = pl - m; val y1 = pt - m; val x2 = pl + pw + m; val y2 = pt + ph + m
@@ -1123,7 +1261,7 @@ fun AppCompatActivity.sheet(build: (body: LinearLayout, dismiss: () -> Unit) -> 
     d.requestWindowFeature(Window.FEATURE_NO_TITLE)
     val body = vbox(0)
     val r = dp(24).toFloat()
-    body.background = GradientDrawable().apply {
+    body.background = G2Drawable().apply {
         setColor(if (C.dark) 0xFF121214.toInt() else C.BG)   // lembar di atas halaman: kartu abu di dalamnya tetap terlihat
         cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
     }
@@ -1482,13 +1620,13 @@ private class SkeletonPage(ctx: Context, private val kind: Int) : View(ctx) {
     override fun onDetachedFromWindow() { pulse?.cancel(); pulse = null; super.onDetachedFromWindow() }
 
     private fun line(c: Canvas, x: Float, y: Float, w: Float, th: Float) {
-        r.set(x, y, x + w, y + th); c.drawRoundRect(r, th / 2f, th / 2f, bar)
+        r.set(x, y, x + w, y + th); c.drawContinuousRect(r, th / 2f, bar)
     }
 
     override fun onDraw(c: Canvas) {
         val w = width.toFloat(); val h = height.toFloat()
         val rad = context.dp(10).toFloat()
-        r.set(0f, 0f, w, h); c.drawRoundRect(r, rad, rad, paper)
+        r.set(0f, 0f, w, h); c.drawContinuousRect(r, rad, paper)
         bar.alpha = (255 * (0.35f + 0.65f * k)).toInt()
         val pad = w * 0.1f
         val th = maxOf(context.dp(6).toFloat(), w * 0.028f)
@@ -1505,7 +1643,7 @@ private class SkeletonPage(ctx: Context, private val kind: Int) : View(ctx) {
                 var y = pad
                 line(c, pad, y, w * 0.5f, th * 1.5f); y += th * 4f
                 if (kind == SHELL_PDF) {
-                    r.set(pad, y, w - pad, y + h * 0.28f); c.drawRoundRect(r, th, th, bar); y += h * 0.28f + th * 3f
+                    r.set(pad, y, w - pad, y + h * 0.28f); c.drawContinuousRect(r, th, bar); y += h * 0.28f + th * 3f
                 }
                 var i = 0
                 while (y + th < h - pad) {

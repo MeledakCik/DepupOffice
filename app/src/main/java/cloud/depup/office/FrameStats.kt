@@ -111,7 +111,7 @@ object FrameStats : Application.ActivityLifecycleCallbacks {
             textSize = 11f
             setTextColor(0xFFFFFFFF.toInt())
             typeface = android.graphics.Typeface.MONOSPACE
-            background = android.graphics.drawable.GradientDrawable().apply { cornerRadius = a.dp(10).toFloat(); setColor(0xB3000000.toInt()) }
+            background = G2Drawable().apply { cornerRadius = a.dp(10).toFloat(); setColor(0xB3000000.toInt()) }
             setPadding(a.dp(8), a.dp(4), a.dp(8), a.dp(4))
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             isClickable = false; isFocusable = false

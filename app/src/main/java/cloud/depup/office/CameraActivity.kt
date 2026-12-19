@@ -902,7 +902,7 @@ class CameraActivity : AppCompatActivity(), FullBleed {
                 val s = maxOf(vw / bm.width, vh / bm.height)
                 val dw = bm.width * s; val dh = bm.height * s
                 dst.set((vw - dw) / 2f, (vh - dh) / 2f, (vw + dw) / 2f, (vh + dh) / 2f)
-                path.reset(); path.addRoundRect(0f, 0f, vw, vh, radius, radius, android.graphics.Path.Direction.CW)
+                path.reset(); path.addContinuousRect(0f, 0f, vw, vh, radius)
                 c.save(); c.clipPath(path); c.drawBitmap(bm, src, dst, p); c.restore()
             }
         }.apply { isClickable = false; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO; elevation = dp(6).toFloat() }

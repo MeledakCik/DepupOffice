@@ -211,7 +211,7 @@ class VoiceReaderManager(private val context: Context) : TextToSpeech.OnInitList
                 textSize = 13f
                 setTextColor(C.MUTED)
                 setPadding(dp(activity, 12), dp(activity, 12), dp(activity, 12), dp(activity, 12))
-                background = GradientDrawable().apply {
+                background = G2Drawable().apply {
                     setColor(C.SURFACE2)
                     cornerRadius = dp(activity, 8).toFloat()
                 }
@@ -240,7 +240,7 @@ class VoiceReaderManager(private val context: Context) : TextToSpeech.OnInitList
                     textSize = 13f
                     setPadding(dp(activity, 8), dp(activity, 4), dp(activity, 8), dp(activity, 4))
                     setTextColor(if (rate == currentRate) C.ON_PRIMARY else C.TEXT)
-                    background = GradientDrawable().apply {
+                    background = G2Drawable().apply {
                         setColor(if (rate == currentRate) C.PRIMARY else C.SURFACE2)
                         cornerRadius = dp(activity, 6).toFloat()
                     }
@@ -296,7 +296,7 @@ class VoiceReaderManager(private val context: Context) : TextToSpeech.OnInitList
                 text = "Indonesia"
                 textSize = 12f
                 setPadding(dp(activity, 10), dp(activity, 4), dp(activity, 10), dp(activity, 4))
-                background = GradientDrawable().apply { cornerRadius = dp(activity, 6).toFloat() }
+                background = G2Drawable().apply { cornerRadius = dp(activity, 6).toFloat() }
                 setOnClickListener {
                     selectedLocale = Locale("id", "ID")
                     reader.setLanguage(selectedLocale)
@@ -307,7 +307,7 @@ class VoiceReaderManager(private val context: Context) : TextToSpeech.OnInitList
                 text = "English"
                 textSize = 12f
                 setPadding(dp(activity, 10), dp(activity, 4), dp(activity, 10), dp(activity, 4))
-                background = GradientDrawable().apply { cornerRadius = dp(activity, 6).toFloat() }
+                background = G2Drawable().apply { cornerRadius = dp(activity, 6).toFloat() }
                 setOnClickListener {
                     selectedLocale = Locale.US
                     reader.setLanguage(selectedLocale)
@@ -338,7 +338,7 @@ class VoiceReaderManager(private val context: Context) : TextToSpeech.OnInitList
                 leadingIcon(R.drawable.ic_play, C.ON_PRIMARY)
                 typeface = Fonts.label(activity)
                 setPadding(dp(activity, 20), dp(activity, 10), dp(activity, 20), dp(activity, 10))
-                background = GradientDrawable().apply {
+                background = G2Drawable().apply {
                     setColor(C.PRIMARY)
                     cornerRadius = dp(activity, 8).toFloat()
                 }
@@ -350,7 +350,7 @@ class VoiceReaderManager(private val context: Context) : TextToSpeech.OnInitList
                 setTextColor(C.TEXT)
                 leadingIcon(R.drawable.ic_stop, C.TEXT)
                 setPadding(dp(activity, 16), dp(activity, 10), dp(activity, 16), dp(activity, 10))
-                background = GradientDrawable().apply {
+                background = G2Drawable().apply {
                     setColor(C.SURFACE2)
                     cornerRadius = dp(activity, 8).toFloat()
                 }

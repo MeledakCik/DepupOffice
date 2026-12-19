@@ -90,7 +90,7 @@ object Thumbs {
             scaleType = ImageView.ScaleType.CENTER_CROP
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             outlineProvider = object : ViewOutlineProvider() {
-                override fun getOutline(v: View, o: Outline) { o.setRoundRect(0, 0, v.width, v.height, radiusPx) }
+                override fun getOutline(v: View, o: Outline) { o.setContinuousRect(0, 0, v.width, v.height, radiusPx, clip = true) }
             }
             clipToOutline = true
             tag = uri
