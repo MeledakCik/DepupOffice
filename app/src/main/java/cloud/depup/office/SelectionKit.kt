@@ -347,7 +347,7 @@ object SelectionKit {
         override fun draw(c: Canvas) {
             edge.color = C.ACCENT
             rf.set(bounds); rf.inset(1f * d, 1f * d)
-            c.drawRoundRect(rf, rf.height() / 2f, rf.height() / 2f, edge)
+            c.drawContinuousRect(rf, rf.height() / 2f, edge)
         }
         override fun setAlpha(alpha: Int) {}
         override fun setColorFilter(cf: ColorFilter?) {}

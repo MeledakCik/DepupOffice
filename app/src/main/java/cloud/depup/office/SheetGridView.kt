@@ -465,7 +465,7 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
 
     private fun roundBox(canvas: Canvas, r: RectF, radius: Float, p: Paint) {
         val rr = min(radius, min(r.width(), r.height()) / 2f).coerceAtLeast(0f)
-        canvas.drawRoundRect(r, rr, rr, p)
+        canvas.drawContinuousRect(r, rr, p)
     }
 
     private fun drawSelection(canvas: Canvas) {

@@ -107,7 +107,7 @@ class SheetDocView(ctx: Context) : View(ctx) {
             val th = 28 * density
             rf.set((width - tw) / 2f, height - th - 12 * density, (width + tw) / 2f, height - 12 * density)
             pillP.color = 0xCC1A1A1A.toInt()
-            canvas.drawRoundRect(rf, th / 2, th / 2, pillP)
+            canvas.drawContinuousRect(rf, th / 2, pillP)
             pillText.color = 0xFFFFFFFF.toInt()
             canvas.drawText(label, rf.centerX(), rf.centerY() - (pillText.descent() + pillText.ascent()) / 2f, pillText)
         }

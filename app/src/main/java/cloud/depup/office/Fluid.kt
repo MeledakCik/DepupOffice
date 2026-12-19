@@ -177,14 +177,14 @@ class PillIndicator(private val host: View) {
             val rad = r.height() / 2f
             fill.color = paint.color
             fill.alpha = (Color.alpha(paint.color) * (1f - lf)).roundToInt().coerceIn(0, 255)
-            c.drawRoundRect(r, rad, rad, fill)
+            c.drawContinuousRect(r, rad, fill)
             return
         }
         val r = rect() ?: return
         val rad = r.height() / 2f
-        if (lf < 0.01f) { c.drawRoundRect(r, rad, rad, paint); return }
+        if (lf < 0.01f) { c.drawContinuousRect(r, rad, paint); return }
         fill.color = mixColor(paint.color, glass, lf)
-        c.drawRoundRect(r, rad, rad, fill)
+        c.drawContinuousRect(r, rad, fill)
     }
 
     /**
@@ -201,12 +201,12 @@ class PillIndicator(private val host: View) {
         // kilau kaca tiruan: pantulan lembut di separuh atas
         sheen.shader = LinearGradient(0f, r.top, 0f, r.centerY(),
             Color.argb((64 * lf).roundToInt(), 255, 255, 255), 0, Shader.TileMode.CLAMP)
-        c.drawRoundRect(r, rad, rad, sheen)
+        c.drawContinuousRect(r, rad, sheen)
         // tepi kaca terang tiruan, tipis & lembut (bukan garis luar)
         rim.strokeWidth = 1f * dp
         rim.color = Color.argb((70 * lf).roundToInt(), 255, 255, 255)
         tmp.set(r); tmp.inset(0.5f * dp, 0.5f * dp)
-        c.drawRoundRect(tmp, rad, rad, rim)
+        c.drawContinuousRect(tmp, rad, rim)
     }
 
     /** Pindah ke [v]. Tanpa animasi bila [animate] false / belum ada posisi awal / animasi HP dimatikan. */
@@ -767,7 +767,7 @@ class TabBar(ctx: Context) : LinearLayout(ctx), GlassScaffold.Minimizable {
         // bayangan lembut di sekeliling lensa (Figma: 0 4 95 hitam 10%) — hanya di luar bentuk lensa
         val rad = r.height() / 2f
         clipPath.rewind()
-        clipPath.addRoundRect(r, rad, rad, android.graphics.Path.Direction.CW)
+        clipPath.addContinuousRect(r.left, r.top, r.right, r.bottom, rad)
         c.save()
         c.clipOutPath(clipPath)
         val d = resources.displayMetrics.density
@@ -776,14 +776,14 @@ class TabBar(ctx: Context) : LinearLayout(ctx), GlassScaffold.Minimizable {
             Color.argb(((if (C.dark) 70 else 30) * lf).roundToInt(), 0, 0, 0))
         // bentuk pembawa bayangan sedikit lebih kecil dari lensa: seluruhnya terpotong, tak ada tepi warna latar tersisa
         val sh = RectF(r).apply { inset(1.5f * d, 1.5f * d) }
-        c.drawRoundRect(sh, sh.height() / 2f, sh.height() / 2f, shadowPaint)
+        c.drawContinuousRect(sh, sh.height() / 2f, shadowPaint)
         c.restore()
         if (!drawLens(c, r, lf)) {
             // tanpa shader: kaca bening tiruan (semburat tipis) + kilau & tepi dari [PillIndicator.drawEdges]
             shadowPaint.clearShadowLayer()
             shadowPaint.color = ind.glass
             shadowPaint.alpha = (Color.alpha(ind.glass) * lf).roundToInt().coerceIn(0, 255)
-            c.drawRoundRect(r, rad, rad, shadowPaint)
+            c.drawContinuousRect(r, rad, shadowPaint)
         }
         ind.drawEdges(c, realGlass)
         c.restore()
@@ -897,7 +897,7 @@ private class TabLensFx {
         canvas.drawRenderNode(lens)
         // hapus SEMUA di luar kapsul (isian terbalik): DST_IN hanya mengenai piksel yang tergambar, sudut kotak tersisa
         outside.rewind()
-        outside.addRoundRect(r, hh / 2f, hh / 2f, android.graphics.Path.Direction.CW)
+        outside.addContinuousRect(r.left, r.top, r.right, r.bottom, hh / 2f)
         outside.fillType = android.graphics.Path.FillType.INVERSE_WINDING
         canvas.drawPath(outside, mask)
         canvas.restoreToCount(sl)

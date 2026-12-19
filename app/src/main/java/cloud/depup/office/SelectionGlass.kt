@@ -255,7 +255,7 @@ object SelectionGlass {
 
         popOwner = anchor; lastHost = java.lang.ref.WeakReference(anchor)
         if (p0 != null) { p0.update(x.toInt(), y.toInt(), w, h); return }
-        val bg = android.graphics.drawable.GradientDrawable().apply {
+        val bg = G2Drawable().apply {
             cornerRadius = ctx.dp(100).toFloat()
             setColor(if (dark) 0xF51C1C1F.toInt() else 0xFCFFFFFF.toInt())
             setStroke(ctx.dp(1).coerceAtLeast(1) / 2 + 1, if (dark) 0x26FFFFFF else 0x12000000)

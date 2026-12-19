@@ -112,7 +112,7 @@ class ScanSweep(private val host: View, private val passMs: Long = 1100L) {
         c.drawRect(0f, -glowH, w, glowH, glow)
         val lh = 1f * d
         line.alpha = a.toInt()
-        c.drawRoundRect(0f, -lh, w, lh, lh, lh, line)
+        c.drawContinuousRect(0f, -lh, w, lh, lh, line)
         c.restore()
     }
 

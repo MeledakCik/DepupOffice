@@ -249,7 +249,7 @@ open class GlassSurface(ctx: Context) : FrameLayout(ctx) {
             override fun getOutline(v: View, o: Outline) {
                 val top = revealTop()
                 val r = (v.width - trimRight).roundToInt().coerceAtLeast(v.height - top)
-                o.setRoundRect(0, top, r, v.height, min(corner, (v.height - top) / 2f))
+                o.setContinuousRect(0, top, r, v.height, min(corner, (v.height - top) / 2f), clip = true)
             }
         }
     }
@@ -628,7 +628,7 @@ open class GlassSurface(ctx: Context) : FrameLayout(ctx) {
         val a = ((if (dark) 46 else 34) * mat).roundToInt()
         line.color = if (dark) Color.argb(a, 200, 200, 200) else Color.argb(a, 60, 60, 60)
         val i = sw / 2f
-        canvas.drawRoundRect(i, top + i, w - i, h - i, max(0f, r - i), max(0f, r - i), line)
+        canvas.drawContinuousRect(i, top + i, w - i, h - i, max(0f, r - i), line)
         line.style = Paint.Style.FILL
     }
 
@@ -685,9 +685,9 @@ open class GlassSurface(ctx: Context) : FrameLayout(ctx) {
                 inner.strokeWidth = dp(6).toFloat()
             }
             val gi = inner.strokeWidth / 2f
-            canvas.drawRoundRect(gi, top + gi, w - gi, h - gi, max(0f, r - gi), max(0f, r - gi), inner)
+            canvas.drawContinuousRect(gi, top + gi, w - gi, h - gi, max(0f, r - gi), inner)
             val i = rim.strokeWidth / 2f
-            canvas.drawRoundRect(i, top + i, w - i, h - i, max(0f, r - i), max(0f, r - i), rim)
+            canvas.drawContinuousRect(i, top + i, w - i, h - i, max(0f, r - i), rim)
         } else if (edge != 0) {
             line.style = Paint.Style.FILL
             line.color = if (dark) Color.argb(46, 255, 255, 255) else Color.argb(38, 20, 30, 60)
@@ -813,7 +813,7 @@ class GlassPreview(ctx: Context, icons: List<Int>, label: String) : FrameLayout(
             var y = h * 0.74f
             for (k in 0 until 3) {
                 val lw = w * (if (k == 2) 0.34f else 0.56f)
-                c.drawRoundRect((w - lw) / 2f, y, (w + lw) / 2f, y + lh, lh / 2f, lh / 2f, p)
+                c.drawContinuousRect((w - lw) / 2f, y, (w + lw) / 2f, y + lh, lh / 2f, p)
                 y += lh * 2.2f
             }
         }
@@ -823,7 +823,7 @@ class GlassPreview(ctx: Context, icons: List<Int>, label: String) : FrameLayout(
 
     init {
         outlineProvider = object : ViewOutlineProvider() {
-            override fun getOutline(v: View, o: Outline) { o.setRoundRect(0, 0, v.width, v.height, v.dp(18).toFloat()) }
+            override fun getOutline(v: View, o: Outline) { o.setContinuousRect(0, 0, v.width, v.height, v.dp(18).toFloat(), clip = true) }
         }
         clipToOutline = true
         content.addView(art, LayoutParams(MATCH, MATCH))

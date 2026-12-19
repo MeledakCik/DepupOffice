@@ -165,7 +165,7 @@ object ColorPicker {
                 val dark = LinearGradient(0f, 0f, 0f, height.toFloat(), Color.TRANSPARENT, Color.BLACK, Shader.TileMode.CLAMP)
                 p.shader = ComposeShader(sat, dark, PorterDuff.Mode.SRC_OVER)
             }
-            canvas.drawRoundRect(rect, r, r, p)
+            canvas.drawContinuousRect(rect, r, p)
             val x = hsv[1] * width; val y = (1 - hsv[2]) * height
             ring.color = Color.WHITE; canvas.drawCircle(x, y, r, ring)
             ring.color = Color.BLACK; canvas.drawCircle(x, y, r + ring.strokeWidth, ring)
@@ -198,10 +198,10 @@ object ColorPicker {
                 val colors = IntArray(7) { Color.HSVToColor(floatArrayOf(it * 60f, 1f, 1f)) }
                 p.shader = LinearGradient(0f, 0f, 0f, height.toFloat(), colors, null, Shader.TileMode.CLAMP)
             }
-            canvas.drawRoundRect(rect, r, r, p)
+            canvas.drawContinuousRect(rect, r, p)
             val y = hsv[0] / 360f * height
             mark.color = Color.WHITE
-            canvas.drawRoundRect(-2f, y - r / 2, width + 2f, y + r / 2, r / 2, r / 2, mark)
+            canvas.drawContinuousRect(-2f, y - r / 2, width + 2f, y + r / 2, r / 2, mark)
         }
 
         @SuppressLint("ClickableViewAccessibility")

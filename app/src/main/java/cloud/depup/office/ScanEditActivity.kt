@@ -338,8 +338,8 @@ class CropView(ctx: Context) : View(ctx) {
             val ang = Math.toDegrees(kotlin.math.atan2((py(j) - py(k)).toDouble(), (px(j) - px(k)).toDouble())).toFloat()
             c.save(); c.rotate(ang, mx, my)
             val rr = tmpRF.apply { set(mx - r * 3, my - r, mx + r * 3, my + r) }
-            c.drawRoundRect(rr, r, r, if (drag == 11 + k) hActive else hFill)
-            c.drawRoundRect(rr, r, r, hRing)
+            c.drawContinuousRect(rr, r, if (drag == 11 + k) hActive else hFill)
+            c.drawContinuousRect(rr, r, hRing)
             c.restore()
         }
         val rad = context.dp(10).toFloat()

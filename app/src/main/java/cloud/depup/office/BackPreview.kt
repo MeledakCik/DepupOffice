@@ -29,7 +29,7 @@ open class PreviewBack(private val act: Activity, enabled: Boolean = true, priva
     private fun target(): View? = act.findViewById<ViewGroup>(android.R.id.content)?.getChildAt(0)
 
     private val outline = object : ViewOutlineProvider() {
-        override fun getOutline(view: View, o: Outline) { o.setRoundRect(0, 0, view.width, view.height, radius) }
+        override fun getOutline(view: View, o: Outline) { o.setContinuousRect(0, 0, view.width, view.height, radius, clip = true) }
     }
 
     private fun begin(v: View) {

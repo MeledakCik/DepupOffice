@@ -109,7 +109,7 @@ object GlassToast {
         val capsule = FrameLayout(ctx).apply {
             alpha = 0f
             outlineProvider = object : ViewOutlineProvider() {
-                override fun getOutline(v: View, o: Outline) { o.setRoundRect(0, 0, v.width, v.height, v.height / 2f) }
+                override fun getOutline(v: View, o: Outline) { o.setContinuousRect(0, 0, v.width, v.height, v.height / 2f, clip = true) }
             }
             clipToOutline = true
             elevation = ctx.dp(6).toFloat()
@@ -121,7 +121,7 @@ object GlassToast {
         // berumur pendek, dan cara ini paling aman di semua HP.
         // Lapisan warna kaca: cukup tembus pandang agar blur terlihat, cukup pekat agar teks tetap terbaca.
         val tint = View(ctx).apply {
-            background = GradientDrawable().apply {
+            background = G2Drawable().apply {
                 cornerRadius = radius
                 val ink = C.PANEL
                 // alfa bawaan 224, digeser setelan transparansi kaca (Saya → Tampilan)
@@ -170,7 +170,7 @@ object GlassToast {
                     if (lens != null) { glass.setImageDrawable(lens); tint.background = null }
                     else glass.setImageBitmap(bmp)
                 }
-                else tint.background = GradientDrawable().apply {   // tanpa tangkapan: kaca lebih pekat
+                else tint.background = G2Drawable().apply {   // tanpa tangkapan: kaca lebih pekat
                     cornerRadius = radius
                     setColor(C.PANEL)
                 }

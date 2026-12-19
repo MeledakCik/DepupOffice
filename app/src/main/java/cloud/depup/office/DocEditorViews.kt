@@ -209,7 +209,7 @@ class ParaEdit(ctx: Context, val host: DocEditorActivity) : androidx.appcompat.w
         // Di awal / akhir baris yang menempel tepi paragraf, separuh kursor jatuh di luar tampilan & terpotong
         // (garis tinggal separuh, terlepas dari butirnya) → digeser masuk. [SelectionKit] memakai batas yang sama.
         val cx = x.coerceIn(scrollX + w / 2f, maxOf(scrollX + w / 2f, scrollX + width - w / 2f))
-        c.drawRoundRect(cx - w / 2f, t + w * 0.5f, cx + w / 2f, b - w * 0.5f, w / 2f, w / 2f, caretPaint)
+        c.drawContinuousRect(cx - w / 2f, t + w * 0.5f, cx + w / 2f, b - w * 0.5f, w / 2f, caretPaint)
     }
 
     // =========================================================================================
