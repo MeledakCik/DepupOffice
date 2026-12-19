@@ -167,21 +167,21 @@ uniform float mat;          // 0..1: kaca mewujud (muncul/hilang ala Liquid Glas
 uniform float stage;        // 0 = lengkap; 1 = hanya lensa (warna mentah hasil pembiasan); 2 = hanya warna & cahaya
                             //   (isi sudah dibiaskan lalu di-blur lagi — lihat LiquidFx: blur sesudah lensa)
 
-// Sudut kontinu G2 — rumus SAMA dengan Corner di Ui.kt (Kotlin), supaya kaca, garis luar & lukisan berimpit:
-// tiap sudut = seperempat superelips |x|^n + |y|^n = a^n, a = min(K·r, setengah sisi pendek), n turun ke 2,4 untuk pil.
-// Kelengkungan 0 di ujung sudut (n > 2) → menyambung G2 ke sisi lurus, tanpa "patahan" cahaya di tepi kaca.
-float cornerA(float r, float2 b) { return min(r * 1.52866, min(b.x, b.y)); }
-float cornerN(float r, float a) {
-    float f = a / max(r * 1.52866, 0.0001);
-    return mix(2.4, 3.28, clamp((f - 0.654166) / 0.345834, 0.0, 1.0));
-}
+// Sudut kontinu G2 — rumus & aturan SAMA dengan Corner di Ui.kt (Kotlin), supaya kaca, garis luar & lukisan berimpit:
+// bila keempat sisi masih punya bagian lurus (2·K·r ≤ sisi terpendek), tiap sudut = seperempat superelips
+// |x|^3,28 + |y|^3,28 = a^3,28 dengan a = K·r (kelengkungan 0 di ujung sudut → G2 ke sisi lurus).
+// Selain itu (kapsul/pil) busur lingkaran biasa: kapsul tetap kapsul.
+bool cornerFits(float r, float2 b) { return r > 0.0 && r * 1.52866 <= min(b.x, b.y); }
 float sdRoundRect(float2 p, float2 b, float r) {
-    float a = cornerA(r, b);
+    if (!cornerFits(r, b)) {
+        float2 c = abs(p) - b + float2(r, r);
+        return min(max(c.x, c.y), 0.0) + length(max(c, float2(0.0, 0.0))) - r;
+    }
+    float a = r * 1.52866;
     float2 q = abs(p) - b + float2(a, a);
     if (q.x > 0.0 && q.y > 0.0) {
-        float n = cornerN(r, a);
-        float L = pow(pow(q.x, n) + pow(q.y, n), 1.0 / n);
-        float2 g = pow(q / L, float2(n - 1.0, n - 1.0));   // gradien norma-n; dibagi panjangnya = jarak orde satu
+        float L = pow(pow(q.x, 3.28) + pow(q.y, 3.28), 1.0 / 3.28);
+        float2 g = pow(q / L, float2(2.28, 2.28));   // gradien norma-n; dibagi panjangnya = jarak orde satu
         return (L - a) / length(g);
     }
     return max(q.x, q.y) - a;
@@ -201,13 +201,13 @@ float2 shapeNormal(float2 xy) {
     if (slab < -0.5) { return float2(0.0, -1.0); }
     float2 hb = size * 0.5;
     float r = min(radius, min(hb.x, hb.y));
-    float a = cornerA(r, hb);
+    bool g2 = cornerFits(r, hb);
+    float a = g2 ? r * 1.52866 : r;
     float2 p = xy - origin - hb;
     float2 q = abs(p) - hb + float2(a, a);
     float2 sg = float2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);
     if (q.x > 0.0 && q.y > 0.0) {
-        float n = cornerN(r, a);
-        return normalize(pow(q, float2(n - 1.0, n - 1.0))) * sg;   // normal superelips (searah gradien)
+        return (g2 ? normalize(pow(q, float2(2.28, 2.28))) : normalize(q)) * sg;   // normal superelips / lingkaran
     }
     return q.x > q.y ? float2(sg.x, 0.0) : float2(0.0, sg.y);
 }

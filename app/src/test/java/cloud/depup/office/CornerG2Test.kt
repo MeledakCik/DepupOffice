@@ -42,7 +42,7 @@ class CornerG2Test {
 
     @Test
     fun cornerIsG2EverywhereAndFollowsTheSuperellipse() {
-        for (n in floatArrayOf(Corner.N_PILL, 2.8f, Corner.N_FULL)) {
+        for (n in floatArrayOf(2.4f, 2.8f, Corner.N)) {
             val a = firstCubic(n)
             val b = secondCubic(a)
             // sisi lurus (κ = 0) → ujung sudut
@@ -66,17 +66,14 @@ class CornerG2Test {
     }
 
     @Test
-    fun sizeAndExponentFollowTheAvailableSpace() {
-        // kartu lebar: lengkung K·r di tiap sisi, eksponen penuh
-        assertEquals(20f * Corner.K, Corner.size(20f, 400f, 300f), 1e-4f)
-        assertEquals(Corner.N_FULL, Corner.exponent(20f, Corner.size(20f, 400f, 300f)), 1e-4f)
-        // pil (r ≥ setengah tinggi): lengkung = setengah tinggi, eksponen pil (ujung tetap bulat, tetap G2 karena n > 2)
-        val pill = Corner.size(100f, 300f, 56f)
-        assertEquals(28f, pill, 1e-4f)
-        assertEquals(Corner.N_PILL, Corner.exponent(100f, pill), 1e-4f)
-        assertEquals(Corner.N_PILL, Corner.exponent(28f, Corner.size(28f, 300f, 56f)), 1e-4f)
-        assertTrue(Corner.N_PILL > 2f)
-        // tanpa radius: tanpa lengkung
-        assertEquals(0f, Corner.size(0f, 100f, 100f), 0f)
+    fun squircleOnlyWhenAllFourSidesKeepAStraightPart() {
+        // kartu: sudut kontinu muat (2·K·r ≤ sisi terpendek)
+        assertTrue(Corner.fits(20f, 400f, 300f))
+        assertTrue(Corner.fits(10f, 100f, 2f * 10f * Corner.K))
+        // kapsul / pil / radius terlalu besar → busur biasa (kapsul tetap kapsul)
+        assertTrue(!Corner.fits(28f, 300f, 56f))
+        assertTrue(!Corner.fits(100f, 300f, 56f))
+        assertTrue(!Corner.fits(14f, 200f, 40f))   // sisi pendek habis untuk dua sudut, tanpa bagian lurus
+        assertTrue(!Corner.fits(0f, 100f, 100f))
     }
 }
