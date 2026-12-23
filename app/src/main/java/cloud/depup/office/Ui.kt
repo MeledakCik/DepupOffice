@@ -1275,10 +1275,14 @@ fun AppCompatActivity.sheet(build: (body: LinearLayout, dismiss: () -> Unit) -> 
     val dim = if (C.dark) 0.6f else 0.4f
     var closing = false
     fun dismissNow() { try { d.dismiss() } catch (_: Exception) {} }
+    // Animasi tutup bisa terhenti bila layar lain langsung dibuka dari lembar ini (mis. pemilih berkas): tanpa ini
+    // lembarnya tetap menempel saat pengguna kembali dan tidak bisa ditutup lagi.
+    fun dismissAnyway() { android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ dismissNow() }, 450L) }
     // Tutup: lembar turun + memudar sebagai satu bagian (bukan hilang mendadak); juga untuk tombol Kembali.
     val close: () -> Unit = {
         if (!closing) {
             closing = true
+            dismissAnyway()
             if (Motion.on() && d.isShowing) body.animate().translationY(dp(48).toFloat()).alpha(0f).setStartDelay(0)
                 .setDuration(Motion.FAST + 50L).setInterpolator(Motion.EXIT).setUpdateListener(null).withLayer()
                 .withEndAction { dismissNow() }.start()
@@ -1289,6 +1293,7 @@ fun AppCompatActivity.sheet(build: (body: LinearLayout, dismiss: () -> Unit) -> 
     frame.onFling = { vy ->
         if (!closing) {
             closing = true
+            dismissAnyway()
             val left = (scroll.height - scroll.translationY).coerceAtLeast(1f)
             val ms = if (vy > 1f) (left / vy * 1000f).toLong().coerceIn(120L, 280L) else 240L
             scroll.animate().translationY(scroll.height.toFloat() + dp(24)).setDuration(ms)
