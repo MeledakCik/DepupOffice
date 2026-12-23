@@ -131,9 +131,33 @@ class ParaEdit(ctx: Context, val host: DocEditorActivity) : androidx.appcompat.w
         if (selPhase != 0) drawSelAnim(canvas)     // sorotan beranimasi di BAWAH teks (seperti sorotan bawaan)
         if (spanFrom >= 0) drawSpan(canvas)        // bagian dari seleksi lintas paragraf
         super.onDraw(canvas)
+        if (host.showMarks) drawMarks(canvas)
         drawCaret(canvas)
         EdPerf.paraDrawNs += System.nanoTime() - t; EdPerf.paraDraws++
     }
+
+    /** Tanda letak spasi (·), tab (→), baris baru (↵) & akhir paragraf (¶). Hanya digambar, bukan isi teks. */
+    private fun drawMarks(c: Canvas) {
+        val l = layout ?: return
+        val s = text ?: return
+        marks.textSize = paint.textSize * 0.9f
+        marks.color = C.ACCENT; marks.alpha = 170
+        val ox = compoundPaddingLeft.toFloat(); val oy = extendedPaddingTop.toFloat()
+        fun put(mark: String, x: Float, line: Int) = c.drawText(mark, x + ox, l.getLineBaseline(line) + oy, marks)
+        for (ln in 0 until l.lineCount) for (i in l.getLineStart(ln) until l.getLineEnd(ln)) when (s[i]) {
+            ' ', '\u00A0' -> {
+                val a = l.getPrimaryHorizontal(i)
+                val b = if (i + 1 < l.getLineEnd(ln)) l.getPrimaryHorizontal(i + 1) else a + paint.measureText(" ")
+                put("·", (a + b - marks.measureText("·")) / 2f, ln)
+            }
+            '\t' -> put("→", l.getPrimaryHorizontal(i), ln)
+            '\n' -> put("↵", l.getPrimaryHorizontal(i), ln)
+        }
+        val last = l.lineCount - 1
+        // baris penuh: ¶ digeser masuk supaya tidak terpotong tepi kolom
+        if (last >= 0) put("¶", minOf(l.getPrimaryHorizontal(s.length), width - ox - marks.measureText("¶")).coerceAtLeast(0f), last)
+    }
+    private val marks by lazy { Paint(Paint.ANTI_ALIAS_FLAG) }
 
     // =========================================================================================
     // Kursor sendiri: garis aksen 2dp yang berkedip MEMUDAR (bukan hilang-muncul) dan MELUNCUR ke posisi baru saat

@@ -110,7 +110,9 @@ class DocEditorActivity : AppCompatActivity() {
     }
 
     class Pending(val editor: ParaEdit, val pos: Int, val fmt: CharFmt)
-    private class Owner(val list: MutableList<EBlock>, val box: LinearLayout, val cell: ECell?, val row: ERow?, val table: ETable?)
+    private class Owner(val list: MutableList<EBlock>, val box: LinearLayout, val cell: ECell?, val row: ERow?, val table: ETable?,
+        /** Lebar isi sel (px); 0 = selebar area tulis halaman. */
+        val cellW: Int = 0)
     private class Snap(val body: List<EBlock>, val page: PageSetup?, val focusIdx: Int, val focusPos: Int)
     private class ParaRow(val root: LinearLayout, val label: TextView, val editor: ParaEdit, val images: LinearLayout)
 
@@ -708,7 +710,7 @@ class DocEditorActivity : AppCompatActivity() {
         }
         return when (intent.getStringExtra(EXTRA_TEMPLATE)) {
             TEMPLATE_SURAT -> { docName = "Surat Lamaran Kerja"; buildDoc(::templateSurat) }
-            TEMPLATE_CV -> { docName = "Curriculum Vitae"; buildDoc(::templateCv) }
+            TEMPLATE_CV -> { docName = "Curriculum Vitae"; buildDoc(CvTemplate::fill) }
             else -> DocTemplates.byId(intent.getStringExtra(EXTRA_TEMPLATE))?.let { t -> docName = t.title; buildDoc(t.fill) } ?: run { docName = "Dokumen Baru"; buildDoc { it.paragraph("") } }
         }
     }
@@ -737,23 +739,6 @@ class DocEditorActivity : AppCompatActivity() {
         w.paragraph("Sebagai bahan pertimbangan, saya lampirkan Curriculum Vitae, fotokopi ijazah, transkrip nilai, dan dokumen pendukung lainnya. Besar harapan saya untuk dapat diberikan kesempatan wawancara.", align = 3)
         w.paragraph("Demikian surat lamaran ini saya buat dengan sebenar-benarnya. Atas perhatian Bapak/Ibu, saya ucapkan terima kasih.", align = 3)
         w.paragraph("Hormat saya,\n\n\n\n(Nama Lengkap)", align = 2)
-    }
-
-    private fun templateCv(w: DocxWriter) {
-        w.title("Curriculum Vitae")
-        w.subtitle("(Nama Lengkap) • (No. HP) • (Email)")
-        w.heading("Data Pribadi")
-        w.paragraph("Nama Lengkap\t: (Nama)\nTempat/Tgl Lahir\t: (Kota, Tanggal)\nJenis Kelamin\t: (L/P)\nAlamat\t: (Alamat)")
-        w.heading("Ringkasan Profil")
-        w.paragraph("Profesional yang berorientasi pada hasil dengan pengalaman di bidang (bidang). Terbiasa bekerja mandiri maupun dalam tim, teliti, dan cepat beradaptasi.", align = 3)
-        w.heading("Pengalaman Kerja")
-        w.paragraph("(Tahun – Sekarang) — (Nama Perusahaan)", bold = true)
-        w.paragraph("Posisi: (Jabatan)\nTanggung jawab: (Uraikan pekerjaan dan pencapaian utama)")
-        w.heading("Pendidikan")
-        w.paragraph("(Tahun – Tahun) — (Nama Institusi)", bold = true)
-        w.paragraph("Jurusan: (S1 / Teknik Informatika) • IPK: (Nilai)")
-        w.heading("Keahlian")
-        w.paragraph("• (Keahlian 1)\n• (Keahlian 2)\n• (Keahlian 3)")
     }
 
     // =========================================================================================
@@ -1114,10 +1099,18 @@ class DocEditorActivity : AppCompatActivity() {
         toolBox("Inden", GlyphIcon(this, GlyphIcon.INDENT_IN), onClick = { pickIndent() })
     }
 
+    /** Tampilkan letak spasi, tab & akhir paragraf (hanya di layar; isi dokumen tidak berubah). */
+    var showMarks = false; private set
+
     private fun buildReview() {
         toolBox("Cari & Ganti", icon(R.drawable.ic_search, C.TEXT, 24), onClick = { toggleFindBar() })
         toolBox("Jumlah Kata", glyphText("123", 14f), onClick = { showWordCount() })
         toolBox("Bacakan", icon(R.drawable.ic_volume, C.TEXT, 24), onClick = { readAloud() })
+        toolBox("Tanda Spasi", glyphText("·¶", 18f), onClick = {
+            showMarks = !showMarks
+            allEditors().forEach { it.invalidate() }
+            toast(if (showMarks) "Titik · = spasi, → = tab, ↵ = baris baru, ¶ = akhir paragraf. Tidak ikut tersimpan atau tercetak." else "Tanda spasi disembunyikan")
+        }, isActive = { showMarks })
         toolBox("Tambah Catatan", icon(R.drawable.ic_note, C.TEXT, 24), onClick = { addDocumentComment() })
         sep()
         if (!secureMode) {
@@ -1186,6 +1179,9 @@ class DocEditorActivity : AppCompatActivity() {
     private fun ptPx(): Float = pageWpx() / ((doc.page?.w ?: 11906) / 20f)
     private fun twPx(tw: Int?): Int = (((tw ?: 0) / 20f) * ptPx()).roundToInt()
     private fun innerWidth(): Int = pageWpx() - pageBox.paddingLeft - pageBox.paddingRight
+
+    /** Lebar yang benar-benar tersedia untuk [p]: isi selnya bila di dalam tabel, selain itu area tulis halaman. */
+    private fun roomFor(p: EPara): Int = owners[p]?.cellW?.takeIf { it > 0 } ?: innerWidth()
 
     private fun applyPageLook() {
         val pg = doc.page
@@ -1325,7 +1321,7 @@ class DocEditorActivity : AppCompatActivity() {
         root.add(line)
         val imgs = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.add(imgs)
-        if (p.hasObject) root.add(tv("Kotak teks / objek (tetap dipertahankan)", 10.5f, C.MUTED).apply {
+        if (p.hasObject) root.add(tv("Ada kotak teks / objek di sini. Terlihat di mode baca dan tetap ikut tersimpan.", 10.5f, C.MUTED).apply {
             gravity = Gravity.CENTER; background = shape(C.SURFACE2, 6); setPadding(dp(6), dp(5), dp(6), dp(5))
         }, top = 2)
         val pr = ParaRow(root, label, ed, imgs)
@@ -1350,7 +1346,7 @@ class DocEditorActivity : AppCompatActivity() {
     private fun breakView(b: EBreak, owner: Owner): View = breakLabel().apply {
         pageBox.breakAfter.add(this)
         setOnClickListener {
-            sheetActions("Pemisah Halaman", listOf("Hapus pemisah halaman" to { command { removeBlock(b, owner) } }))
+            sheetActions("Pemisah Halaman", listOf("Hapus pemisah halaman" to { command { removeBlock(b, owner) }; removedToast("Pemisah halaman") }))
         }
     }
 
@@ -1386,10 +1382,13 @@ class DocEditorActivity : AppCompatActivity() {
         ed.setLineSpacing(target - (fm.descent - fm.ascent), 1f)
         ed.lineTarget = target
 
-        val maxIndent = (innerWidth() * 0.45f).toInt()
+        val maxIndent = (roomFor(p) * 0.45f).toInt()
         val left = twPx(e.left).coerceIn(0, maxIndent)
         val first = twPx(e.firstLine).coerceIn(-left, maxIndent)
         val right = twPx(e.right).coerceIn(0, maxIndent)
+        // Huruf miring melewati lebar majunya; di baris rata kanan / penuh ujungnya terpotong tepi kolom teks ("2027" → "202")
+        val slant = (e.align == 2 || e.align == 3) && (base.i == true || p.fmts.any { it.i == true })
+        ed.setPadding(ed.paddingLeft, ed.paddingTop, if (slant) (fontPx * 0.16f).roundToInt() else 0, ed.paddingBottom)
         val isList = (e.numId ?: 0) > 0
         if (isList) {
             val hang = if (first < 0) -first else dp(18)
@@ -1452,10 +1451,11 @@ class DocEditorActivity : AppCompatActivity() {
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 setBackgroundColor(0xFFF2F3F6.toInt())
                 setOnClickListener {
-                    sheetActions("Gambar", listOf("Hapus gambar ini" to { command { p.images.remove(im); renderParaImages(p) } }))
+                    sheetActions("Gambar", listOf("Hapus gambar ini" to { command { p.images.remove(im); renderParaImages(p) }; removedToast("Gambar") }))
                 }
             }
-            val wPx = if (im.cx > 0) min(innerWidth(), ((im.cx / 12700f) * ptPx()).toInt()) else innerWidth() / 2
+            val room = roomFor(p).coerceAtLeast(1)
+            val wPx = if (im.cx > 0) min(room, ((im.cx / 12700f) * ptPx()).toInt()) else room / 2
             val hPx = if (im.cx > 0 && im.cy > 0) (wPx * im.cy.toDouble() / im.cx).toInt() else wPx * 2 / 3
             val gravity = when (doc.effPara(p.pf).align) { 1 -> Gravity.CENTER_HORIZONTAL; 2 -> Gravity.END; else -> Gravity.START }
             r.images.gravity = gravity
@@ -1523,7 +1523,9 @@ class DocEditorActivity : AppCompatActivity() {
                     "Ukuran sedang (50%)" to { command { img.widthFrac = 0.5f; rerenderBlock(img) } },
                     "Ukuran besar (75%)" to { command { img.widthFrac = 0.75f; rerenderBlock(img) } },
                     "Selebar halaman (100%)" to { command { img.widthFrac = 1f; rerenderBlock(img) } },
-                    "Hapus gambar" to { command { removeBlock(img, owner) } }
+                    "Geser ke atas" to { moveImage(img, owner, -1) },
+                    "Geser ke bawah" to { moveImage(img, owner, +1) },
+                    "Hapus gambar" to { command { removeBlock(img, owner) }; removedToast("Gambar") }
                 ))
             }
         }
@@ -1548,34 +1550,35 @@ class DocEditorActivity : AppCompatActivity() {
     }
 
     private fun tableShell(t: ETable, tb: TableBuild) {
-        val avail = innerWidth()
-        val total = t.grid.sum().coerceAtLeast(1)
-        val scale = avail.toFloat() / total
-        val minCol = dp(56)
-        tb.colPx = t.grid.map { max((it * scale).toInt(), minCol) }
+        // skala kertas sebenarnya (sama dengan mode baca), diperkecil bila lebih lebar dari area tulis: tak ada kolom terpotong
+        tb.colPx = TableFit.columns(t.grid, t.rows.maxOfOrNull { r -> r.cells.sumOf { it.span } } ?: 0, ptPx() / 20f, innerWidth())
         tb.table = CullLinear(this).apply { orientation = LinearLayout.VERTICAL }
         tb.root = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = true
             setPadding(0, dp(4), 0, dp(4))
-            addView(tb.table)
+            addView(tb.table, android.widget.FrameLayout.LayoutParams(WRAP, WRAP,
+                when (t.align) { 1 -> Gravity.CENTER_HORIZONTAL; 2 -> Gravity.END; else -> Gravity.START }))
         }
     }
 
     private fun tableRowView(t: ETable, row: ERow, colPx: List<Int>): View {
         val rowBox = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         var col = 0
+        // jarak tepi sel bawaan Word (108 twip) pada skala kertas; dulu 4dp tetap → kolom sempit hampir tak bersisa
+        val padX = twPx(108)
         for (cell in row.cells) {
-            val wpx = (col until min(colPx.size, col + cell.span)).sumOf { colPx[it] }.takeIf { it > 0 } ?: dp(100)
+            val wpx = (col until min(colPx.size, col + cell.span)).sumOf { colPx[it] }.coerceAtLeast(1)
             col += cell.span
+            val pad = min(padX, wpx / 6)
             val cb = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 background = GradientDrawable().apply {
                     setColor(cell.fill ?: Color.WHITE)
                     setStroke(max(1, dp(1) / 2), if (t.bordered) 0xFF6B6F7A.toInt() else 0xFFD0D3DA.toInt())
                 }
-                setPadding(dp(4), dp(2), dp(4), dp(2))
+                setPadding(pad, dp(2), pad, dp(2))
             }
-            val owner = Owner(asBlocks(cell.paras), cb, cell, row, t)
+            val owner = Owner(asBlocks(cell.paras), cb, cell, row, t, (wpx - 2 * pad).coerceAtLeast(1))
             if (cell.paras.isEmpty()) cell.paras.add(EPara.blank(-1, ParaFmt()))
             cell.paras.forEach { p -> cb.addView(paraRow(p, owner).root) }
             rowBox.add(cb, w = wpx, h = MATCH)
@@ -2519,7 +2522,29 @@ class DocEditorActivity : AppCompatActivity() {
         refreshLists()
     }
 
-    /** Sisipkan blok setelah paragraf saat ini (bila di tabel: setelah tabel). */
+    /** Sebut APA yang baru dihapus dan cara mengembalikannya. */
+    private fun removedToast(what: String) = toast("$what dihapus. Ketuk panah Urungkan di atas untuk mengembalikan.")
+
+    /** Pindahkan gambar / tanda tangan satu blok ke atas (-1) atau ke bawah (+1). */
+    private fun moveImage(img: EImage, owner: Owner, dir: Int) {
+        ensureRendered()
+        val i = owner.list.indexOf(img)
+        val j = i + dir
+        if (i < 0 || j !in owner.list.indices) { toast(if (dir < 0) "Gambar sudah paling atas" else "Gambar sudah paling bawah"); return }
+        command {
+            syncAll()
+            owner.list.removeAt(i); owner.box.removeViewAt(i)
+            owner.list.add(j, img); owner.box.addView(blockView(img, owner), j)
+            if (owner.list.last() !is EPara) {
+                val np = EPara.blank(-1, ParaFmt()); owner.list.add(np); owner.box.addView(paraRow(np, owner).root)
+            }
+        }
+    }
+
+    /**
+     * Sisipkan blok setelah paragraf saat ini (bila di tabel: setelah tabel). Gambar yang sudah menempel di bawah
+     * paragraf itu dilewati dulu: tanda tangan yang disisipkan sesudah foto berada DI BAWAH foto, bukan di atasnya.
+     */
     private fun insertBlocksAfterCurrent(blocks: List<EBlock>) {
         val e = cur()
         var idx = doc.body.size - 1
@@ -2529,6 +2554,7 @@ class DocEditorActivity : AppCompatActivity() {
         }
         val root = Owner(doc.body, pageBox, null, null, null)
         var at = idx + 1
+        if (blocks.firstOrNull() is EImage) while (at < doc.body.size && doc.body[at] is EImage) at++
         for (b in blocks) {
             doc.body.add(at, b)
             pageBox.addView(blockView(b, root), at)
@@ -2720,6 +2746,7 @@ class DocEditorActivity : AppCompatActivity() {
             if (op == "rowAdd") t.rows.getOrNull(ri + 1)?.cells?.getOrNull(ci)?.paras?.firstOrNull()?.let { p -> rows[p]?.editor?.let { focusEditor(it, 0) } }
             else if (op != "delete" && doc.body.contains(t)) t.rows.getOrNull(min(ri, t.rows.size - 1))?.cells?.getOrNull(min(ci, (t.rows.getOrNull(min(ri, t.rows.size - 1))?.cells?.size ?: 1) - 1))?.paras?.firstOrNull()?.let { p -> rows[p]?.editor?.let { focusEditor(it, 0) } }
         }
+        when (op) { "rowDel" -> removedToast("Baris"); "colDel" -> removedToast("Kolom"); "delete" -> removedToast("Tabel") }
     }
 
     // ------------------------------- gambar & tanda tangan -------------------------------
@@ -3012,8 +3039,9 @@ class DocEditorActivity : AppCompatActivity() {
             "Tab Sisipkan: tabel, gambar, tanda tangan, pemisah halaman, simbol, dan tanggal.",
             "Saat kursor berada di tabel, muncul tab “Tabel” untuk menambah/menghapus baris & kolom.",
             "Tab Tata Letak: ukuran kertas (A4/F4), orientasi, margin (termasuk 4-4-3-3 untuk skripsi), dan spasi.",
-            "Ketuk gambar untuk mengubah ukuran atau menghapusnya.",
-            "Tombol Urungkan / Ulangi di atas untuk membatalkan atau mengulang. Tombol − / + di bawah untuk memperbesar tampilan.",
+            "Ketuk gambar atau tanda tangan untuk mengubah ukuran, menggesernya ke atas/bawah, atau menghapusnya.",
+            "Bingung letak spasi? Tab Tinjau → Tanda Spasi menampilkan titik di setiap spasi dan ¶ di akhir paragraf.",
+            "Salah hapus? Tombol Urungkan / Ulangi di atas untuk membatalkan atau mengulang. Tombol − / + di bawah untuk memperbesar tampilan.",
             "Format asli dokumen (header, footer, gaya, gambar) selalu dipertahankan saat disimpan."
         )
         val pad = vbox().apply { setPadding(dp(20), 0, dp(20), dp(24)) }

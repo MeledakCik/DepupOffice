@@ -766,14 +766,14 @@ class MainActivity : AppCompatActivity(), ThemeFade.Host {
             // Judul besar ala pustaka (Beranda diawali tanggal). Dibungkus satu wadah: wadahnya ikut gerak halaman,
             // isinya dipakai efek menyusut saat digulir — keduanya tidak bentrok.
             val head = vbox()
-            // Beranda: logo Depup sebaris dengan salam di paling atas, lalu "mau kerjakan apa?", lalu tanggal
+            // Beranda: logo Depup sebaris dengan salam di paling atas, lalu "apa ada berkas yang perlu dikerjakan?", lalu tanggal
             val big: View = if (t == 0) vbox().apply {
                 val row = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
                 row.add(ImageView(this@MainActivity).apply { setImageResource(R.drawable.ic_logo_tile); importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO },
                     w = dp(34), h = dp(34))
                 row.add(largeTitle("${greeting()},").apply { maxLines = 1 }, w = 0, weight = 1f, side = 12)
                 add(row)
-                add(largeTitle("mau kerjakan apa?").apply { setTextColor(C.MUTED) }, top = 2)
+                add(largeTitle("apa ada berkas yang perlu dikerjakan?").apply { setTextColor(C.MUTED) }, top = 2)
             } else largeTitle(tabNames[t])
             head.add(big)
             val date: View? = if (t == 0) tv(java.text.SimpleDateFormat("EEEE, d MMMM", java.util.Locale("id")).format(java.util.Date()), 14f, C.MUTED)
@@ -2313,7 +2313,7 @@ class MainActivity : AppCompatActivity(), ThemeFade.Host {
             content.postDelayed({ if (!isFinishing) recreate() }, 240L)
         }.apply { setPadding(0, dp(10), 0, 0) })
         tc.add(switchRow(R.drawable.ic_spark, "Pantau kelancaran",
-            "Tampilkan pil kecil berisi refresh rate, durasi frame p95 dan persentase frame yang terlambat. Untuk menguji kelancaran aplikasi.",
+            "Kotak angka hitam di pojok kanan atas, khusus untuk menguji kelancaran aplikasi. Matikan untuk pemakaian sehari-hari.",
             FrameStats.on) { on -> FrameStats.set(this, on) }.apply { setPadding(0, dp(10), 0, 0) })
         // Modul 16: hasil uji per layar & startup sebagai CSV — dibandingkan dengan tools/perf/compare.py
         tc.add(actionRow(R.drawable.ic_share, "Ekspor log performa",
