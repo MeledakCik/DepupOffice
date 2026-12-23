@@ -24,6 +24,19 @@ class NotesActivity : AppCompatActivity() {
     private lateinit var promo: View
     private var query = ""
     private val refill = Runnable { fill() }
+    private val pickBackup = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) work("Memulihkan catatan…", { Notes.restore(this, NoteBackup.open(this, uri)) }) { r ->
+            r.onSuccess {
+                toast(if (it.added + it.updated == 0) "Semua catatan di cadangan ini sudah ada" else "${it.added} catatan dipulihkan" + if (it.updated > 0) ", ${it.updated} diperbarui" else "")
+                fill()
+            }.onFailure { toast(it.message ?: "Cadangan tidak bisa dibaca") }
+        }
+    }
+
+    private fun restoreNotes() {
+        try { pickBackup.launch(arrayOf("application/json", "application/octet-stream", "text/plain")) }
+        catch (_: android.content.ActivityNotFoundException) { toast("Pemilih berkas tidak tersedia di HP ini") }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -116,6 +129,8 @@ class NotesActivity : AppCompatActivity() {
             list.add(emptyState(R.drawable.ic_note, "Belum ada catatan",
                 "Tulis ide, daftar belanja, atau tugas. Semua tersimpan offline di HP ini dan bisa dipasang di layar utama.",
                 "Tulis catatan") { openNote(-1L) }, top = 16)
+            list.add(actionRow(R.drawable.ic_undo, "Pulihkan catatan lama", "Baru memasang ulang? Pilih berkas di Documents/DepUp Office/${NoteBackup.DIR}",
+                C.AMBER, C.AMBER_BG, shadow = false) { restoreNotes() }, top = 12)
             return
         }
         val shown = all.filter { NoteViews.matches(it, query) }
@@ -135,6 +150,9 @@ class NotesActivity : AppCompatActivity() {
             if (pinned.isNotEmpty()) list.add(sectionTitle("Lainnya"), top = 18)
             list.add(grid(others), top = if (pinned.isEmpty()) 16 else 4)
         }
+        list.add(actionRow(R.drawable.ic_download, "Cadangan catatan", NoteBackup.status(this), C.AMBER, C.AMBER_BG, shadow = false) {
+            noteBackupSheet({ restoreNotes() }) { list.postDelayed(refill, 600L) }
+        }, top = 18)
     }
 
     /** Kisi dua kolom bergaya "masonry": tiap kartu masuk ke kolom yang (perkiraannya) lebih pendek. */

@@ -177,7 +177,7 @@ object Files {
     fun outFiles(ctx: Context): List<File> {
         val out = ArrayList<File>()
         val root = outDir(ctx)
-        root.listFiles()?.forEach { f -> if (f.isFile) out.add(f) else if (f.isDirectory) f.listFiles()?.filterTo(out) { it.isFile } }
+        root.listFiles()?.forEach { f -> if (f.isFile) out.add(f) else if (f.isDirectory && f.name != NoteBackup.DIR) f.listFiles()?.filterTo(out) { it.isFile } }
         for (d in legacyDirs(ctx)) if (d.absolutePath != root.absolutePath) d.listFiles()?.filterTo(out) { it.isFile }
         return out
     }
