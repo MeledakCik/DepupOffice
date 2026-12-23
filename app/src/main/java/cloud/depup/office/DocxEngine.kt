@@ -173,14 +173,16 @@ class ETable(
     var grid: MutableList<Int>,
     /** Tanpa sel gabungan: baris/kolom boleh ditambah/dihapus. */
     val simple: Boolean,
-    val bordered: Boolean = true
+    val bordered: Boolean = true,
+    /** Posisi tabel di halaman: 0 kiri, 1 tengah, 2 kanan. */
+    val align: Int = 0
 ) : EBlock() {
-    override fun deepCopy() = ETable(origin, rows.mapTo(ArrayList()) { it.deepCopy() }, ArrayList(grid), simple, bordered)
+    override fun deepCopy() = ETable(origin, rows.mapTo(ArrayList()) { it.deepCopy() }, ArrayList(grid), simple, bordered, align)
     @JvmField var frozen: ETable? = null
     override fun freeze(): ETable {
         val f = frozen
         if (f != null && f.grid == grid && f.rows.size == rows.size) { var same = true; for (i in rows.indices) if (rows[i].freeze() !== f.rows[i]) { same = false; break }; if (same) return f }
-        return ETable(origin, rows.mapTo(ArrayList(rows.size)) { it.freeze() }, ArrayList(grid), simple, bordered).also { it.src = this; frozen = it }
+        return ETable(origin, rows.mapTo(ArrayList(rows.size)) { it.freeze() }, ArrayList(grid), simple, bordered, align).also { it.src = this; frozen = it }
     }
 }
 
@@ -1405,6 +1407,7 @@ internal class TInfo(val id: Int, val start: Int) {
     var gridEnd = -1
     val rows = ArrayList<Int>()
     var bordered = false
+    var align = 0
 }
 
 internal class SectInfo { var pgSz = -1; var pgMar = -1 }
@@ -1499,6 +1502,9 @@ internal class Parsed(xml: String) {
                             }
                         }
                         "tblStyle" -> if (tblDepth == 1) table?.bordered = true
+                        "jc" -> if (tblDepth == 1 && par == "tblPr") table?.align = when (XmlLite.attr(t.raw, Fmt.q(w, "val"))) {
+                            "center" -> 1; "right", "end" -> 2; else -> 0
+                        }
                         "gridCol" -> if (tblDepth == 1 && par == "tblGrid") table?.let { tb ->
                             tb.gridToks.add(i); tb.grid.add(XmlLite.attr(t.raw, Fmt.q(w, "w"))?.toDoubleOrNull()?.toInt() ?: 0)
                         }
@@ -1624,7 +1630,7 @@ internal class Parsed(xml: String) {
                             val c = cells[ci]
                             ECell(c.id, c.paras.mapTo(ArrayList()) { para(paras[it]) }, c.span, c.vCont, c.fill, c.id, c.nested)
                         })
-                    }, ArrayList(o.grid), simple, o.bordered)
+                    }, ArrayList(o.grid), simple, o.bordered, o.align)
                 }
                 else -> error("?")
             }

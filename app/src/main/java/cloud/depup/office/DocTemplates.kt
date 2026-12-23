@@ -17,6 +17,7 @@ object DocTemplates {
     private fun year() = Calendar.getInstance().get(Calendar.YEAR)
 
     val all: List<Tpl> = listOf(
+        Tpl("cv2", "CV Dua Kolom", "Bilah samping berwarna", CvTemplate::fillTwoColumn),
         Tpl("izin", "Surat Izin", "Tidak masuk sekolah/kerja", ::suratIzin),
         Tpl("ket_rtrw", "Surat Keterangan RT/RW", "Domisili / pengantar", ::suratKeteranganRtRw),
         Tpl("undangan", "Undangan Rapat", "Rapat pengurus / warga", ::undanganRapat),

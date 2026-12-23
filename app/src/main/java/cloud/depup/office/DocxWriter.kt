@@ -153,7 +153,8 @@ class DocxWriter(
             .append(jc).append("</w:pPr>").append(runsXml(runs)).append("</w:p>")
     }
 
-    private fun textWidthDxa(): Int {
+    /** Lebar area tulis (twip) menurut ukuran kertas & margin yang dipilih. */
+    fun textWidthDxa(): Int {
         val pgW = when (pageSize) { "Letter" -> 12240; "F4" -> 11907; else -> 11906 }
         val margin = when (marginMode) { 1 -> 680; 2 -> 2154; else -> 1417 }
         return pgW - 2 * margin
@@ -197,6 +198,9 @@ class DocxWriter(
         }
         body.append("</w:tbl><w:p><w:pPr><w:spacing w:after=\"60\"/></w:pPr></w:p>")
     }
+
+    /** Sisipkan paragraf/tabel WordprocessingML yang sudah jadi (dipakai templat, lihat [CvTemplate]). */
+    fun raw(xml: String) { body.append(xml) }
 
     /** Catatan: miring, teks cokelat di atas latar kuning muda — sama seperti tampilan di editor. */
     fun note(text: String) {

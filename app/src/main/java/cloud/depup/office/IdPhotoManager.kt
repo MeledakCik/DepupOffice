@@ -10,14 +10,11 @@ import android.graphics.Rect
 import android.net.Uri
 import android.view.Gravity
 import android.view.View
-import android.widget.FrameLayout
-import android.widget.ImageView
-import android.widget.LinearLayout
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import java.io.File
 import java.io.FileOutputStream
-import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
@@ -39,62 +36,34 @@ object IdPhotoManager {
     }
 
     /**
-     * Potong gambar sesuai rasio aspek yang dipilih (berpusat di tengah).
+     * Cari kedua mata dengan pendeteksi wajah bawaan Android (offline, tanpa unduhan). null = tidak ada wajah tegak
+     * yang yakin dikenali. Foto beberapa orang: dipakai wajah terbesar.
      */
-    fun cropRatio(src: Bitmap, aspect: AspectRatio): Bitmap {
-        val targetRatio = aspect.w.toFloat() / aspect.h.toFloat()
-        val srcRatio = src.width.toFloat() / src.height.toFloat()
-
-        var cropW = src.width
-        var cropH = src.height
-
-        if (srcRatio > targetRatio) {
-            cropW = (src.height * targetRatio).toInt()
-        } else {
-            cropH = (src.width / targetRatio).toInt()
+    private fun findEyes(src: Bitmap): IdPhotoCore.Eyes? = try {
+        val s = min(1f, 640f / max(src.width, src.height))
+        val w = ((src.width * s).toInt() / 2 * 2).coerceAtLeast(2)      // pendeteksi mensyaratkan lebar genap & RGB_565
+        val h = (src.height * s).toInt().coerceAtLeast(2)
+        val small = Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565)
+        Canvas(small).drawBitmap(src, null, Rect(0, 0, w, h), Paint(Paint.FILTER_BITMAP_FLAG))
+        val faces = arrayOfNulls<android.media.FaceDetector.Face>(4)
+        val n = android.media.FaceDetector(w, h, faces.size).findFaces(small, faces)
+        small.recycle()
+        val f = faces.take(n).filterNotNull().filter { it.confidence() >= 0.4f }.maxByOrNull { it.eyesDistance() }
+        f?.let {
+            val m = android.graphics.PointF().also(it::getMidPoint)
+            IdPhotoCore.Eyes(m.x * src.width / w, m.y * src.height / h, it.eyesDistance() * src.width / w)
         }
+    } catch (_: Exception) { null }
 
-        val startX = ((src.width - cropW) / 2).coerceAtLeast(0)
-        val startY = ((src.height - cropH) / 3).coerceAtLeast(0) // Sedikit lebih ke atas untuk posisi wajah
+    private class Made(val bmp: Bitmap, val cleanBg: Boolean)
 
-        return Bitmap.createBitmap(src, startX, startY, cropW.coerceAtMost(src.width - startX), cropH.coerceAtMost(src.height - startY))
-    }
-
-    /**
-     * Ganti warna latar belakang foto (mendeteksi latar sekitar kepala/bahu dan menggantinya dengan [newColor]).
-     */
-    fun changeBackground(src: Bitmap, newColor: Int): Bitmap {
-        val w = src.width
-        val h = src.height
-        val pixels = IntArray(w * h)
-        src.getPixels(pixels, 0, w, 0, 0, w, h)
-
-        // Sampel warna latar dari pojok kiri & kanan atas
-        val sample1 = pixels[0]
-        val sample2 = pixels[w - 1]
-        val sr1 = Color.red(sample1); val sg1 = Color.green(sample1); val sb1 = Color.blue(sample1)
-        val sr2 = Color.red(sample2); val sg2 = Color.green(sample2); val sb2 = Color.blue(sample2)
-
-        val outPixels = pixels.clone()
-
-        fun isBgPixel(r: Int, g: Int, b: Int): Boolean {
-            val d1 = abs(r - sr1) + abs(g - sg1) + abs(b - sb1)
-            val d2 = abs(r - sr2) + abs(g - sg2) + abs(b - sb2)
-            return d1 < 85 || d2 < 85
-        }
-
-        for (y in 0 until h) {
-            for (x in 0 until w) {
-                val idx = y * w + x
-                val p = pixels[idx]
-                val r = Color.red(p); val g = Color.green(p); val b = Color.blue(p)
-                if (isBgPixel(r, g, b)) {
-                    outPixels[idx] = newColor
-                }
-            }
-        }
-
-        return Bitmap.createBitmap(outPixels, w, h, Bitmap.Config.ARGB_8888)
+    private fun make(src: Bitmap, aspect: AspectRatio, color: Int?, tol: Int, eyes: IdPhotoCore.Eyes?): Made {
+        val b = IdPhotoCore.crop(src.width, src.height, aspect.w, aspect.h, eyes)
+        val px = IntArray(b.w * b.h)
+        src.getPixels(px, 0, b.w, b.x, b.y, b.w, b.h)
+        if (color == null) return Made(Bitmap.createBitmap(px, b.w, b.h, Bitmap.Config.ARGB_8888), true)
+        val r = IdPhotoCore.replaceBackground(px, b.w, b.h, color, tol)
+        return Made(Bitmap.createBitmap(r.pixels, b.w, b.h, Bitmap.Config.ARGB_8888), r.ok)
     }
 
     /**
@@ -154,103 +123,123 @@ object IdPhotoManager {
      */
     fun showDialog(activity: AppCompatActivity, onPickImage: (cb: (Uri) -> Unit) -> Unit) {
         onPickImage { uri ->
-            try {
-                val raw = Pdf.decode(activity, uri, 1600)
-                if (raw == null) {
-                    activity.toast("Gagal memuat foto")
-                    return@onPickImage
-                }
-                showEditorSheet(activity, raw)
-            } catch (_: Throwable) {
-                activity.toast("Gagal membaca file foto")
+            activity.work("Mencari posisi wajah…", {
+                val raw = Pdf.decode(activity, uri, 1600) ?: error("Gagal memuat foto")
+                raw to findEyes(raw)
+            }) { res ->
+                res.onSuccess { (raw, eyes) -> showEditorSheet(activity, raw, eyes) }
+                    .onFailure { activity.toast("Gagal membaca file foto") }
             }
         }
     }
 
-    private fun showEditorSheet(activity: AppCompatActivity, initialBmp: Bitmap) {
-        var currentAspect = AspectRatio.SIZE_3X4
-        var currentColor = COLOR_RED
-
-        var processedBmp = changeBackground(cropRatio(initialBmp, currentAspect), currentColor)
+    private fun showEditorSheet(activity: AppCompatActivity, photo: Bitmap, eyes: IdPhotoCore.Eyes?) {
+        var aspect = AspectRatio.SIZE_3X4
+        var color: Int? = COLOR_RED
+        var tol = 50
+        // pratinjau dihitung dari foto kecil (cepat & hemat memori); hasil simpan/cetak dari foto penuh
+        val k = min(1f, 800f / max(photo.width, photo.height))
+        val small = if (k < 1f) Bitmap.createScaledBitmap(photo, (photo.width * k).roundToInt().coerceAtLeast(1), (photo.height * k).roundToInt().coerceAtLeast(1), true) else photo
+        val smallEyes = eyes?.let { IdPhotoCore.Eyes(it.x * k, it.y * k, it.dist * k) }
+        var turn = 0                 // hasil hitungan lama yang datang terlambat dibuang
 
         activity.sheet { body, dismiss ->
             activity.sheetHeader(
                 body, R.drawable.ic_user, C.ACCENT, C.BLUE_BG,
-                "Pembuat Pasfoto Resmi", "Pilih ukuran 2x3, 3x4, 4x6 & warna latar", dismiss
+                "Pembuat Pasfoto", "Pilih ukuran, lalu warna latar", dismiss
             )
             val pad = activity.vbox().apply { setPadding(activity.dp(16), 0, activity.dp(16), activity.dp(20)) }
 
             val ivPreview = ZoomImageView(activity).apply {
-                setImageBitmap(processedBmp)
                 background = activity.shape(C.SURFACE2, 16)
                 setPadding(activity.dp(8), activity.dp(8), activity.dp(8), activity.dp(8))
+                contentDescription = "Pratinjau pasfoto"
             }
             pad.add(ivPreview, h = activity.dp(300))
+            val note = activity.tv("", 12f, C.MUTED).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
+            pad.add(note, top = 8)
 
-            fun updatePreview() {
-                processedBmp = changeBackground(cropRatio(initialBmp, currentAspect), currentColor)
-                ivPreview.setImageBitmap(processedBmp)
+            fun refresh() {
+                val mine = ++turn
+                val a = aspect; val c = color; val t = tol
+                Perf.io.execute {
+                    val m = try { make(small, a, c, t, smallEyes) } catch (_: Throwable) { null }
+                    activity.runOnUiThread {
+                        if (mine != turn || activity.isFinishing) return@runOnUiThread
+                        if (m == null) { activity.toast("Foto tidak dapat diolah"); return@runOnUiThread }
+                        ivPreview.setImageBitmap(m.bmp)
+                        note.text = listOfNotNull(
+                            if (eyes != null) "Wajah ditemukan, posisi kepala diatur otomatis." else "Wajah tidak terdeteksi, foto dipotong dari tengah. Pakai foto tegak menghadap kamera agar lebih tepat.",
+                            if (!m.cleanBg) "Latar foto ini kurang polos. Periksa tepi rambut dan bahu, geser pengatur di bawah, atau pilih Asli." else null
+                        ).joinToString(" ")
+                    }
+                }
             }
 
-            // Pilihan Ukuran
+            /** Deretan pilihan; yang terpilih selalu mengikuti ketukan terakhir. */
+            fun <T> choices(items: List<Pair<String, T>>, picked: () -> T, tint: (T) -> Int, pick: (T) -> Unit): View {
+                val row = activity.hbox()
+                val views = ArrayList<Pair<android.widget.TextView, T>>()
+                fun paint() = views.forEach { (v, x) ->
+                    val on = x == picked()
+                    val bg = if (on) tint(x) else C.SURFACE2
+                    v.background = activity.shape(bg, 100, if (on) C.ACCENT else C.LINE, 1)
+                    v.setTextColor(if (!on) C.TEXT else if (Color.luminance(bg) > 0.5f) Color.BLACK else Color.WHITE)
+                    v.isSelected = on
+                }
+                items.forEach { (label, x) ->
+                    val v = activity.tv(label, 13f, C.TEXT, true).apply {
+                        gravity = Gravity.CENTER
+                        minHeight = activity.dp(48)
+                        setPadding(activity.dp(14), 0, activity.dp(14), 0)
+                        setOnClickListener { pick(x); paint(); refresh() }
+                    }
+                    views.add(v to x)
+                    row.add(v, w = WRAP, side = 3)
+                }
+                paint()
+                return android.widget.HorizontalScrollView(activity).apply { isHorizontalScrollBarEnabled = false; addView(row) }
+            }
+
             pad.add(activity.tv("Ukuran Pasfoto", 13f, C.TEXT, true), top = 12)
-            val sizeRow = activity.hbox().apply {
-                AspectRatio.values().forEach { aspect ->
-                    val isSel = aspect == currentAspect
-                    val btn = activity.tv(aspect.label, 12f, if (isSel) Color.WHITE else C.TEXT, true).apply {
-                        background = activity.shape(if (isSel) C.ACCENT else C.SURFACE2, 100)
-                        setPadding(activity.dp(10), activity.dp(6), activity.dp(10), activity.dp(6))
-                        setOnClickListener {
-                            currentAspect = aspect
-                            updatePreview()
-                        }
-                    }
-                    add(btn, w = WRAP, side = 3)
-                }
-            }
-            pad.add(android.widget.HorizontalScrollView(activity).apply {
-                isHorizontalScrollBarEnabled = false
-                addView(sizeRow)
-            }, top = 6)
+            pad.add(choices(AspectRatio.values().map { it.label to it }, { aspect }, { C.ACCENT }) { aspect = it }, top = 6)
 
-            // Pilihan Warna Latar
             pad.add(activity.tv("Warna Latar Belakang", 13f, C.TEXT, true), top = 12)
-            val colorRow = activity.hbox().apply {
-                val colors = listOf(
-                    Pair("Merah", COLOR_RED),
-                    Pair("Biru", COLOR_BLUE),
-                    Pair("Putih", COLOR_WHITE),
-                    Pair("Abu", COLOR_GREY)
-                )
-                colors.forEach { (label, col) ->
-                    val isSel = col == currentColor
-                    val btn = activity.tv(label, 12f, if (isSel) Color.WHITE else C.TEXT, true).apply {
-                        background = activity.shape(if (isSel) col else C.SURFACE2, 100)
-                        setPadding(activity.dp(12), activity.dp(6), activity.dp(12), activity.dp(6))
-                        setOnClickListener {
-                            currentColor = col
-                            updatePreview()
-                        }
-                    }
-                    add(btn, w = WRAP, side = 3)
+            pad.add(choices(listOf<Pair<String, Int?>>("Merah" to COLOR_RED, "Biru" to COLOR_BLUE, "Putih" to COLOR_WHITE, "Abu" to COLOR_GREY, "Asli" to null),
+                { color }, { it ?: C.ACCENT }) { color = it }, top = 6)
+
+            pad.add(activity.tv("Jangkauan Hapus Latar", 13f, C.TEXT, true), top = 12)
+            pad.add(activity.tv("Geser ke kanan bila latar lama masih tersisa, ke kiri bila baju atau rambut ikut terhapus.", 12f, C.MUTED), top = 2)
+            pad.add(android.widget.SeekBar(activity).apply {
+                max = 100; progress = tol
+                val tint = android.content.res.ColorStateList.valueOf(C.ACCENT)
+                progressTintList = tint; thumbTintList = tint
+                progressBackgroundTintList = android.content.res.ColorStateList.valueOf(C.LINE_STRONG)
+                contentDescription = "Jangkauan hapus latar"
+                minimumHeight = activity.dp(48)
+                setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                    private var dragging = false
+                    override fun onProgressChanged(s: android.widget.SeekBar, p: Int, fromUser: Boolean) { tol = p; if (fromUser && !dragging) refresh() }
+                    override fun onStartTrackingTouch(s: android.widget.SeekBar) { dragging = true }
+                    override fun onStopTrackingTouch(s: android.widget.SeekBar) { dragging = false; refresh() }
+                })
+            }, top = 4)
+
+            /** Simpan persis pilihan yang tampil di layar, dihitung ulang bila pratinjau belum menyusul. */
+            fun finish(save: (Bitmap, AspectRatio) -> Unit) {
+                val a = aspect; val c = color; val t = tol
+                turn++
+                dismiss()
+                activity.work("Menyiapkan pasfoto…", { make(photo, a, c, t, eyes).bmp }) { r ->
+                    r.onSuccess { save(it, a) }.onFailure { activity.toast("Foto tidak dapat diolah") }
                 }
             }
-            pad.add(colorRow, top = 6)
-
-            // Tombol Simpan
-            val actionRow = activity.hbox().apply {
-                add(activity.btn("Simpan 1 Pasfoto", false, C.ACCENT) {
-                    dismiss()
-                    saveSingle(activity, processedBmp, currentAspect)
-                }, w = 0, weight = 1f)
-
-                add(activity.btn("Cetak Lembar A4", true, C.ACCENT, R.drawable.ic_print) {
-                    dismiss()
-                    saveA4Sheet(activity, processedBmp, currentAspect)
-                }, w = 0, weight = 1f, side = 8)
-            }
-            pad.add(actionRow, top = 16)
+            pad.add(activity.hbox().apply {
+                add(activity.btn("Simpan 1 Pasfoto", false, C.ACCENT) { finish { b, a -> saveSingle(activity, b, a) } }, w = 0, weight = 1f)
+                add(activity.btn("Cetak Lembar A4", true, C.ACCENT, R.drawable.ic_print) { finish { b, a -> saveA4Sheet(activity, b, a) } }, w = 0, weight = 1f, side = 8)
+            }, top = 16)
             body.add(pad)
+            refresh()
         }
     }
 

@@ -113,8 +113,8 @@ object FrameStats : Application.ActivityLifecycleCallbacks {
             typeface = android.graphics.Typeface.MONOSPACE
             background = G2Drawable().apply { cornerRadius = a.dp(10).toFloat(); setColor(0xB3000000.toInt()) }
             setPadding(a.dp(8), a.dp(4), a.dp(8), a.dp(4))
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            isClickable = false; isFocusable = false
+            contentDescription = "Pantau kelancaran. Ketuk untuk penjelasan"
+            setOnClickListener { explain(a) }
             elevation = a.dp(12).toFloat()
         }
         val decor = a.window.decorView as? ViewGroup ?: return
@@ -123,6 +123,26 @@ object FrameStats : Application.ActivityLifecycleCallbacks {
         })
         hud = tv
         main.post(tick)
+    }
+
+    /** "Ini untuk apa?" — arti tiap angka + cara mematikan, langsung dari kotaknya. */
+    private fun explain(a: Activity) {
+        if (a.isFinishing) return
+        androidx.appcompat.app.AlertDialog.Builder(a)
+            .setTitle("Kotak angka ini untuk apa?")
+            .setMessage("Alat uji kelancaran aplikasi, bukan bagian dari dokumen Anda.\n\n" +
+                "• Hz: berapa kali layar diperbarui per detik\n" +
+                "• p95: waktu menggambar satu frame / batas idealnya. Lebih kecil lebih mulus\n" +
+                "• telat: bagian frame yang melewati batas itu\n" +
+                "• input→frame: jeda dari sentuhan sampai layar bereaksi\n" +
+                "• heap / native: memori yang dipakai\n\n" +
+                "Bisa dinyalakan lagi di Saya › Tampilan › Pantau kelancaran.")
+            .setPositiveButton("Mengerti", null)
+            .setNegativeButton("Sembunyikan") { _, _ ->
+                set(a, false)
+                if (a is MainActivity) a.recreate()   // sakelar di Setelan ikut mati
+            }
+            .show()
     }
 
     private fun detach(a: Activity) {
@@ -169,7 +189,7 @@ object FrameStats : Application.ActivityLifecycleCallbacks {
                     (rt.totalMemory() - rt.freeMemory()) shr 20, rt.maxMemory() shr 20,
                     android.os.Debug.getNativeHeapAllocatedSize() shr 20)
                 val pw = if (Power.level != Power.NORMAL) " · ${Power.label()}" else ""   // Modul 14
-                main.post { if (hud === tv) tv.text = text + mem + pw }
+                main.post { if (hud === tv) tv.text = "Uji kelancaran (ketuk: info)\n" + text + mem + pw }
             }
             main.postDelayed(this, 1000L)
         }
