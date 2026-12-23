@@ -109,4 +109,15 @@ class NotesTest {
         assertTrue(NoteViews.matches(text, "KEDUA"))
         assertFalse(NoteViews.matches(text, "keempat"))
     }
+
+    @Test
+    fun restoreKeepsNewestAndNeverDrops() {
+        fun n(id: Long, t: String, up: Long) = Note(id, t, created = 1L, updated = up)
+        val r = NoteMerge.merge(listOf(n(1, "baru", 50), n(2, "lama", 10), n(9, "hanya di HP", 5)), listOf(n(1, "usang", 20), n(2, "terkini", 30), n(3, "dari cadangan", 7)))
+        assertEquals(1, r.added); assertEquals(1, r.updated)
+        assertEquals(listOf("baru", "terkini", "hanya di HP", "dari cadangan"), r.list.map { it.title })
+        val again = NoteMerge.merge(r.list, NoteCodec.decode(NoteCodec.encode(r.list)))
+        assertEquals("memulihkan dua kali tidak menggandakan", 0, again.added + again.updated)
+        assertEquals(4, again.list.size)
+    }
 }
