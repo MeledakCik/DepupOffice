@@ -6,7 +6,7 @@ import java.io.File
 
 class CvTemplateTest {
     private fun build(fill: (DocxWriter) -> Unit, size: String = "A4", margin: Int = 0): DocxDocument {
-        val f = File.createTempFile("cv", ".docx").apply { deleteOnExit() }
+        val f = File.createTempFile("templat", ".docx").apply { deleteOnExit() }
         val w = DocxWriter(f, size, margin)
         w.beginPage(); fill(w); w.finish()
         return DocxDocument.open(f) ?: error("docx tidak bisa dibuka")

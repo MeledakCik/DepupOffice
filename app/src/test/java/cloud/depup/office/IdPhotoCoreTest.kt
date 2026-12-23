@@ -21,7 +21,7 @@ class IdPhotoCoreTest {
             when {
                 r2 < 0.8 -> rgb(190 + g, 140 + g, 110 + g)
                 r2 < 1.0 -> rgb(40 + g, 30 + g, 28 + g)
-                y > 250 && abs(x - 150) < 40 + (y - 250) -> if (abs(x - 150) > 32 + (y - 250)) rgb(60, 60, 70) else rgb(228 + g, 230 + g, 232 + g)
+                y > 250 && abs(x - 150) < 40 + (y - 250) -> if (y < 258 || abs(x - 150) > 32 + (y - 250)) rgb(60, 60, 70) else rgb(228 + g, 230 + g, 232 + g)
                 busy -> rnd.nextInt() or (0xFF shl 24)
                 else -> rgb(230 + g, 232 + g, 235 + g)
             }
@@ -46,6 +46,18 @@ class IdPhotoCoreTest {
     }
 
     @Test fun latarRamaiDitandaiPerluDiperiksa() = assertFalse(IdPhotoCore.replaceBackground(portrait(busy = true), w, h, red).ok)
+
+    /** Tembok berubah rona dari kiri ke kanan + kemeja putih tanpa garis tepi: kemeja harus utuh. */
+    @Test fun kemejaPutihTidakTerhapusDiTembokBergradasi() {
+        val px = IntArray(w * h) { i ->
+            val x = i % w; val y = i / w
+            val shirt = y > 250 && abs(x - 150) < 60 + (y - 250) / 2
+            if (shirt) 0xFFE4E8EC.toInt() else (0xFF shl 24) or ((205 - x / 5) shl 16) or ((215 - x / 8 - y / 40) shl 8) or (225 - x / 9)
+        }
+        val r = IdPhotoCore.replaceBackground(px, w, h, red)
+        for (y in 260 until 398 step 10) for (x in 100..200 step 10) assertEquals("kemeja $x,$y", 0xFFE4E8EC.toInt(), r.pixels[y * w + x])
+        for ((x, y) in listOf(3 to 3, 295 to 3, 10 to 390, 290 to 390)) assertEquals("latar $x,$y", red, r.pixels[y * w + x])
+    }
 
     @Test fun potongBerdasarkanMata() {
         val b = IdPhotoCore.crop(1200, 1600, 3, 4, IdPhotoCore.Eyes(500f, 700f, 100f))

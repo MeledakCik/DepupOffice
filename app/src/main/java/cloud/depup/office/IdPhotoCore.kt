@@ -47,33 +47,68 @@ object IdPhotoCore {
     fun replaceBackground(src: IntArray, w: Int, h: Int, color: Int, tol: Int = 50): Result {
         val n = w * h
         if (w < 8 || h < 8 || src.size < n) return Result(src.copyOf(), false)
-        val limit = 14f + tol.coerceIn(0, 100) * 0.72f       // jarak ke warna latar setempat
+        val limit = 8f + tol.coerceIn(0, 100) * 0.36f        // jarak ke warna latar yang diharapkan di titik itu
         val step = 7f + tol.coerceIn(0, 100) * 0.16f         // loncatan antarpiksel: tepi objek menghentikan rambatan
 
-        // warna latar per titik = campuran warna tepi kiri, kanan & atas di sekitarnya (latar bergradasi tetap dikenali)
-        val sideH = max(1, h * 45 / 100)
-        val top = strip(src, w, 0, 0, w, max(2, h / 60))
-        val lft = strip(src, w, 0, 0, max(2, w / 60), sideH)
-        val rgt = strip(src, w, w - max(2, w / 60), 0, w, sideH)
-        val refs = arrayOf(top, lft, rgt)
+        // Tahap 1: warna latar = bidang warna dari tepi atas & samping. Tahap 2: dihaluskan memakai latar yang sudah
+        // ditemukan, sehingga tembok yang makin gelap / berubah rona dikenali tanpa melonggarkan batas (kemeja aman).
+        val model = Backdrop(w, h)
+        val sx = max(1, w / 60); val sy = max(1, h / 60)
+        var pts = IntArray(0).toMutableList()
+        for (y in 0 until sy step max(1, sy / 4)) for (x in 0 until w step max(1, w / 200)) pts.add(y * w + x)
+        for (y in 0 until h * 45 / 100 step max(1, h / 200)) for (x in 0 until sx step max(1, sx / 4)) { pts.add(y * w + x); pts.add(y * w + w - 1 - x) }
+        model.fit(src, pts, 3)
 
         val bg = ByteArray(n)
         val queue = IntArray(n)
-        var qh = 0; var qt = 0
-        fun near(i: Int): Boolean { var d = Float.MAX_VALUE; for (r in refs) d = min(d, dist(src[i], r)); return d <= limit }
-        fun seed(i: Int) { if (bg[i].toInt() == 0 && near(i)) { bg[i] = 1; queue[qt++] = i } }
-        for (x in 0 until w) seed(x)
-        for (y in 0 until h * 60 / 100) { seed(y * w); seed(y * w + w - 1) }
-        while (qh < qt) {
-            val i = queue[qh++]
-            val x = i % w
-            fun go(j: Int) { if (bg[j].toInt() == 0 && dist(src[i], src[j]) <= step && near(j)) { bg[j] = 1; queue[qt++] = j } }
-            if (x > 0) go(i - 1)
-            if (x < w - 1) go(i + 1)
-            if (i >= w) go(i - w)
-            if (i < n - w) go(i + w)
+        var qt = 0
+        fun near(i: Int): Boolean = dist(src[i], model.at(i % w, i / w)) <= limit
+        fun grow() {
+            java.util.Arrays.fill(bg, 0)
+            var qh = 0; qt = 0
+            fun seed(i: Int) { if (bg[i].toInt() == 0 && near(i)) { bg[i] = 1; queue[qt++] = i } }
+            for (x in 0 until w) seed(x)
+            for (y in 0 until h * 60 / 100) { seed(y * w); seed(y * w + w - 1) }
+            while (qh < qt) {
+                val i = queue[qh++]
+                val x = i % w
+                fun go(j: Int) { if (bg[j].toInt() == 0 && dist(src[i], src[j]) <= step && near(j)) { bg[j] = 1; queue[qt++] = j } }
+                if (x > 0) go(i - 1)
+                if (x < w - 1) go(i + 1)
+                if (i >= w) go(i - w)
+                if (i < n - w) go(i + w)
+            }
+        }
+        grow()
+        if (qt > n / 20) {
+            pts = ArrayList()
+            for (k in 0 until qt step max(1, qt / 6000)) pts.add(queue[k])
+            model.fit(src, pts, 6)
+            grow()
         }
         val filled = qt
+
+        // Celah kecil di sela rambut yang terkurung: warnanya nyaris persis latar, kecil, dan dekat tepi latar.
+        // Daerah besar (kemeja putih di tembok putih) dan yang jauh dari latar (putih mata) tidak disentuh.
+        val reach = max(3, w / 30); val pocket = max(20, n / 300)
+        fun hole(i: Int) = bg[i].toInt() == 0 && dist(src[i], model.at(i % w, i / w)) <= limit * 0.6f
+        val seen = BooleanArray(n)
+        for (s in 0 until n) {
+            if (seen[s] || !hole(s)) continue
+            var qh = 0; var qe = 0; var close = false
+            queue[qe++] = s; seen[s] = true
+            while (qh < qe) {
+                val i = queue[qh++]; val x = i % w; val y = i / w
+                if (!close) close = (x >= reach && bg[i - reach].toInt() == 1) || (x + reach < w && bg[i + reach].toInt() == 1) ||
+                    (y >= reach && bg[i - reach * w].toInt() == 1)
+                fun go(j: Int) { if (!seen[j] && hole(j)) { seen[j] = true; queue[qe++] = j } }
+                if (x > 0) go(i - 1)
+                if (x < w - 1) go(i + 1)
+                if (y > 0) go(i - w)
+                if (y < h - 1) go(i + w)
+            }
+            if (close && qe <= pocket) for (k in 0 until qe) bg[queue[k]] = 1
+        }
         fillSpecks(bg, w, h, max(12, n / 4000), queue)
 
         // latar polos = hampir seluruh tepi atas terambah; pasfoto yang wajar menyisakan orangnya
@@ -94,7 +129,7 @@ object IdPhotoCore {
                 a <= 0.001f -> color or (0xFF shl 24)
                 else -> {
                     val c = src[i]
-                    val b = nearest(refs, c)
+                    val b = model.at(i % w, i / w)
                     // piksel tepi = campuran orang + latar lama; keluarkan bagian latar lamanya sebelum dicampur latar baru
                     val af = max(a, 0.35f)
                     fun mix(p: Int, old: Int, new: Int): Int {
@@ -109,16 +144,62 @@ object IdPhotoCore {
         return Result(out, ok)
     }
 
-    /** Median per kanal: tahan terhadap rambut / bahu yang menyentuh tepi foto. */
-    private fun strip(p: IntArray, w: Int, x0: Int, y0: Int, x1: Int, y1: Int): Int {
-        val r = IntArray(256); val g = IntArray(256); val b = IntArray(256)
-        var n = 0
-        for (y in y0 until y1) for (x in x0 until x1) { val c = p[y * w + x]; r[c shr 16 and 255]++; g[c shr 8 and 255]++; b[c and 255]++; n++ }
-        fun med(a: IntArray): Int { var s = 0; for (i in 0..255) { s += a[i]; if (s * 2 >= n) return i }; return 255 }
-        return (med(r) shl 16) or (med(g) shl 8) or med(b)
-    }
+    /** Warna latar sebagai fungsi halus dari posisi (bidang / kuadrat), dicocokkan dengan kuadrat terkecil yang membuang pencilan. */
+    private class Backdrop(val w: Int, val h: Int) {
+        private val c = Array(3) { DoubleArray(6) }
+        private fun basis(x: Int, y: Int, o: DoubleArray) {
+            val u = 2.0 * x / (w - 1) - 1; val v = 2.0 * y / (h - 1) - 1
+            o[0] = 1.0; o[1] = u; o[2] = v; o[3] = u * u; o[4] = u * v; o[5] = v * v
+        }
 
-    private fun nearest(refs: Array<Int>, c: Int): Int { var best = refs[0]; for (r in refs) if (dist(c, r) < dist(c, best)) best = r; return best }
+        fun at(x: Int, y: Int): Int {
+            val u = 2.0 * x / (w - 1) - 1; val v = 2.0 * y / (h - 1) - 1
+            var out = 0
+            for (k in 0..2) {
+                val a = c[k]
+                val s = a[0] + a[1] * u + a[2] * v + a[3] * u * u + a[4] * u * v + a[5] * v * v
+                out = (out shl 8) or (s + 0.5).toInt().coerceIn(0, 255)
+            }
+            return out
+        }
+
+        /** [terms] 3 = bidang, 6 = kuadrat. Titik yang jauh dari hasil (rambut, bahu di tepi foto) dibuang lalu diulang. */
+        fun fit(px: IntArray, pts: List<Int>, terms: Int) {
+            var use = pts
+            for (round in 0 until 5) {
+                solve(px, use, terms)
+                val d = pts.map { dist(px[it], at(it % w, it / w)) }
+                val cut = max(6f, d.sorted()[d.size / 2] * 2.5f)
+                val keep = pts.filterIndexed { i, _ -> d[i] <= cut }
+                if (keep.size < terms * 8 || keep.size == use.size) break
+                use = keep
+            }
+        }
+
+        private fun solve(px: IntArray, pts: List<Int>, t: Int) {
+            val m = Array(t) { DoubleArray(t + 3) }
+            val o = DoubleArray(6)
+            for (i in pts) {
+                basis(i % w, i / w, o)
+                for (r in 0 until t) {
+                    for (q in 0 until t) m[r][q] += o[r] * o[q]
+                    for (k in 0..2) m[r][t + k] += o[r] * (px[i] shr (16 - 8 * k) and 255)
+                }
+            }
+            for (r in 1 until t) m[r][r] += pts.size * 1e-3      // redam ekstrapolasi ke daerah tanpa contoh
+            for (p in 0 until t) {
+                var best = p
+                for (r in p + 1 until t) if (abs(m[r][p]) > abs(m[best][p])) best = r
+                val tmp = m[p]; m[p] = m[best]; m[best] = tmp
+                if (abs(m[p][p]) < 1e-9) continue
+                for (r in 0 until t) if (r != p) {
+                    val f = m[r][p] / m[p][p]
+                    for (q in p until t + 3) m[r][q] -= f * m[p][q]
+                }
+            }
+            for (k in 0..2) for (r in 0 until 6) c[k][r] = if (r < t && abs(m[r][r]) >= 1e-9) m[r][t + k] / m[r][r] else 0.0
+        }
+    }
 
     /** Beda warna: beda terang dibobot lebih ringan daripada beda rona, supaya bayangan di tembok tetap dianggap latar. */
     private fun dist(a: Int, b: Int): Float {
