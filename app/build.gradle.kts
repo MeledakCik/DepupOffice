@@ -74,9 +74,12 @@ android {
     }
 
     buildTypes {
-        // Versi tes (Run dari Android Studio) memakai kunci yang sama dengan APK rilis bila keystore tersedia: bisa
-        // saling memperbarui tanpa menghapus aplikasi, jadi catatan & widget di HP penguji tidak hilang.
+        // Versi tes (Run dari Android Studio) = aplikasi TERPISAH "Depup Tes" di samping aplikasi asli. Dulu keduanya
+        // memakai id yang sama: beda tanda tangan → Android Studio minta menghapus aplikasi asli beserta semua catatan.
+        // Kunci rilis dipakai bila ada, supaya versi tes dari komputer lain pun bisa saling memperbarui.
         debug {
+            applicationIdSuffix = ".tes"
+            versionNameSuffix = "-tes"
             signingConfigs.getByName("release").let { if (it.storeFile != null) signingConfig = it }
         }
         release {
