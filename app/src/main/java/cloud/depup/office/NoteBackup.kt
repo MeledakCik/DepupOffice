@@ -43,6 +43,16 @@ object NoteBackup {
     private const val DELAY_MS = 1500L
     private val main = Handler(Looper.getMainLooper())
 
+    /**
+     * Pemilih berkas yang langsung terbuka di folder cadangan (dulu terbuka di "Terbaru", tempat berkasnya tidak
+     * terlihat). Jenis berkas tidak disaring: tiap HP memberi tipe berbeda untuk .json, isinya diperiksa di [open].
+     */
+    class Pick : androidx.activity.result.contract.ActivityResultContracts.OpenDocument() {
+        override fun createIntent(context: Context, input: Array<String>) = super.createIntent(context, input)
+            .putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI, android.provider.DocumentsContract.buildDocumentUri(
+                "com.android.externalstorage.documents", "primary:" + Files.mediaPath(DIR)))
+    }
+
     private fun sp(ctx: Context) = ctx.applicationContext.getSharedPreferences(PREF, Context.MODE_PRIVATE)
 
     fun on(ctx: Context) = sp(ctx).getBoolean("on", true)

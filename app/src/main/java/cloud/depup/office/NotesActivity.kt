@@ -24,7 +24,7 @@ class NotesActivity : AppCompatActivity() {
     private lateinit var promo: View
     private var query = ""
     private val refill = Runnable { fill() }
-    private val pickBackup = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+    private val pickBackup = registerForActivityResult(NoteBackup.Pick()) { uri ->
         if (uri != null) work("Memulihkan catatan…", { Notes.restore(this, NoteBackup.open(this, uri)) }) { r ->
             r.onSuccess {
                 toast(if (it.added + it.updated == 0) "Semua catatan di cadangan ini sudah ada" else "${it.added} catatan dipulihkan" + if (it.updated > 0) ", ${it.updated} diperbarui" else "")
@@ -34,7 +34,7 @@ class NotesActivity : AppCompatActivity() {
     }
 
     private fun restoreNotes() {
-        try { pickBackup.launch(arrayOf("application/json", "application/octet-stream", "text/plain")) }
+        try { pickBackup.launch(arrayOf("*/*")) }
         catch (_: android.content.ActivityNotFoundException) { toast("Pemilih berkas tidak tersedia di HP ini") }
     }
 
