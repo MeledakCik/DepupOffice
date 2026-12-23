@@ -1,7 +1,8 @@
-Versi 4.5.0
-• Tampilan kaca baru: bilah atas, menu, dan navigasi tab yang lebih halus & cair.
-• Editor lebih cepat dan ringan: dokumen dimuat bertahap, gulir lebih mulus, seleksi lintas paragraf.
-• Catatan: poin & nomor otomatis, tebal & miring, serta Urungkan saat menghapus.
-• Sheet tanpa batas dengan Urungkan/Ulangi di bilah atas.
-• Penyimpanan lebih aman (anti-gagal tulis) dan perlindungan Dokumen Terlindungi ditingkatkan.
-• Aksesibilitas, hemat baterai, dan perbaikan stabilitas.
+Versi 4.6.0
+• Tabel di editor Word tidak lagi terpotong.
+• Template CV baru, termasuk CV Dua Kolom.
+• Tanda tangan masuk di bawah foto, dan gambar bisa digeser.
+• Pasfoto: posisi wajah otomatis, hapus latar lebih rapi.
+• Tanda Spasi di tab Tinjau.
+• Catatan punya cadangan otomatis di Documents/DepUp Office/Catatan (tidak dikunci, bisa dimatikan).
+• Perbaikan stabilitas.

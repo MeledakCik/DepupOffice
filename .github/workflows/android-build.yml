@@ -188,10 +188,10 @@ jobs:
           if-no-files-found: error
 
   play:
-    name: Upload ke Google Play (draft)
+    name: Upload ke Google Play
     # Hanya dari tag rilis. Butuh secret PLAY_SERVICE_ACCOUNT_JSON (isi berkas JSON service account Google Play
-    # Developer API). Rilis dibuat sebagai DRAFT di jalur produksi: tidak ada yang dirilis ke pengguna
-    # sebelum dikirim untuk ditinjau dari Play Console.
+    # Developer API). Jalur uji (vars.PLAY_TRACK, mis. alpha): langsung diterbitkan ke penguji. Jalur produksi:
+    # selalu DRAFT, tidak ada yang sampai ke pengguna sebelum dikirim dari Play Console.
     if: startsWith(github.ref, 'refs/tags/')
     needs: [ build ]
     runs-on: ubuntu-latest
@@ -217,8 +217,23 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Upload AAB to Google Play
-        if: steps.cred.outputs.ok == 'true'
+      - name: Terbitkan ke penguji (jalur uji)
+        id: test
+        if: steps.cred.outputs.ok == 'true' && vars.PLAY_TRACK && vars.PLAY_TRACK != 'production'
+        continue-on-error: true
+        uses: r0adkll/upload-google-play@v1
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: cloud.depup.office
+          releaseFiles: dist/*.aab
+          tracks: ${{ vars.PLAY_TRACK }}
+          status: completed
+          releaseName: ${{ github.ref_name }}
+          whatsNewDirectory: distribution/whatsnew
+
+      # Produksi, atau Play menolak penerbitan langsung (mis. aplikasi masih berstatus draft): simpan sebagai draft.
+      - name: Upload AAB to Google Play (draft)
+        if: steps.cred.outputs.ok == 'true' && steps.test.outcome != 'success'
         uses: r0adkll/upload-google-play@v1
         with:
           serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
