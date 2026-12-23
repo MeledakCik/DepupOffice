@@ -74,6 +74,11 @@ android {
     }
 
     buildTypes {
+        // Versi tes (Run dari Android Studio) memakai kunci yang sama dengan APK rilis bila keystore tersedia: bisa
+        // saling memperbarui tanpa menghapus aplikasi, jadi catatan & widget di HP penguji tidak hilang.
+        debug {
+            signingConfigs.getByName("release").let { if (it.storeFile != null) signingConfig = it }
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true

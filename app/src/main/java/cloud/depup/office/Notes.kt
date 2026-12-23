@@ -188,7 +188,8 @@ object Notes {
         } catch (_: Throwable) {
             // berkas rusak: simpan salinannya (tidak dihapus) lalu mulai dari daftar kosong
             try { f.baseFile.copyTo(File(f.baseFile.parentFile, "notes-rusak-${System.currentTimeMillis()}.json"), true) } catch (_: Throwable) {}
-            mutableListOf()
+            // cadangan milik pemasangan ini masih utuh → dipakai, catatan tidak tampak hilang
+            NoteBackup.ownCopy(ctx) ?: mutableListOf()
         }
         cache = l
         return l
@@ -201,6 +202,7 @@ object Notes {
             out = f.startWrite()
             out.write(NoteCodec.encode(l).toByteArray(Charsets.UTF_8))
             f.finishWrite(out)
+            NoteBackup.changed(ctx)
         } catch (_: Throwable) {
             out?.let { f.failWrite(it) }
         }
@@ -236,6 +238,18 @@ object Notes {
         NoteWidgets.refresh(ctx)
         return c.updated
     }
+
+    /** Gabungkan catatan dari cadangan; yang sudah ada tidak pernah ditimpa versi lebih lama. */
+    fun restore(ctx: Context, incoming: List<Note>): NoteMerge.Result {
+        val r = synchronized(lock) {
+            NoteMerge.merge(loaded(ctx), incoming.map { it.copy() }).also { if (it.added + it.updated > 0) { cache = it.list; persist(ctx, it.list) } }
+        }
+        NoteWidgets.refresh(ctx)
+        return r
+    }
+
+    /** Waktu berkas catatan terakhir ditulis; 0 = belum ada. */
+    fun modifiedAt(ctx: Context): Long = file(ctx).baseFile.lastModified()
 
     fun delete(ctx: Context, id: Long) {
         synchronized(lock) {

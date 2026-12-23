@@ -67,6 +67,7 @@ class DepupApp : Application() {
                 val day = started - 24 * 3600_000L
                 Durable.cleanupParts(java.io.File(filesDir, "drafts"), day)
                 Durable.cleanupParts(java.io.File(filesDir, "sheet-drafts"), day)
+                NoteBackup.catchUp(this, Notes.modifiedAt(this))
             } catch (_: Throwable) {}
         }.start()
         Perf.init(this)
