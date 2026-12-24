@@ -235,10 +235,24 @@ object Theme {
         if (Edge.on(a)) { w.statusBarColor = Color.TRANSPARENT; w.navigationBarColor = Color.TRANSPARENT }
         else { w.statusBarColor = bar; w.navigationBarColor = C.BG }   // menyatu dengan halaman
         val lightBars = Color.luminance(bar) > 0.5f
+        if (Build.VERSION.SDK_INT >= 30) {
+            // Android 11+: ganti warna ikon bilah sistem TANPA menata ulang jendela (flag lama memicu tata letak
+            // penuh — terasa sebagai sendatan di tengah pudaran ganti tema)
+            val ic = w.insetsController
+            if (ic != null) {
+            val want = (if (lightBars) android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS else 0) or
+                (if (!C.dark) android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS else 0)
+            val mask = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            if (ic.systemBarsAppearance and mask != want) ic.setSystemBarsAppearance(want, mask)
+            return
+            }
+        }
+        @Suppress("DEPRECATION")
         var f = w.decorView.systemUiVisibility
         f = if (lightBars) f or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR else f and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
         f = if (!C.dark) f or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR else f and View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR.inv()
-        w.decorView.systemUiVisibility = f
+        @Suppress("DEPRECATION")
+        if (w.decorView.systemUiVisibility != f) w.decorView.systemUiVisibility = f
     }
 }
 

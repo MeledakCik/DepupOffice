@@ -182,7 +182,9 @@ class MainActivity : AppCompatActivity(), ThemeFade.Host {
         if (::content.isInitialized) content.removeCallbacks(prebuild)
         swapGen++; swapping = false; titleAnim = false; splashing = false
         for (i in pages.indices) { pages[i] = null; pageKey[i] = null }
-        startupDone = false   // tema baru: semua tab lobi dibangun ulang sekaligus
+        startupDone = false   // tema baru: semua tab lobi dibangun ulang — tapi SESUDAH pudaran tema
+        // tab lain tidak dibangun selama pudaran (dulu satu halaman per frame tepat saat memudar → patah-patah)
+        hold(ThemeFade.FADE_MS + 350L)
         orphans.clear()
         sv = null; renderedTab = -1; docsList = null; docsSearch = null; continueKey = null; scrollRun = 0
         contentJob?.cancel(); contentJob = null
