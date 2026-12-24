@@ -128,23 +128,30 @@ internal class PicHandles(ctx: Context, private val v: PicView) : View(ctx), and
     private var grab = 0
     private var sx = 0f; private var sy = 0f
 
+    /** Gambar berhenti bergerak (gulir, zoom, atau keyboard selesai) → menunya muncul di tempat yang baru. */
+    private val settled = Runnable { if (grab == 0) v.onDrag?.invoke(false) }
+
     init { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
 
     override fun onAttachedToWindow() { super.onAttachedToWindow(); viewTreeObserver.addOnPreDrawListener(this) }
-    override fun onDetachedFromWindow() { viewTreeObserver.removeOnPreDrawListener(this); v.alpha = 1f; super.onDetachedFromWindow() }
+    override fun onDetachedFromWindow() { viewTreeObserver.removeOnPreDrawListener(this); removeCallbacks(settled); v.alpha = 1f; super.onDetachedFromWindow() }
 
     /** Ikuti gambar saat halaman digulir / diperbesar. */
     override fun onPreDraw(): Boolean {
-        if (grab == 0 && v.isAttachedToWindow) {
-            now.set(0f, 0f, v.width.toFloat(), v.height.toFloat())
-            SelectionKit.localToSc(v, this).mapRect(now)
-            if (now != box) { box.set(now); invalidate() }
+        if (grab == 0) {
+            // gambarnya dibangun ulang / dilepas dari layar: titiknya tidak boleh tertinggal di halaman
+            if (!v.isAttachedToWindow) now.setEmpty()
+            else { now.set(0f, 0f, v.width.toFloat(), v.height.toFloat()); SelectionKit.localToSc(v, this).mapRect(now) }
+            if (now != box) {
+                box.set(now); invalidate()
+                removeCallbacks(settled); if (!box.isEmpty) postDelayed(settled, 320L)
+            }
         }
         return true
     }
 
     /** Gambar kecil: titik tengah sisi disembunyikan supaya tidak bertumpuk. */
-    private fun shown(h: Int): Boolean = when (h) {
+    private fun shown(h: Int): Boolean = if (box.isEmpty) false else when (h) {
         CropDrag.T, CropDrag.B -> box.width() >= dp(64)
         CropDrag.L, CropDrag.R -> box.height() >= dp(64)
         else -> true

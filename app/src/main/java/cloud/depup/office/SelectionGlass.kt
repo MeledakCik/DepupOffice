@@ -114,8 +114,9 @@ object SelectionGlass {
         val dark = C.dark
         val surface = if (existing) c!! else GlassSurface(ctx).apply {
             tintColor = { if (C.dark) INK else Color.WHITE }
-            tintAlpha = if (dark) 214 else 222
-            liquidTint = if (dark) 0.64f else 0.56f
+            // cukup pekat supaya tulisan menu tetap terbaca di atas teks dokumen yang rapat
+            tintAlpha = if (dark) 232 else 240
+            liquidTint = 0.80f
             darkGlass = dark
             corner = ctx.dp(100).toFloat()
             elevation = ctx.dp(10).toFloat()

@@ -1500,7 +1500,8 @@ class DocEditorActivity : AppCompatActivity() {
     private var pickedItems: (() -> List<SelectionGlass.Item>)? = null
 
     private fun pick(v: PicView, items: () -> List<SelectionGlass.Item>) {
-        if (picked !== v) unpick()
+        if (picked === v) { showPicMenu(); return }   // sudah terpilih: jangan pasang pegangan kedua
+        unpick()
         clearSpan()
         (getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)?.hideSoftInputFromWindow(v.windowToken, 0)
         picked = v; pickedItems = items
@@ -1512,6 +1513,8 @@ class DocEditorActivity : AppCompatActivity() {
         val v = picked ?: return
         if (!v.isAttachedToWindow) { unpick(); return }
         SelectionGlass.reshow = { showPicMenu() }
+        // gambar sedang tergulir keluar layar: menunya menunggu sampai gambarnya terlihat lagi (lihat PicHandles)
+        if (!v.getGlobalVisibleRect(android.graphics.Rect())) { SelectionGlass.hide(v); return }
         SelectionGlass.show(v, android.graphics.RectF(0f, 0f, v.width.toFloat(), v.height.toFloat()), pickedItems?.invoke().orEmpty())
     }
 
