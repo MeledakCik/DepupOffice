@@ -41,6 +41,12 @@ object SelectionGlass {
         main.postDelayed(reshowRun, 300)
     }
 
+    /** Titik layar ini jatuh di kapsul menu? */
+    fun hit(x: Float, y: Float): Boolean {
+        val r = android.graphics.Rect()
+        return cap?.getGlobalVisibleRect(r) == true && r.contains(x.toInt(), y.toInt())
+    }
+
     /** Menu sedang tampil untuk [v]? */
     fun showingFor(v: View) = (cap != null && owner === v) || (pop != null && popOwner === v)
 

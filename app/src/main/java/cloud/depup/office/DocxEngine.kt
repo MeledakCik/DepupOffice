@@ -90,7 +90,22 @@ sealed class EBlock {
     @JvmField var src: EBlock? = null
 }
 
-class ImgRef(val rId: String, val runStart: Int, val runEnd: Int, val cx: Long, val cy: Long)
+/**
+ * Gambar yang sudah ada di dokumen. Tidak pernah diubah di tempat: edit = objek baru lewat [with] (urungkan membandingkan
+ * identitas). Saat disimpan hanya atribut yang berubah yang ditulis ke XML aslinya ([Patcher]).
+ */
+class ImgRef(
+    val rId: String, val runStart: Int, val runEnd: Int, val cx: Long, val cy: Long, val crop: Crop = Crop.NONE,
+    /** Satu gambar biasa berukuran jelas (bukan VML, grup, atau bentuk): ukuran & potongan bisa diubah. */
+    val editable: Boolean = false,
+    /** Isi gambarnya juga boleh diganti/diputar (bukan SVG dan belum diputar/dibalik lewat atribut Word). */
+    val bakeable: Boolean = false,
+    /** Isi baru; null = berkas media asli. */
+    val media: PicMedia? = null
+) {
+    fun with(cx: Long = this.cx, cy: Long = this.cy, crop: Crop = this.crop, media: PicMedia? = this.media) =
+        ImgRef(rId, runStart, runEnd, cx, cy, crop, editable, bakeable, media)
+}
 
 class EPara(
     /** id paragraf asli; -1 = paragraf baru. */
@@ -187,9 +202,21 @@ class ETable(
 }
 
 /** Gambar baru yang disisipkan pengguna (satu paragraf rata tengah). */
-class EImage(val bytes: ByteArray, val ext: String, val wPx: Int, val hPx: Int, var widthFrac: Float = 0.6f) : EBlock() {
-    override fun deepCopy() = EImage(bytes, ext, wPx, hPx, widthFrac)
-    override fun freeze() = EImage(bytes, ext, wPx, hPx, widthFrac).also { it.src = this }
+class EImage(
+    val bytes: ByteArray, val ext: String, val wPx: Int, val hPx: Int, var widthFrac: Float = 0.6f,
+    val crop: Crop = Crop.NONE,
+    /** Tarikan tinggi terhadap proporsi asli (1 = proporsional). */
+    val stretch: Float = 1f,
+    /** 0 kiri, 1 tengah, 2 kanan. */
+    val align: Int = 1
+) : EBlock() {
+    /** Tinggi ÷ lebar yang tampil (sesudah dipotong & ditarik). */
+    val ratio: Float get() = (hPx * crop.h) / (wPx.coerceAtLeast(1) * crop.w) * stretch
+    fun with(widthFrac: Float = this.widthFrac, crop: Crop = this.crop, stretch: Float = this.stretch, align: Int = this.align, media: PicMedia? = null) =
+        if (media != null) EImage(media.bytes, media.ext, media.wPx, media.hPx, widthFrac, crop, stretch, align)
+        else EImage(bytes, ext, wPx, hPx, widthFrac, crop, stretch, align)
+    override fun deepCopy() = with()
+    override fun freeze() = with().also { it.src = this }
 }
 
 /** Pemisah halaman baru. */
@@ -483,8 +510,9 @@ class DocxDocument private constructor(
                 k = j
             }
             if (p.text.isEmpty()) sb.append("<span style=\"").append(runCss(base, base)).append("\">&#8203;</span>")
-            for (im in p.images) imageBytes(im.rId)?.let { b -> imageData(b)?.let { d ->
-                sb.append("<img src=\"").append(d).append("\" style=\"width:${im.cx / 12700.0}pt\">") } }
+            for (im in p.images) (im.media?.bytes ?: imageBytes(im.rId))?.let { b -> imageData(b)?.let { d ->
+                if (!im.editable) sb.append("<img src=\"").append(d).append("\" style=\"width:${im.cx / 12700.0}pt\">")
+                else sb.append(picHtml(d, im.cx / 12700.0, im.cy / 12700.0, im.crop)) } }
             sb.append("</p>")
         }
         for (b in body) when (b) {
@@ -507,11 +535,21 @@ class DocxDocument private constructor(
                 sb.append("</table>")
             }
             is EImage -> imageData(b.bytes)?.let {
-                sb.append("<p style=\"text-align:center\"><img src=\"").append(it).append("\" style=\"width:${(b.widthFrac * 100).toInt()}%\"></p>")
+                val wPt = pg.textWidth / 20.0 * b.widthFrac
+                sb.append("<p style=\"text-align:${when (b.align) { 0 -> "left"; 2 -> "right"; else -> "center" }}\">").append(picHtml(it, wPt, wPt * b.ratio, b.crop)).append("</p>")
             }
             is EBreak -> sb.append("<div class=\"pb\"></div>")
         }
         return sb.append("</body></html>").toString()
+    }
+
+    /** Gambar berukuran [w]×[h] pt; bagian di luar [c] disembunyikan bingkainya. */
+    private fun picHtml(src: String, w: Double, h: Double, c: Crop): String {
+        fun n(v: Double) = "%.2f".format(java.util.Locale.US, v)
+        if (c.none) return "<img src=\"$src\" style=\"width:${n(w)}pt;height:${n(h)}pt\">"
+        val fw = w / c.w; val fh = h / c.h
+        return "<span style=\"display:inline-block;overflow:hidden;width:${n(w)}pt;height:${n(h)}pt\"><img src=\"$src\" style=\"display:block;max-width:none;" +
+            "width:${n(fw)}pt;height:${n(fh)}pt;margin-left:${n(-fw * c.l)}pt;margin-top:${n(-fh * c.t)}pt\"></span>"
     }
 
     private fun cssColor(c: Int) = "#%06X".format(c and 0xFFFFFF)
@@ -1362,6 +1400,12 @@ internal class RInfo(val start: Int) {
     var hasDrawing = false
     val blips = ArrayList<String>()
     var cx = 0L; var cy = 0L
+    var pics = 0
+    var crop = Crop.NONE
+    /** VML / grup / bentuk: susunannya tidak sederhana. */
+    var complex = false
+    /** SVG, atau sudah diputar/dibalik lewat atribut Word. */
+    var fixed = false
 }
 
 internal class PInfo(val id: Int, val start: Int, val emptyTag: Boolean) {
@@ -1521,6 +1565,17 @@ internal class Parsed(xml: String) {
                     if (skip == 0 && (l == "blip" || l == "imagedata")) runStack.lastOrNull()?.let { ri ->
                         (XmlLite.attrLocal(t.raw, "embed") ?: XmlLite.attrLocal(t.raw, "id"))?.let { runs[ri].blips.add(it) }
                     }
+                    if (skip == 0) runStack.lastOrNull()?.let { ri ->
+                        val r = runs[ri]
+                        when (l) {
+                            "pic" -> if (start) r.pics++
+                            "imagedata", "wgp", "wsp", "wpc", "grpSp" -> r.complex = true
+                            "svgBlip" -> r.fixed = true
+                            "srcRect" -> if (par == "~blipFill") r.crop = Crop.of(XmlLite.attr(t.raw, "l"), XmlLite.attr(t.raw, "t"), XmlLite.attr(t.raw, "r"), XmlLite.attr(t.raw, "b"))
+                            "xfrm" -> if ((XmlLite.attr(t.raw, "rot") ?: "0") != "0" || XmlLite.attr(t.raw, "flipH").let { it == "1" || it == "true" } ||
+                                XmlLite.attr(t.raw, "flipV").let { it == "1" || it == "true" }) r.fixed = true
+                        }
+                    }
                     if (l == "extent" && skip == 0) runStack.lastOrNull()?.let { ri ->
                         runs[ri].cx = XmlLite.attr(t.raw, "cx")?.toLongOrNull() ?: 0; runs[ri].cy = XmlLite.attr(t.raw, "cy")?.toLongOrNull() ?: 0
                     }
@@ -1555,7 +1610,10 @@ internal class Parsed(xml: String) {
                                 val r = runs[ri]; r.end = i
                                 if (p != null) {
                                     if (p.anyRun < 0 && r.rPr != null) p.anyRun = ri
-                                    if (r.blips.isNotEmpty()) r.blips.forEach { p.images.add(ImgRef(it, r.start, i, r.cx, r.cy)) }
+                                    if (r.blips.isNotEmpty()) {
+                                        val ok = r.blips.size == 1 && r.pics == 1 && !r.complex && r.cx > 0 && r.cy > 0
+                                        r.blips.forEach { p.images.add(ImgRef(it, r.start, i, r.cx, r.cy, if (ok) r.crop else Crop.NONE, ok, ok && !r.fixed)) }
+                                    }
                                     else if (r.hasDrawing) p.hasObject = true
                                 }
                             }
@@ -1780,7 +1838,10 @@ internal class Patcher(private val p: Parsed, private val doc: DocxDocument, pri
         // Gambar asli yang dihapus dari paragraf
         for (b in doc.allParas()) if (b.origin >= 0) {
             val orig = p.paras[b.origin].images
-            for (im in orig) if (b.images.none { it.runStart == im.runStart }) p.delRange(im.runStart..im.runEnd)
+            for (im in orig) {
+                val now = b.images.firstOrNull { it.runStart == im.runStart }
+                if (now == null) p.delRange(im.runStart..im.runEnd) else if (im.editable) patchPic(im, now)
+            }
         }
 
         // Body
@@ -2027,22 +2088,83 @@ internal class Patcher(private val p: Parsed, private val doc: DocxDocument, pri
 
     // ------------------------------- gambar ----------------------------------------------
 
-    private fun imageXml(img: EImage): String {
+    /** Daftarkan berkas media baru; hasilnya (id relasi, nama berkas). */
+    private fun addMedia(bytes: ByteArray, extName: String): Pair<String, String> {
         imgN++
-        val ext = if (img.ext.equals("png", true)) "png" else "jpeg"
+        val ext = if (extName.equals("png", true)) "png" else "jpeg"
         val rId = "rIdDpImg${System.nanoTime() % 100000}$imgN"
         val file = "depup_img_${System.currentTimeMillis()}_$imgN.$ext"
-        parts.media.add(PartWriter.Media(rId, file, ext, img.bytes))
+        parts.media.add(PartWriter.Media(rId, file, ext, bytes))
+        return rId to file
+    }
+
+    /**
+     * Tulis perubahan gambar yang sudah ada langsung ke XML-nya: ukuran, potongan, isi. Atribut lain (posisi, bungkus teks,
+     * bingkai, efek) dan gambar yang tidak diubah tidak tersentuh. Isi mc:Fallback dibiarkan.
+     */
+    private fun patchPic(o: ImgRef, im: ImgRef) {
+        val resized = im.cx != o.cx || im.cy != o.cy
+        val cropped = im.crop != o.crop
+        val rid = im.media?.let { addMedia(it.bytes, it.ext).first }
+        if (!resized && !cropped && rid == null) return
+        val stack = ArrayList<String>()
+        var srcDone = !cropped
+        var fill = -1; var blipEnd = -1; var pfx = "a:"
+        for (i in im.runStart..im.runEnd) {
+            val t = p.toks[i]
+            when (t.kind) {
+                XTok.START, XTok.EMPTY -> {
+                    val l = XmlLite.local(t.name)
+                    val par = stack.lastOrNull()
+                    val empty = t.kind == XTok.EMPTY
+                    if ("Fallback" !in stack) when (l) {
+                        "extent" -> if (resized) size(t, im, empty)
+                        "ext" -> if (resized && par == "xfrm") size(t, im, empty)
+                        "blip" -> {
+                            pfx = t.name.substringBefore(':', "").let { if (it.isEmpty()) "" else "$it:" }
+                            if (empty) blipEnd = i
+                            if (rid != null) {
+                                val a = XmlLite.attrs(t.raw)
+                                a.keys.firstOrNull { it.substringAfter(':') == "embed" }?.let { a[it] = rid; t.raw = XmlLite.tag(t.name, a, empty) }
+                            }
+                        }
+                        "srcRect" -> if (cropped && par == "blipFill") { t.raw = XmlLite.tag(t.name, im.crop.attrs(), empty); srcDone = true }
+                        "stretch", "tile" -> if (par == "blipFill" && fill < 0) fill = i
+                    }
+                    if (!empty) stack.add(l)
+                }
+                XTok.END -> { if (stack.removeLastOrNull() == "blip") blipEnd = i }
+                // ukuran relatif (wp14) mengalahkan wp:extent: dinolkan supaya ukuran baru berlaku
+                XTok.TEXT -> if (resized && stack.lastOrNull().let { it == "pctWidth" || it == "pctHeight" }) t.raw = "0"
+            }
+        }
+        if (!srcDone) {
+            val x = XmlLite.tag(pfx + "srcRect", im.crop.attrs(), true)
+            if (fill >= 0) p.before(fill).append(x) else if (blipEnd >= 0) p.after(blipEnd).append(x)
+        }
+    }
+
+    private fun size(t: XTok, im: ImgRef, empty: Boolean) {
+        val a = XmlLite.attrs(t.raw)
+        if ("cx" !in a) return
+        a["cx"] = "${im.cx}"; a["cy"] = "${im.cy}"
+        t.raw = XmlLite.tag(t.name, a, empty)
+    }
+
+    private fun imageXml(img: EImage): String {
+        val (rId, file) = addMedia(img.bytes, img.ext)
         val textW = (doc.page?.textWidth ?: 9026).toLong() * 635 // twip -> EMU
-        val cx = (textW * img.widthFrac.coerceIn(0.1f, 1f)).toLong()
-        val cy = (cx * img.hPx.toDouble() / img.wPx.coerceAtLeast(1)).toLong()
+        val cx = (textW * img.widthFrac.coerceIn(0.03f, 1f)).toLong()
+        val cy = (cx * img.ratio.toDouble()).toLong().coerceAtLeast(1)
+        val src = if (img.crop.none) "" else XmlLite.tag("a:srcRect", img.crop.attrs(), true)
+        val jc = when (img.align) { 0 -> "left"; 2 -> "right"; else -> "center" }
         val id = 30000 + imgN
-        return "<${p.wq("p")}><${p.wq("pPr")}><${p.wq("jc")} ${Fmt.q(w, "val")}=\"center\"/></${p.wq("pPr")}><${p.wq("r")}><${p.wq("drawing")}>" +
+        return "<${p.wq("p")}><${p.wq("pPr")}><${p.wq("jc")} ${Fmt.q(w, "val")}=\"$jc\"/></${p.wq("pPr")}><${p.wq("r")}><${p.wq("drawing")}>" +
             "<wp:inline xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">" +
             "<wp:extent cx=\"$cx\" cy=\"$cy\"/><wp:docPr id=\"$id\" name=\"Gambar $id\"/>" +
             "<a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">" +
             "<pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:nvPicPr><pic:cNvPr id=\"$id\" name=\"$file\"/><pic:cNvPicPr/></pic:nvPicPr>" +
-            "<pic:blipFill><a:blip xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" r:embed=\"$rId\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>" +
+            "<pic:blipFill><a:blip xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" r:embed=\"$rId\"/>$src<a:stretch><a:fillRect/></a:stretch></pic:blipFill>" +
             "<pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"$cx\" cy=\"$cy\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>" +
             "</a:graphicData></a:graphic></wp:inline></${p.wq("drawing")}></${p.wq("r")}></${p.wq("p")}>"
     }
