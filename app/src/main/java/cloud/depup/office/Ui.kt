@@ -276,15 +276,26 @@ fun Context.shape(color: Int, radiusDp: Int = 16, strokeColor: Int = 0, strokeDp
  *  - kelengkungan di tengah = kelengkungan superelips eksak, galat bentuk < 0,1 % dari a;
  *  - shader kaca (LiquidGlass) memakai rumus & aturan yang sama, jadi tepi lukisan, garis luar & kaca berimpit.
  * Ukuran: lengkung mulai K·r dari sudut (seperti sudut kontinu iOS) dengan kedalaman di garis bagi = lingkaran r.
- * Hanya untuk kotak yang KEEMPAT sisinya masih punya bagian lurus (2·K·r ≤ sisi terpendek). Selain itu — kapsul,
- * pil, atau radius yang terlalu besar — dipakai busur lingkaran biasa: kapsul tetap kapsul.
+ * Berlaku untuk setiap KOTAK bersudut (2·r < sisi terpendek). Bila K·r tak muat, lengkungnya dibatasi setengah sisi
+ * pendek dan eksponen n disesuaikan supaya kedalaman di garis bagi tetap = lingkaran r (n > 2 → tetap G2).
+ * KAPSUL (r ≥ setengah sisi terpendek) tetap kapsul: busur lingkaran biasa.
  */
 object Corner {
     const val K = 1.52866f
-    const val N = 3.28f
+    /** 1 − 1/√2: kedalaman sudut lingkaran r di garis bagi, dalam satuan r. */
+    private const val DEPTH = 0.29289322f
 
-    /** true = keempat sisi kotak w×h masih punya bagian lurus untuk sudut kontinu berradius [r]. */
-    fun fits(r: Float, w: Float, h: Float): Boolean = r > 0f && 2f * r * K <= minOf(w, h)
+    /** true = kotak bersudut (bukan kapsul): 2·r < sisi terpendek. */
+    fun fits(r: Float, w: Float, h: Float): Boolean = r > 0f && 2f * r < minOf(w, h)
+
+    /** Panjang lengkung a (px) di tiap sisi: K·r, dibatasi setengah sisi terpendek. */
+    fun size(r: Float, w: Float, h: Float): Float = if (r <= 0f) 0f else minOf(r * K, w / 2f, h / 2f)
+
+    /** Eksponen superelips agar kedalaman di garis bagi = lingkaran r: a·(1 − 2^(−1/n)) = DEPTH·r. */
+    fun exponent(r: Float, a: Float): Float {
+        val x = (1f - DEPTH * r / a).coerceIn(0.7072f, 0.99f)
+        return (-Math.log(2.0) / Math.log(x.toDouble())).toFloat()
+    }
 
     /**
      * Titik kendali satu sudut dalam satuan a: [0] = q (P1, di sisi), [1] = 2m (P2, di sisi), [2] = m (titik tengah
@@ -303,9 +314,10 @@ object Corner {
  * Tambahkan satu sudut G2: [ox],[oy] = titik sudut; ([ux],[uy]) = arah sisi masuk (menuju sudut);
  * ([vx],[vy]) = arah sisi keluar (menjauhi sudut); [a] = panjang lengkung di tiap sisi.
  */
-private fun android.graphics.Path.g2Corner(ox: Float, oy: Float, ux: Float, uy: Float, vx: Float, vy: Float, a: Float) {
-    if (a <= 0f) { lineTo(ox, oy); return }
-    val c = G2_CTRL
+private fun android.graphics.Path.g2Corner(ox: Float, oy: Float, ux: Float, uy: Float, vx: Float, vy: Float, r: Float, w: Float, h: Float) {
+    if (r <= 0f) { lineTo(ox, oy); return }
+    val a = Corner.size(r, w, h)
+    val c = Corner.ctrl(Corner.exponent(r, a))
     val q = c[0] * a; val m2 = c[1] * a; val m = c[2] * a
     lineTo(ox - a * ux, oy - a * uy)
     cubicTo(ox - q * ux, oy - q * uy, ox - m2 * ux, oy - m2 * uy, ox - m * ux + m * vx, oy - m * uy + m * vy)
@@ -323,21 +335,19 @@ fun android.graphics.Path.addContinuousRect(l: Float, t: Float, r: Float, b: Flo
     if (tl <= 0f && tr <= 0f && br <= 0f && bl <= 0f) { addRect(l, t, r, b, android.graphics.Path.Direction.CW); return }
     val big = maxOf(tl, tr, br, bl)
     if (!Corner.fits(big, w, h)) {
-        // kapsul / sisi tanpa bagian lurus: busur lingkaran biasa
+        // kapsul (r ≥ setengah sisi terpendek): busur lingkaran biasa
         val c = minOf(w, h) / 2f
         fun k(x: Float) = minOf(x, c)
         addRoundRect(android.graphics.RectF(l, t, r, b), floatArrayOf(k(tl), k(tl), k(tr), k(tr), k(br), k(br), k(bl), k(bl)), android.graphics.Path.Direction.CW)
         return
     }
-    moveTo(l + tl * Corner.K, t)
-    g2Corner(r, t, 1f, 0f, 0f, 1f, tr * Corner.K)     // kanan atas
-    g2Corner(r, b, 0f, 1f, -1f, 0f, br * Corner.K)    // kanan bawah
-    g2Corner(l, b, -1f, 0f, 0f, -1f, bl * Corner.K)   // kiri bawah
-    g2Corner(l, t, 0f, -1f, 1f, 0f, tl * Corner.K)    // kiri atas
+    moveTo(l + Corner.size(tl, w, h), t)
+    g2Corner(r, t, 1f, 0f, 0f, 1f, tr, w, h)     // kanan atas
+    g2Corner(r, b, 0f, 1f, -1f, 0f, br, w, h)    // kanan bawah
+    g2Corner(l, b, -1f, 0f, 0f, -1f, bl, w, h)   // kiri bawah
+    g2Corner(l, t, 0f, -1f, 1f, 0f, tl, w, h)    // kiri atas
     close()
 }
-
-private val G2_CTRL = Corner.ctrl(Corner.N)
 
 /** Jalur kerja bersama untuk [drawContinuousRect] — hanya dipakai di utas UI/render yang sama. */
 private val g2Scratch by lazy { android.graphics.Path() }

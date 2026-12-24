@@ -168,20 +168,23 @@ uniform float stage;        // 0 = lengkap; 1 = hanya lensa (warna mentah hasil 
                             //   (isi sudah dibiaskan lalu di-blur lagi — lihat LiquidFx: blur sesudah lensa)
 
 // Sudut kontinu G2 — rumus & aturan SAMA dengan Corner di Ui.kt (Kotlin), supaya kaca, garis luar & lukisan berimpit:
-// bila keempat sisi masih punya bagian lurus (2·K·r ≤ sisi terpendek), tiap sudut = seperempat superelips
-// |x|^3,28 + |y|^3,28 = a^3,28 dengan a = K·r (kelengkungan 0 di ujung sudut → G2 ke sisi lurus).
-// Selain itu (kapsul/pil) busur lingkaran biasa: kapsul tetap kapsul.
-bool cornerFits(float r, float2 b) { return r > 0.0 && r * 1.52866 <= min(b.x, b.y); }
+// setiap KOTAK bersudut (r < setengah sisi terpendek) memakai seperempat superelips |x|^n + |y|^n = a^n,
+// a = min(K·r, setengah sisi pendek), n dipilih supaya kedalaman di garis bagi = lingkaran r (n > 2 → G2).
+// KAPSUL (r ≥ setengah sisi terpendek) tetap kapsul: busur lingkaran biasa.
+bool cornerFits(float r, float2 b) { return r > 0.0 && r < min(b.x, b.y); }
+float cornerA(float r, float2 b) { return min(r * 1.52866, min(b.x, b.y)); }
+float cornerN(float r, float a) { return -0.6931472 / log(clamp(1.0 - 0.2928932 * r / a, 0.7072, 0.99)); }
 float sdRoundRect(float2 p, float2 b, float r) {
     if (!cornerFits(r, b)) {
         float2 c = abs(p) - b + float2(r, r);
         return min(max(c.x, c.y), 0.0) + length(max(c, float2(0.0, 0.0))) - r;
     }
-    float a = r * 1.52866;
+    float a = cornerA(r, b);
+    float n = cornerN(r, a);
     float2 q = abs(p) - b + float2(a, a);
     if (q.x > 0.0 && q.y > 0.0) {
-        float L = pow(pow(q.x, 3.28) + pow(q.y, 3.28), 1.0 / 3.28);
-        float2 g = pow(q / L, float2(2.28, 2.28));   // gradien norma-n; dibagi panjangnya = jarak orde satu
+        float L = pow(pow(q.x, n) + pow(q.y, n), 1.0 / n);
+        float2 g = pow(q / L, float2(n - 1.0, n - 1.0));   // gradien norma-n; dibagi panjangnya = jarak orde satu
         return (L - a) / length(g);
     }
     return max(q.x, q.y) - a;
@@ -202,12 +205,13 @@ float2 shapeNormal(float2 xy) {
     float2 hb = size * 0.5;
     float r = min(radius, min(hb.x, hb.y));
     bool g2 = cornerFits(r, hb);
-    float a = g2 ? r * 1.52866 : r;
+    float a = g2 ? cornerA(r, hb) : r;
     float2 p = xy - origin - hb;
     float2 q = abs(p) - hb + float2(a, a);
     float2 sg = float2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);
     if (q.x > 0.0 && q.y > 0.0) {
-        return (g2 ? normalize(pow(q, float2(2.28, 2.28))) : normalize(q)) * sg;   // normal superelips / lingkaran
+        float e = g2 ? cornerN(r, a) - 1.0 : 1.0;
+        return normalize(pow(q, float2(e, e))) * sg;   // normal superelips (e = n − 1) / lingkaran (e = 1)
     }
     return q.x > q.y ? float2(sg.x, 0.0) : float2(0.0, sg.y);
 }
