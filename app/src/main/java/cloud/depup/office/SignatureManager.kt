@@ -114,6 +114,11 @@ object SignatureManager {
                             scaleType = ImageView.ScaleType.FIT_CENTER
                             setImageBitmap(bmp)
                         }
+                        // sudut gambar konsentris dengan kartu (radius 14, jarak 8)
+                        iv.outlineProvider = object : android.view.ViewOutlineProvider() {
+                            override fun getOutline(v: View, o: android.graphics.Outline) { o.setContinuousRect(0, 0, v.width, v.height, activity.dp(concentric(14, 8)).toFloat(), clip = true) }
+                        }
+                        iv.clipToOutline = true
                         card.addView(iv, FrameLayout.LayoutParams(activity.dp(120), activity.dp(80)))
 
                         val delBtn = ImageView(activity).apply {

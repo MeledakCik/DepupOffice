@@ -683,7 +683,7 @@ class ScanEditActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(dp(2), dp(10), dp(2), dp(10))
-            background = rippleBg(16)
+            background = rippleBg(concentric(22, 4))   // konsentris dengan baris kelompok (radius 22, jarak 4)
             isClickable = true; isFocusable = true
             contentDescription = label
             val badge = iconBadge(res, fg, bg, 14, 22).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }

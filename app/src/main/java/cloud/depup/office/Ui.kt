@@ -463,6 +463,17 @@ class SquircleDrawable(
     override fun getOpacity(): Int = android.graphics.PixelFormat.TRANSLUCENT
 }
 
+/**
+ * Sudut KONSENTRIS: bentuk di dalam wadah bersudut dengan jarak [insetDp] dari tepinya memakai radius luar dikurangi
+ * jarak itu, supaya kedua lengkung sejajar (tebal "bingkai" sama di sisi maupun sudut). Tidak pernah negatif.
+ */
+fun concentric(outerDp: Int, insetDp: Int): Int = (outerDp - insetDp).coerceAtLeast(0)
+
+/** Kartu sampul (korsel Beranda): radius kartu, jarak dalam, dan radius sampul di dalamnya (konsentris). */
+const val COVER_CARD_RADIUS = 20
+const val COVER_CARD_PAD = 8
+val COVER_RADIUS = concentric(COVER_CARD_RADIUS, COVER_CARD_PAD)
+
 /** Bentuk bersudut kontinu (pengganti [shape] untuk kartu, ubin, sampul). */
 fun Context.squircle(color: Int, radiusDp: Int = 20, color2: Int? = null, strokeColor: Int = 0, strokeDp: Float = 0f): SquircleDrawable =
     SquircleDrawable(color, dp(radiusDp).toFloat(), color2, strokeColor, strokeDp * resources.displayMetrics.density)
@@ -1079,7 +1090,7 @@ fun Context.largeTitle(t: String, second: String? = null): TextView = tv(t, 32f,
  * "Sampul" bergradien untuk kartu korsel: warna kategori dibuat hidup seperti sampul album,
  * dengan ikon/teks putih di atasnya. [label] opsional tampil besar di pojok kiri bawah.
  */
-fun Context.cover(color: Int, iconRes: Int = 0, label: String? = null, radiusDp: Int = 14): FrameLayout = FrameLayout(this).apply {
+fun Context.cover(color: Int, iconRes: Int = 0, label: String? = null, radiusDp: Int = COVER_RADIUS): FrameLayout = FrameLayout(this).apply {
     // rata: wadah lembut netral, ikon & label memakai warna kategori (tanpa gradien)
     background = squircle(C.SOFT, radiusDp)
     if (iconRes != 0) addView(icon(iconRes, color, 28), FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER))
@@ -1091,8 +1102,8 @@ fun Context.cover(color: Int, iconRes: Int = 0, label: String? = null, radiusDp:
 
 /** Kartu korsel: sampul persegi + judul & subjudul di bawahnya (seperti deretan album). Satu target sentuh. */
 fun Context.coverCard(cover: View, title: String, sub: String, sizeDp: Int = 148, desc: String? = null, onClick: () -> Unit): LinearLayout =
-    vbox(8).apply {
-        background = RippleDrawable(ColorStateList.valueOf(C.RIPPLE), squircle(C.SURFACE, 20), squircle(Color.WHITE, 20))
+    vbox(COVER_CARD_PAD).apply {
+        background = RippleDrawable(ColorStateList.valueOf(C.RIPPLE), squircle(C.SURFACE, COVER_CARD_RADIUS), squircle(Color.WHITE, COVER_CARD_RADIUS))
         isClickable = true; isFocusable = true
         contentDescription = desc ?: "$title. $sub"
         setOnClickListener { haptic(this); onClick() }
