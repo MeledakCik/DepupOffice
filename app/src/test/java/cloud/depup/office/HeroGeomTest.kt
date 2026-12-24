@@ -49,6 +49,21 @@ class HeroGeomTest {
         assertTrue(max < 1.002f)
     }
 
+    @Test fun partlyVisibleCardKeepsItsPlace() {
+        val card = Box(720f, 700f, 520f, 470f)                 // menjorok 160 px keluar dari layar 1080
+        val whole = FaceFit.of(card, 520f, 470f)
+        assertEquals(1f, whole.scale, 1e-4f); assertEquals(720f, whole.tx, 0.01f); assertEquals(700f, whole.ty, 0.01f)
+        val left = FaceFit.of(Box(-90f, 700f, 520f, 470f), 520f, 470f, offX = 90f)   // terpotong di kiri
+        assertEquals(0f, left.tx, 0.01f)
+    }
+
+    @Test fun closingLandsWithoutLongTail() {
+        val s = HeroSpring(1f, 0f, 260f, 0.84f); var n = 0
+        while (!s.landed && n < 600) { s.step(1f / 60f); n++ }
+        assertTrue("mendarat dalam 0,55 dtk, nyatanya ${n / 60f}", n <= 33)
+        assertTrue(kotlin.math.abs(s.x) < 0.005f)
+    }
+
     @Test fun lateFrameSlowsInsteadOfJumping() {
         val a = HeroSpring(0f, 1f, 235f, 1f); a.step(0.5f)
         val b = HeroSpring(0f, 1f, 235f, 1f); b.step(HeroSpring.MAX_DT)

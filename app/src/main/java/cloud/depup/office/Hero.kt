@@ -62,6 +62,9 @@ object Hero : Application.ActivityLifecycleCallbacks {
         val shots = CountDownLatch(2)
         @Volatile var screen: Bitmap? = null
         @Volatile var face: Bitmap? = null
+        /** Awal potret [face] di dalam ikon utuh (≠ 0 hanya bila yang terpotret cuma bagian yang terlihat). */
+        @Volatile var faceX = 0f
+        @Volatile var faceY = 0f
         val alive get() = src.get()?.let { !it.isFinishing && !it.isDestroyed } == true
     }
 
@@ -89,7 +92,7 @@ object Hero : Application.ActivityLifecycleCallbacks {
         val box = Box(cx - w / 2f, cy - h / 2f, w, h)
         val r = minOf(minOf(w, h) / 2f, a.dp(if (from === v) 20 else 12).toFloat())
         val o = Origin(WeakReference(a), stage(a)?.origin, cls, box, r, decor.width, decor.height, C.dark)
-        shoot(a, o)
+        shoot(a, o, from)
         pending = o
         return ActivityOptions.makeCustomAnimation(a, 0, 0).toBundle()
     }
@@ -111,7 +114,7 @@ object Hero : Application.ActivityLifecycleCallbacks {
     }
 
     /** Potret layar asal & ikonnya bersamaan dengan dibukanya layar tujuan — tidak menunda pembukaan. */
-    private fun shoot(a: Activity, o: Origin) {
+    private fun shoot(a: Activity, o: Origin, from: View) {
         // memori tertekan / hemat daya: setengah ukuran, 2 bait per piksel (±1/8 memori)
         val small = Perf.pressured || !Power.optionalAllowed
         fun copy(src: Rect, w: Int, h: Int, cfg: Bitmap.Config, done: (Bitmap) -> Unit) {
@@ -127,9 +130,21 @@ object Hero : Application.ActivityLifecycleCallbacks {
         val face = Rect(o.box.l.toInt(), o.box.t.toInt(), (o.box.l + o.box.w).toInt(), (o.box.t + o.box.h).toInt())
         if (small) copy(all, o.winW / 2, o.winH / 2, Bitmap.Config.RGB_565) { o.screen = it }
         else copy(all, o.winW, o.winH, Bitmap.Config.ARGB_8888) { o.screen = it }
-        if (all.contains(face) && !face.isEmpty) copy(face, face.width(), face.height(), Bitmap.Config.ARGB_8888) { o.face = it }
-        else o.shots.countDown()
+        if (all.contains(face) && !face.isEmpty) { copy(face, face.width(), face.height(), Bitmap.Config.ARGB_8888) { o.face = it }; return }
+        // Kartu terpotong tepi layar (mis. kartu kedua di korsel): layar tidak memuat gambar utuhnya, jadi kartunya
+        // digambar langsung. Tidak bisa (bitmap GPU) → pakai bagian yang terlihat.
+        val drawn = drawWhole(from)
+        val seen = Rect(face)
+        if (drawn != null) { o.face = drawn; o.shots.countDown() }
+        else if (seen.intersect(all) && !seen.isEmpty) {
+            o.faceX = seen.left - o.box.l; o.faceY = seen.top - o.box.t
+            copy(seen, seen.width(), seen.height(), Bitmap.Config.ARGB_8888) { o.face = it }
+        } else o.shots.countDown()
     }
+
+    private fun drawWhole(v: View): Bitmap? = try {
+        Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888).also { v.draw(Canvas(it)); it.prepareToDraw() }
+    } catch (_: Throwable) { null }
 
     /**
      * Ganti finish(): true = layar sedang mengecil ke asalnya dan akan menutup dirinya sendiri sesudahnya;
@@ -224,7 +239,7 @@ object Hero : Application.ActivityLifecycleCallbacks {
         }
 
         private fun attachFace(d: ViewGroup) {
-            if (face == null) { val o = origin; face = Face(a) { o.face }.also { d.addView(it, ViewGroup.LayoutParams(MATCH, MATCH)) } }
+            if (face == null) { val o = origin; face = Face(a, o.box.w, o.box.h, { o.faceX }, { o.faceY }) { o.face }.also { d.addView(it, ViewGroup.LayoutParams(MATCH, MATCH)) } }
         }
 
         private fun attachBehind(d: ViewGroup) {
@@ -273,7 +288,7 @@ object Hero : Application.ActivityLifecycleCallbacks {
             last = now
             apply()
             when {
-                !spring.resting -> Choreographer.getInstance().postFrameCallback(this)
+                !(if (phase == CLOSING) spring.landed else spring.resting) -> Choreographer.getInstance().postFrameCallback(this)
                 phase == OPENING -> settle()
                 else -> finalizeClose(true)
             }
@@ -404,7 +419,8 @@ object Hero : Application.ActivityLifecycleCallbacks {
     }
 
     /** Potret ikon di atas layar yang masih kecil; melebur ke isi layar saat membesar, muncul lagi saat mendarat. */
-    private class Face(ctx: Context, shot: () -> Bitmap?) : View(ctx) {
+    private class Face(ctx: Context, private val fullW: Float, private val fullH: Float,
+                       private val offX: () -> Float, private val offY: () -> Float, shot: () -> Bitmap?) : View(ctx) {
         private val bmp by lazy(LazyThreadSafetyMode.NONE, shot)
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         private val shader by lazy(LazyThreadSafetyMode.NONE) { bmp?.let { BitmapShader(it, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP) } }
@@ -420,11 +436,10 @@ object Hero : Application.ActivityLifecycleCallbacks {
             invalidate()
         }
         override fun onDraw(c: Canvas) {
-            val b = bmp ?: return
-            if (alpha01 <= 0f) return
-            val s = maxOf(box.w / b.width, box.h / b.height)
-            m.setScale(s, s)
-            m.postTranslate(box.l + (box.w - b.width * s) / 2f, box.t + (box.h - b.height * s) / 2f)
+            if (alpha01 <= 0f || bmp == null) return
+            val f = FaceFit.of(box, fullW, fullH, offX(), offY())
+            m.setScale(f.scale, f.scale)
+            m.postTranslate(f.tx, f.ty)
             val sh = shader ?: return
             sh.setLocalMatrix(m)
             paint.shader = sh

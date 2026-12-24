@@ -28,6 +28,19 @@ internal class HeroPose(val scale: Float, val tx: Float, val ty: Float, val clip
 }
 
 /**
+ * Letak potret ikon di dalam kotak [at]: menutup kotak tanpa gepeng, dihitung dari ukuran ikon UTUH ([fullW]×[fullH]).
+ * Potret boleh hanya sebagian ikon (terpotong tepi layar) yang mulai di ([offX], [offY]) — tetap jatuh di tempatnya.
+ */
+internal class FaceFit(val scale: Float, val tx: Float, val ty: Float) {
+    companion object {
+        fun of(at: Box, fullW: Float, fullH: Float, offX: Float = 0f, offY: Float = 0f): FaceFit {
+            val s = maxOf(at.w / fullW, at.h / fullH)
+            return FaceFit(s, at.l + (at.w - fullW * s) / 2f + offX * s, at.t + (at.h - fullH * s) / 2f + offY * s)
+        }
+    }
+}
+
+/**
  * Pegas {posisi, kecepatan, target}: mengganti [target] di tengah gerak mempertahankan kecepatan, jadi buka yang
  * dibatalkan berbalik mulus. Langkah kecil tetap (≤ 2 ms) → hasil sama di 60/90/120 Hz.
  */
@@ -43,6 +56,8 @@ internal class HeroSpring(var x: Float, var target: Float, var k: Float, var zet
             t -= h
         }
     }
+    /** Menutup: simpangan ≤ ±5 px di layar 1080 px dan nyaris diam — cukup untuk melebur; tidak menunggu ekor pegas. */
+    val landed get() = kotlin.math.abs(x - target) < 0.005f && kotlin.math.abs(v) < 0.12f
     val resting get() = kotlin.math.abs(x - target) < 0.0012f && kotlin.math.abs(v) < 0.03f
 
     companion object {
