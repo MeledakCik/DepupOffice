@@ -1512,6 +1512,8 @@ object Glass {
         }
         for (i in 0 until ci) move(kids[i], sc.top)
         for (i in ci + 1 until kids.size) move(kids[i], sc.bottom)
+        // layar baru: isi bilah atas turun & isi bilah bawah naik ke tempatnya (posisi saja). Beranda punya pembukanya sendiri.
+        if (root.context !is MainActivity) sc.beforeDraw { sc.top.barIn(-10); sc.bottom.barIn(22) }
         return sc
     }
 }

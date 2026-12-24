@@ -86,6 +86,9 @@ private fun watch(f: (String) -> Unit) = object : TextWatcher {
  * widget di layar utama ikut diperbarui. Catatan baru yang tetap kosong tidak disimpan.
  */
 class NoteEditActivity : AppCompatActivity() {
+
+    /** Tutup = mengecil kembali ke ikon/kartu asalnya ([Hero]); tanpa asal → tutup biasa. */
+    override fun finish() { if (!Hero.close(this)) super.finish() }
     companion object {
         const val EXTRA_ID = "depup_note_id"
         const val EXTRA_CHECKLIST = "depup_note_checklist"

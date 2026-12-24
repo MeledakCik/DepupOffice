@@ -18,6 +18,15 @@ import androidx.appcompat.app.AppCompatActivity
  * dan pasang widget di layar utama. Tekan lama kartu = opsi (warna, sematkan, widget, bagikan, hapus).
  */
 class NotesActivity : AppCompatActivity() {
+
+    /** Tutup = mengecil kembali ke ikon/kartu asalnya ([Hero]); tanpa asal → tutup biasa. */
+    override fun finish() { if (!Hero.close(this)) super.finish() }
+
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean { LaunchFrom.record(ev); return super.dispatchTouchEvent(ev) }
+
+    /** Catatan tumbuh dari kartu yang diketuk. */
+    override fun startActivity(intent: android.content.Intent, options: Bundle?) =
+        super.startActivity(intent, options ?: LaunchFrom.options(this, intent))
     private lateinit var list: LinearLayout
     private lateinit var sub: TextView
     private lateinit var search: EditText

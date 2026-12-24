@@ -38,6 +38,9 @@ import java.util.Locale
  */
 class SheetEditorActivity : AppCompatActivity() {
 
+    /** Tutup = mengecil kembali ke ikon/kartu asalnya ([Hero]); tanpa asal → tutup biasa. */
+    override fun finish() { if (!Hero.close(this)) super.finish() }
+
     companion object {
         private val NUMERIC = Regex("^[+\\-0-9.,]+$")
         const val EXTRA_URI = "uri"
@@ -302,6 +305,7 @@ class SheetEditorActivity : AppCompatActivity() {
             } catch (_: OutOfMemoryError) {
                 tooBig = true; book = null
             } catch (_: Throwable) { book = null }
+            Hero.awaitOpen(this)   // editor dibangun setelah animasi buka selesai
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 // salinan cache dari penampil bernama "open_<nama>" — judul & nama simpan memakai nama ASLI
@@ -962,6 +966,9 @@ class SheetEditorActivity : AppCompatActivity() {
         return (if (v % 1f == 0f) v.toInt().toString() else v.toString()) + " pt"
     }
 
+    /** Gaya baru saja diubah lewat tombol pita → tombolnya memantul saat menyala. */
+    private var styleTapped = false
+
     /** Tombol pita mengikuti gaya sel aktif. */
     private fun refreshRibbon() {
         if (!uiReady()) return
@@ -971,6 +978,7 @@ class SheetEditorActivity : AppCompatActivity() {
             t.setTextColor(if (on) C.TEAL else C.TEXT)
             t.compoundDrawableTintList = android.content.res.ColorStateList.valueOf(if (on) C.TEAL else C.TEXT)
             t.background = toolBg(on, t in grouped)
+            if (on && !t.isSelected && styleTapped) t.boing(0.78f)   // baru dinyalakan lewat ketukan (bukan pindah sel)
             t.isSelected = on
         }
         mark("b", st.bold); mark("i", st.italic); mark("u", st.underline); mark("s", st.strike)
@@ -980,6 +988,7 @@ class SheetEditorActivity : AppCompatActivity() {
         toggles["size"]?.text = sizeLabel()
         fillSwatch?.background = shape(if (st.fill != 0) st.fill else C.LINE, 100)
         colorSwatch?.background = shape(if (st.color != 0) st.color else C.TEXT, 100)
+        styleTapped = false
     }
 
     // ================= MODE DOKUMEN =================
@@ -1519,6 +1528,7 @@ class SheetEditorActivity : AppCompatActivity() {
     }
 
     private fun toggleStyle(label: String, get: (CellStyle) -> Boolean, set: (CellStyle, Boolean) -> CellStyle) {
+        styleTapped = true
         val v = !get(activeStyle())
         applyStyle(label) { set(it, v) }
     }

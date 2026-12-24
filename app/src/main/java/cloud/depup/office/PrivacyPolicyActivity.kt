@@ -11,6 +11,9 @@ import androidx.appcompat.app.AppCompatActivity
 
 class PrivacyPolicyActivity : AppCompatActivity() {
 
+    /** Tutup = mengecil kembali ke ikon/kartu asalnya ([Hero]); tanpa asal → tutup biasa. */
+    override fun finish() { if (!Hero.close(this)) super.finish() }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Kembali: pratinjau prediktif (Android 14+) — layar mengecil mengikuti ibu jari
