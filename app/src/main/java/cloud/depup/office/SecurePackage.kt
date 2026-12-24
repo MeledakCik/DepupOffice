@@ -162,9 +162,11 @@ internal object SecurePackage {
         return pkg.copyOfRange(0, pkg.size - HMAC_LEN) to pkg.copyOfRange(pkg.size - HMAC_LEN, pkg.size)
     }
 
-    fun version(body: ByteArray): Int {
-        if (body.size < MARKER_LEN) throw SecurityException("Data paket terlindungi tidak lengkap.")
-        return when (String(body, 0, MARKER_LEN, Charsets.ISO_8859_1)) {
+    fun version(body: ByteArray): Int = version(body, body.size)
+
+    private fun version(buf: ByteArray, len: Int): Int {
+        if (len < MARKER_LEN) throw SecurityException("Data paket terlindungi tidak lengkap.")
+        return when (String(buf, 0, MARKER_LEN, Charsets.ISO_8859_1)) {
             MARKER_V1 -> 1
             MARKER_V2 -> 2
             MARKER_V3 -> 3
@@ -173,13 +175,24 @@ internal object SecurePackage {
     }
 
     /** Validasi ketat: data berasal dari berkas pihak luar. */
-    fun parseMeta(body: ByteArray): Meta {
-        val v = version(body)
+    fun parseMeta(body: ByteArray): Meta = parseMeta(body, body.size)
+
+    /**
+     * Seperti [parseMeta], tetapi body = [buf] [0, [len]) — paket utuh (body + tag) bisa dibaca tanpa disalin dulu.
+     * Tidak ada byte di luar [0, len) yang dibaca.
+     */
+    fun parseMeta(buf: ByteArray, len: Int): Meta {
+        if (len < 0 || len > buf.size) throw SecurityException("Data paket terlindungi rusak.")
+        val v = version(buf, len)
         var off = MARKER_LEN
+        fun int(): Int {
+            if (off.toLong() + 4L > len) throw SecurityException("Data paket terlindungi rusak.")
+            return readInt(buf, off).also { off += 4 }
+        }
         fun next(expected: IntRange): ByteArray {
-            val n = readInt(body, off); off += 4
-            if (n !in expected || n > body.size - off) throw SecurityException("Data paket terlindungi rusak.")
-            return body.copyOfRange(off, off + n).also { off += n }
+            val n = int()
+            if (n !in expected || n > len - off) throw SecurityException("Data paket terlindungi rusak.")
+            return buf.copyOfRange(off, off + n).also { off += n }
         }
         val docId = String(next(36..36), Charsets.US_ASCII)
         val sha = String(next(64..64), Charsets.US_ASCII)
@@ -188,57 +201,100 @@ internal object SecurePackage {
         val edit = String(next(if (v == 1) 0..128 else 64..64), Charsets.US_ASCII)
         var iterations = 0
         if (v == 3) {
-            iterations = readInt(body, off); off += 4
+            iterations = int()
             if (iterations !in V3_MIN_ITERATIONS..V3_MAX_ITERATIONS) throw SecurityException("Parameter kunci dokumen tidak valid.")
         }
-        if (off >= body.size) throw SecurityException("Data paket terlindungi rusak.")
-        val flag = body[off].toInt() and 0xFF; off += 1
+        if (off >= len) throw SecurityException("Data paket terlindungi rusak.")
+        val flag = buf[off].toInt() and 0xFF; off += 1
         if (flag > 1) throw SecurityException("Flag dokumen tidak valid.")
         val payloadOffset = off
-        val len = readInt(body, off)
-        if (len < 16 || off.toLong() + 4L + len != body.size.toLong()) throw SecurityException("Data paket terlindungi rusak.")
+        val ctLen = int()
+        if (ctLen < 16 || payloadOffset.toLong() + 4L + ctLen != len.toLong()) throw SecurityException("Data paket terlindungi rusak.")
         if (!UUID_RE.matches(docId) || !HEX64.matches(sha) || (v != 1 && !HEX64.matches(edit)))
             throw SecurityException("Metadata Dokumen Terlindungi tidak valid.")
         return Meta(v, docId, sha, salt, nonce, edit, iterations, flag == 1, payloadOffset)
+    }
+
+    /** Panjang body paket utuh [pkg] (tag HMAC = [HMAC_LEN] byte terakhir). */
+    fun bodyLen(pkg: ByteArray): Int {
+        if (pkg.size < MARKER_LEN + HMAC_LEN) throw SecurityException("Data paket terlindungi tidak lengkap.")
+        return pkg.size - HMAC_LEN
+    }
+
+    /** Kunci dokumen hasil turunan. Milik pemanggil: [wipe] setelah selesai. */
+    class Keys(val enc: ByteArray, val mac: ByteArray) {
+        fun wipe() { enc.fill(0); mac.fill(0) }
+    }
+
+    /** Kunci v3 dari IKM (keluaran PBKDF2 kode akses). Murah — langkah mahalnya ada di [v3Ikm]. */
+    fun v3Keys(ikm: ByteArray, meta: Meta): Keys =
+        Keys(hkdfSha256(ikm, meta.salt, V3_ENC_INFO), hkdfSha256(ikm, meta.salt, V3_MAC_INFO))
+
+    /** IKM v3 dari kode akses (PBKDF2, langkah mahal). Melempar [AccessCodeException] bila kode kosong. */
+    fun v3IkmForCode(accessCode: String?, meta: Meta): ByteArray {
+        if (accessCode.isNullOrBlank()) throw AccessCodeException("Masukkan kode akses dari pembuat dokumen.", missing = true)
+        return v3Ikm(accessCode, meta.salt, meta.iterations)
+    }
+
+    /** HMAC body [buf] [0, [bodyLen]) cocok dengan tag [tag] [tagOff, tagOff+32)? Konstan-waktu. */
+    fun authentic(buf: ByteArray, bodyLen: Int, tag: ByteArray, tagOff: Int, macKey: ByteArray): Boolean {
+        if (bodyLen < 0 || bodyLen > buf.size || tagOff < 0 || tag.size - tagOff != HMAC_LEN) return false
+        val m = Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(macKey, "HmacSHA256")) }
+        m.update(buf, 0, bodyLen)
+        val expected = m.doFinal()
+        val given = tag.copyOfRange(tagOff, tagOff + HMAC_LEN)
+        return try { MessageDigest.isEqual(expected, given) } finally { expected.fill(0); given.fill(0) }
+    }
+
+    /** HMAC paket utuh [pkg] cocok dengan kunci? (mengautentikasi metadata, termasuk hash password edit) */
+    fun authentic(pkg: ByteArray, macKey: ByteArray): Boolean {
+        val n = bodyLen(pkg)
+        return authentic(pkg, n, pkg, n, macKey)
+    }
+
+    /**
+     * Inti [openWithKeys] tanpa salinan: body = [buf] [0, [bodyLen]), tag = [tag] [tagOff, tagOff+32). Ciphertext
+     * didekripsi langsung dari [buf] (dulu body & ciphertext disalin dulu — dua salinan seukuran dokumen).
+     */
+    fun openWithKeys(buf: ByteArray, bodyLen: Int, tag: ByteArray, tagOff: Int, meta: Meta, encKey: ByteArray, macKey: ByteArray): ByteArray? {
+        if (!authentic(buf, bodyLen, tag, tagOff, macKey)) return null
+        val len = readInt(buf, meta.payloadOffset)
+        if (len < 16 || meta.payloadOffset.toLong() + 4L + len != bodyLen.toLong()) throw SecurityException("Data paket terlindungi rusak.")
+        val c = Cipher.getInstance("AES/GCM/NoPadding")
+        c.init(Cipher.DECRYPT_MODE, SecretKeySpec(encKey, "AES"), GCMParameterSpec(128, meta.nonce))
+        when (meta.version) {
+            2 -> c.updateAAD(aad(MARKER_V2, 2, meta.docId, null, meta.editLocked))
+            3 -> c.updateAAD(aad(MARKER_V3, 3, meta.docId, meta.iterations, meta.editLocked))
+        }
+        val plain = try { c.doFinal(buf, meta.payloadOffset + 4, len) } catch (e: Exception) { throw SecurityException("Dekripsi dokumen gagal.") }
+        if (sha256Hex(plain) != meta.originalSha256) {
+            plain.fill(0)
+            throw SecurityException("Integritas dokumen gagal diverifikasi (SHA-256 tidak cocok).")
+        }
+        return plain
+    }
+
+    /** Buka paket utuh [pkg] (body + tag) dengan [keys], tanpa salinan. null = kunci salah / paket diubah. */
+    fun openPackage(pkg: ByteArray, meta: Meta, keys: Keys): ByteArray? {
+        val n = bodyLen(pkg)
+        return openWithKeys(pkg, n, pkg, n, meta, keys.enc, keys.mac)
     }
 
     /**
      * Verifikasi HMAC (konstan-waktu), dekripsi, cek SHA-256. [macKey] dan [encKey] milik pemanggil.
      * Mengembalikan null bila HMAC tidak cocok (kunci/kode salah atau berkas diubah).
      */
-    fun openWithKeys(body: ByteArray, tag: ByteArray, meta: Meta, encKey: ByteArray, macKey: ByteArray): ByteArray? {
-        val expected = hmacSha256(macKey, body)
-        val ok = MessageDigest.isEqual(expected, tag)
-        expected.fill(0)
-        if (!ok) return null
-        val len = readInt(body, meta.payloadOffset)
-        val ct = body.copyOfRange(meta.payloadOffset + 4, meta.payloadOffset + 4 + len)
-        try {
-            val c = Cipher.getInstance("AES/GCM/NoPadding")
-            c.init(Cipher.DECRYPT_MODE, SecretKeySpec(encKey, "AES"), GCMParameterSpec(128, meta.nonce))
-            when (meta.version) {
-                2 -> c.updateAAD(aad(MARKER_V2, 2, meta.docId, null, meta.editLocked))
-                3 -> c.updateAAD(aad(MARKER_V3, 3, meta.docId, meta.iterations, meta.editLocked))
-            }
-            val plain = try { c.doFinal(ct) } catch (e: Exception) { throw SecurityException("Dekripsi dokumen gagal.") }
-            if (sha256Hex(plain) != meta.originalSha256) {
-                plain.fill(0)
-                throw SecurityException("Integritas dokumen gagal diverifikasi (SHA-256 tidak cocok).")
-            }
-            return plain
-        } finally { ct.fill(0) }
-    }
+    fun openWithKeys(body: ByteArray, tag: ByteArray, meta: Meta, encKey: ByteArray, macKey: ByteArray): ByteArray? =
+        openWithKeys(body, body.size, tag, 0, meta, encKey, macKey)
 
     /** Buka paket v3 dengan kode akses. Melempar [AccessCodeException] bila kode salah. */
     fun openV3(body: ByteArray, tag: ByteArray, meta: Meta, accessCode: String?): ByteArray {
-        if (accessCode.isNullOrBlank()) throw AccessCodeException("Masukkan kode akses dari pembuat dokumen.", missing = true)
-        val ikm = v3Ikm(accessCode, meta.salt, meta.iterations)
-        val enc = hkdfSha256(ikm, meta.salt, V3_ENC_INFO)
-        val mac = hkdfSha256(ikm, meta.salt, V3_MAC_INFO)
+        val ikm = v3IkmForCode(accessCode, meta)
+        val keys = try { v3Keys(ikm, meta) } finally { ikm.fill(0) }
         try {
-            return openWithKeys(body, tag, meta, enc, mac)
+            return openWithKeys(body, tag, meta, keys.enc, keys.mac)
                 ?: throw AccessCodeException("Kode akses salah, atau dokumen telah diubah di luar DepUp Office.", missing = false)
-        } finally { ikm.fill(0); enc.fill(0); mac.fill(0) }
+        } finally { keys.wipe() }
     }
 
     /** Cocokkan password edit guru dengan hash tersimpan (konstan-waktu). Hash v1 memakai skema yang sama. */

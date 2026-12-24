@@ -136,6 +136,72 @@ class SecurePackageTest {
         assertEquals(1, aad.last().toInt())
     }
 
+    // ---------------------------------------------------------------- jalur tanpa salinan (pembukaan cepat)
+
+    private fun metaOf(pkg: ByteArray) = SecurePackage.parseMeta(pkg, SecurePackage.bodyLen(pkg))
+
+    private fun keysFor(pkg: ByteArray, code: String): SecurePackage.Keys {
+        val meta = metaOf(pkg)
+        val ikm = SecurePackage.v3IkmForCode(code, meta)
+        return try { SecurePackage.v3Keys(ikm, meta) } finally { ikm.fill(0) }
+    }
+
+    @Test
+    fun zeroCopyMetaEqualsSplitMeta() {
+        val pkg = vector()
+        val a = metaOf(pkg)
+        val b = SecurePackage.parseMeta(SecurePackage.split(pkg).first)
+        assertEquals(b.version, a.version); assertEquals(b.docId, a.docId); assertEquals(b.originalSha256, a.originalSha256)
+        assertArrayEquals(b.salt, a.salt); assertArrayEquals(b.nonce, a.nonce); assertEquals(b.editPasswordHash, a.editPasswordHash)
+        assertEquals(b.iterations, a.iterations); assertEquals(b.editLocked, a.editLocked); assertEquals(b.payloadOffset, a.payloadOffset)
+        // tanpa batas, tag HMAC di ujung ikut terbaca sebagai body → panjang tidak cocok → ditolak (tidak membaca melewati batas)
+        assertTrue(runCatching { SecurePackage.parseMeta(pkg) }.isFailure)
+    }
+
+    @Test
+    fun zeroCopyOpenMatchesClassicOpen() {
+        val pkg = vector()
+        val keys = keysFor(pkg, "7kq2-m9xd-4rtw")
+        assertArrayEquals(plain, SecurePackage.openPackage(pkg, metaOf(pkg), keys))
+        assertArrayEquals(open(pkg, "7KQ2M9XD4RTW"), SecurePackage.openPackage(pkg, metaOf(pkg), keys))
+        // kunci yang sama dipakai ulang (ekspor / cek password guru) tanpa PBKDF2 lagi
+        assertArrayEquals(plain, SecurePackage.openPackage(pkg, metaOf(pkg), keys))
+        assertTrue(SecurePackage.authentic(pkg, keys.mac))
+    }
+
+    @Test
+    fun zeroCopyWrongKeyIsRejected() {
+        val pkg = vector()
+        val wrong = keysFor(pkg, "7KQ2M9XD4RTX")
+        assertEquals(null, SecurePackage.openPackage(pkg, metaOf(pkg), wrong))
+        assertFalse(SecurePackage.authentic(pkg, wrong.mac))
+        val missing = runCatching { SecurePackage.v3IkmForCode("  ", metaOf(pkg)) }.exceptionOrNull()
+        assertTrue(missing is SecurePackage.AccessCodeException && missing.missing)
+    }
+
+    @Test
+    fun zeroCopyRejectsEveryTamperedByte() {
+        val pkg = vector()
+        val keys = keysFor(pkg, "7KQ2M9XD4RTW")
+        for (at in pkg.indices) {
+            val t = pkg.copyOf()
+            t[at] = (t[at].toInt() xor 0x01).toByte()
+            val r = runCatching { SecurePackage.openPackage(t, metaOf(t), keys) }
+            assertTrue("byte $at diterima setelah diubah", r.isFailure || r.getOrNull() == null)
+            assertTrue("byte $at: HMAC tetap cocok", runCatching { SecurePackage.authentic(t, keys.mac) }.getOrDefault(false).not())
+        }
+    }
+
+    @Test
+    fun authenticRejectsMalformedTagWindow() {
+        val pkg = vector()
+        val keys = keysFor(pkg, "7KQ2M9XD4RTW")
+        val n = SecurePackage.bodyLen(pkg)
+        assertFalse(SecurePackage.authentic(pkg, n, pkg, n - 1, keys.mac))   // jendela tag 33 byte
+        assertFalse(SecurePackage.authentic(pkg, n + 1, pkg, n, keys.mac))   // body melewati awal tag
+        assertTrue(runCatching { SecurePackage.bodyLen(ByteArray(40)) }.isFailure)
+    }
+
     @Test
     fun unknownMarkerRejected() {
         val bad = "DEPUP_SECURE_DOC_v9".toByteArray() + ByteArray(64)
