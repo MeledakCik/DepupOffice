@@ -32,7 +32,7 @@ object ThemeFade {
         fun rebuildForTheme()
     }
 
-    private const val FADE_MS = 300L
+    const val FADE_MS = 300L
     private val EASE = PathInterpolator(0.42f, 0f, 0.58f, 1f)   // ease-in-out, kurva bawaan animasi iOS
 
     private class Shot(val bmp: Bitmap, val at: Long)
@@ -97,7 +97,8 @@ object ThemeFade {
         fun finish(ok: Boolean) {
             if (done) return
             done = true
-            if (ok) then(Shot(bmp, SystemClock.uptimeMillis())) else { bmp.recycle(); then(null) }
+            // unggah potret ke GPU lebih awal (di utas render), bukan pada frame pertama pudaran
+            if (ok) { bmp.prepareToDraw(); then(Shot(bmp, SystemClock.uptimeMillis())) } else { bmp.recycle(); then(null) }
         }
         try {
             PixelCopy.request(w, bmp, { r -> finish(r == PixelCopy.SUCCESS) }, main)
@@ -116,18 +117,24 @@ object ThemeFade {
     private class Veil(ctx: Context, private val bmp: Bitmap) : View(ctx) {
         private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
 
-        /** Mulai memudar sesudah layar baru selesai digambar sekali di balik potret (tidak ada kilatan). */
+        /**
+         * Mulai memudar sesudah layar baru selesai digambar DUA kali di balik potret: frame pertama tampilan baru
+         * (tata letak, shader kaca, unggah gambar) paling berat — pudaran baru berjalan saat frame sudah ringan.
+         */
         fun fadeOut(onHalf: () -> Unit = {}) {
             post {
-                postOnAnimation {
+                postOnAnimation { postOnAnimation {
                     postDelayed({ onHalf() }, FADE_MS / 2)
                     animate().alpha(0f).setDuration(FADE_MS).setInterpolator(EASE).withEndAction {
                         (parent as? ViewGroup)?.removeView(this)
                         bmp.recycle()
                     }.start()
-                }
+                } }
             }
         }
+
+        // satu gambar penuh layar: alfa diterapkan langsung ke bitmap, tanpa lapisan luar layar tiap frame
+        override fun hasOverlappingRendering(): Boolean = false
 
         override fun onTouchEvent(event: MotionEvent): Boolean = true
 
