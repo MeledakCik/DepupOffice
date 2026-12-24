@@ -860,7 +860,9 @@ fun Context.field(hintText: String, multi: Boolean = false, number: Boolean = fa
         setTextColor(C.TEXT)
         textSize = 16f
         typeface = Fonts.body(this@field)
-        background = shape(C.SURFACE, 14, C.LINE, 1)
+        // isian abu (sama persis dengan garis tepi tipis lama yang dijadikan isian — lihat outlineAsFill)
+        background = shape(C.SURFACE2, 14)
+        setTag(R.id.fill_color, C.SURFACE2)
         setPadding(dp(14), dp(12), dp(14), dp(12))
         minHeight = dp(48)
         if (number) inputType = InputType.TYPE_CLASS_NUMBER
@@ -875,8 +877,9 @@ fun Context.field(hintText: String, multi: Boolean = false, number: Boolean = fa
         imeOptions = imeOptions or android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI
         // Cincin fokus 2dp warna utama: penanda fokus yang jelas (juga untuk keyboard fisik).
         onFocusChangeListener = View.OnFocusChangeListener { _, has ->
-            // tanpa cincin: fokus ditandai isian wadah biru (kontras jelas), tidak fokus = isian abu
-            background = if (has) shape(C.PRIMARY_C, 14) else shape(C.SURFACE2, 14)
+            // tanpa cincin: fokus ditandai isian wadah biru (kontras jelas), tidak fokus = isian abu — warnanya
+            // mengalir lembut (±180 ms), bukan berganti mendadak
+            fillTo(if (has) C.PRIMARY_C else C.SURFACE2, 14)
         }
     }
 
@@ -1781,6 +1784,7 @@ fun ImageView.asButton(desc: String): ImageView = apply {
     background = context.rippleBg()
     val p = context.dp(12)
     setPadding(p, p, p, p)
+    springPress(0.88f)   // tekan-lepas kenyal, sama dengan navCircle/iconBtn (pembaca, catatan, brankas, pindai)
 }
 
 /** Dialog pratinjau gambar penuh dengan fitur cubit-zoom (pinch zoom), geser (pan) & ketuk 2x. */

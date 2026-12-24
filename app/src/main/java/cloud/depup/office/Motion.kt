@@ -358,6 +358,65 @@ fun View.collapseOut(then: () -> Unit) {
     postDelayed({ finish() }, Motion.FAST + 70L + Motion.MED + 300L)   // pengaman
 }
 
+/**
+ * Isian latar berganti warna dengan lembut (mis. isian teks saat fokus) — satu drawable yang warnanya dialirkan,
+ * bukan latar yang ditukar mendadak. Disela di tengah jalan → lanjut dari warna yang sedang tampil, tanpa lompatan.
+ * Animasi mati / belum tampil → langsung.
+ */
+fun View.fillTo(color: Int, radiusDp: Int) {
+    (getTag(R.id.fill_anim) as? ValueAnimator)?.cancel()
+    val d = background as? android.graphics.drawable.GradientDrawable
+    val from = getTag(R.id.fill_color) as? Int
+    setTag(R.id.fill_color, color)
+    if (d == null || from == null || from == color || !Motion.on() || !isAttachedToWindow || !isShown) {
+        if (d != null && from != null) d.setColor(color) else background = context.shape(color, radiusDp)
+        return
+    }
+    var cur = from
+    var cancelled = false
+    val a = ValueAnimator.ofFloat(0f, 1f)
+    a.duration = Motion.FAST + 30L
+    a.interpolator = Motion.STANDARD
+    a.addUpdateListener { cur = mixColor(from, color, it.animatedFraction); d.setColor(cur) }
+    a.addListener(object : AnimatorListenerAdapter() {
+        // disela: warna yang sedang tampil jadi titik awal gerak berikutnya (tidak melompat ke target lama)
+        override fun onAnimationCancel(animation: Animator) { cancelled = true; setTag(R.id.fill_color, cur) }
+        override fun onAnimationEnd(animation: Animator) {
+            if (getTag(R.id.fill_anim) === animation) setTag(R.id.fill_anim, null)
+            if (!cancelled) d.setColor(color)
+        }
+    })
+    setTag(R.id.fill_anim, a)
+    a.start()
+}
+
+/**
+ * Gambar yang baru tiba (mis. halaman PDF selesai dirender) "menebal" di atas kertasnya — tinta muncul lembut, bukan
+ * meletup dari kosong. Hanya gambarnya (imageAlpha), latar kertas tetap utuh sejak awal. Termal berat / animasi mati
+ * → langsung penuh.
+ */
+fun android.widget.ImageView.inkIn() {
+    (getTag(R.id.ink_anim) as? ValueAnimator)?.cancel()
+    if (!Motion.on() || !Power.decorAllowed || !isAttachedToWindow) { imageAlpha = 255; return }
+    val a = ValueAnimator.ofInt(0, 255)
+    a.duration = Motion.FAST
+    a.interpolator = Motion.STANDARD
+    a.addUpdateListener { imageAlpha = it.animatedValue as Int }
+    a.addListener(object : AnimatorListenerAdapter() {
+        override fun onAnimationEnd(animation: Animator) { imageAlpha = 255; if (getTag(R.id.ink_anim) === animation) setTag(R.id.ink_anim, null) }
+    })
+    setTag(R.id.ink_anim, a)
+    imageAlpha = 0
+    a.start()
+}
+
+/** Hentikan [inkIn] yang sedang berjalan dan tampilkan gambar penuh (mis. tampilan dipakai ulang di daftar). */
+fun android.widget.ImageView.inkDone() {
+    (getTag(R.id.ink_anim) as? ValueAnimator)?.cancel()
+    setTag(R.id.ink_anim, null)
+    if (imageAlpha != 255) imageAlpha = 255
+}
+
 /** Transparansi tanpa lapisan offscreen: alfa dikalikan langsung ke tiap gambar anak (ringan & aman di wadah kaca). */
 fun View.noLayer(): View { forceHasOverlappingRendering(false); return this }
 
