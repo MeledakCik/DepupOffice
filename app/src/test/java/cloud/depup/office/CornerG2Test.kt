@@ -42,7 +42,7 @@ class CornerG2Test {
 
     @Test
     fun cornerIsG2EverywhereAndFollowsTheSuperellipse() {
-        for (n in floatArrayOf(2.4f, 2.8f, Corner.N)) {
+        for (n in floatArrayOf(2.1f, 2.4f, 2.8f, 3.26f)) {
             val a = firstCubic(n)
             val b = secondCubic(a)
             // sisi lurus (κ = 0) → ujung sudut
@@ -66,14 +66,28 @@ class CornerG2Test {
     }
 
     @Test
-    fun squircleOnlyWhenAllFourSidesKeepAStraightPart() {
-        // kartu: sudut kontinu muat (2·K·r ≤ sisi terpendek)
+    fun everyBoxIsSquircleButCapsulesStayCapsules() {
+        // kotak bersudut (2·r < sisi terpendek) → squircle, termasuk yang lengkung K·r-nya tidak muat penuh
         assertTrue(Corner.fits(20f, 400f, 300f))
-        assertTrue(Corner.fits(10f, 100f, 2f * 10f * Corner.K))
-        // kapsul / pil / radius terlalu besar → busur biasa (kapsul tetap kapsul)
+        assertTrue(Corner.fits(22f, 300f, 56f))   // kapsul "Lanjutkan": 56 dp, radius 22
+        assertTrue(Corner.fits(16f, 44f, 44f))    // sampul 44 dp, radius 16
+        // kapsul / pil → busur lingkaran biasa
         assertTrue(!Corner.fits(28f, 300f, 56f))
         assertTrue(!Corner.fits(100f, 300f, 56f))
-        assertTrue(!Corner.fits(14f, 200f, 40f))   // sisi pendek habis untuk dua sudut, tanpa bagian lurus
         assertTrue(!Corner.fits(0f, 100f, 100f))
+    }
+
+    @Test
+    fun exponentKeepsTheCircleDepthAndStaysAboveTwo() {
+        val d = 1.0 - 1.0 / sqrt(2.0)
+        for ((r, w, h) in listOf(Triple(20f, 400f, 300f), Triple(22f, 300f, 56f), Triple(16f, 44f, 44f), Triple(27.5f, 300f, 56f))) {
+            val a = Corner.size(r, w, h)
+            val n = Corner.exponent(r, a)
+            assertTrue("n=$n harus > 2 (G2)", n > 2f)
+            // kedalaman superelips di garis bagi = kedalaman lingkaran r
+            assertEquals(d * r, a * (1.0 - 2.0.pow(-1.0 / n)), 1e-3 * r)
+        }
+        assertEquals(20f * Corner.K, Corner.size(20f, 400f, 300f), 1e-4f)
+        assertEquals(28f, Corner.size(22f, 300f, 56f), 1e-4f)
     }
 }
