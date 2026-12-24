@@ -897,6 +897,15 @@ class GlassScaffold(
         a.start()
     }
 
+    /** Pasang keadaan diperkecil/penuh seketika, tanpa animasi (tampilan dibangun ulang, mis. ganti tema). */
+    fun restoreMinimized(on: Boolean) {
+        val tab = minimizable()
+        miniAnim?.cancel(); miniAnim = null
+        miniOn = on && tab != null && bottomBar.visibility == View.VISIBLE && bottomBar.width > 0 && morph == null
+        tab?.onExpand = { setMinimized(false) }
+        applyMini(if (miniOn) 1f else 0f)
+    }
+
     private fun minimizable(): Minimizable? = findMinimizable(bottomBar.box)
 
     private fun findMinimizable(v: View): Minimizable? {
