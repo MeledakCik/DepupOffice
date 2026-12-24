@@ -36,9 +36,11 @@ open class PreviewBack(private val act: Activity, enabled: Boolean = true, priva
         if (previewing) return
         previewing = true
         v.animate().cancel()
-        // latar di balik layar yang mengecil: gelap, agar tepi & sudut membulatnya terlihat
-        oldBg = act.window.decorView.background
-        act.window.setBackgroundDrawable(ColorDrawable(if (C.dark) 0xFF000000.toInt() else 0xFF1C1C1F.toInt()))
+        // latar di balik layar yang mengecil: layar asalnya ([Hero]); bila tidak ada, gelap agar sudutnya terlihat
+        if (!Hero.showBehind(act)) {
+            oldBg = act.window.decorView.background
+            act.window.setBackgroundDrawable(ColorDrawable(if (C.dark) 0xFF000000.toInt() else 0xFF1C1C1F.toInt()))
+        }
         v.outlineProvider = outline
         v.clipToOutline = true
     }
@@ -50,6 +52,7 @@ open class PreviewBack(private val act: Activity, enabled: Boolean = true, priva
         v.outlineProvider = ViewOutlineProvider.BACKGROUND
         oldBg?.let { act.window.setBackgroundDrawable(it) }
         oldBg = null
+        Hero.hideBehind(act)
     }
 
     private fun springBack(v: View) {
@@ -89,6 +92,7 @@ open class PreviewBack(private val act: Activity, enabled: Boolean = true, priva
         onBack()
         // layar tidak ditutup (dialog konfirmasi, pindah tab, ...): kembali utuh dengan pegas
         val v = target() ?: return
+        if (Hero.closing(act)) { previewing = false; radius = 0f; return }   // diteruskan Hero dari ukuran ini
         if (!act.isFinishing && previewing) springBack(v)
     }
 }

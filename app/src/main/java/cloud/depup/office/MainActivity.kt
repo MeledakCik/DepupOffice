@@ -799,7 +799,9 @@ class MainActivity : AppCompatActivity(), ThemeFade.Host {
             // Saat digulir: judul besar menyusut & memudar ke arah bilah, judul kecil di bilah kaca menggantikannya.
             big.noLayer(); date?.noLayer()
             val shrink = dp(72).toFloat()
+            val rise = RiseOnScroll(scroller, page)
             scroller.setOnScrollChangeListener { _, _, y, _, oy ->
+                rise.scrolled(y, oy)
                 lastScroll = android.os.SystemClock.uptimeMillis()
                 if (sv === scroller && !swapping) { barTitle.alpha = barAlpha(y); minimizeOnScroll(y, oy) }
                 if (y != oy) SwipeRow.closeAll()

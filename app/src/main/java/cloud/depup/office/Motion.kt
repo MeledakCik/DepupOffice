@@ -499,6 +499,62 @@ fun View.shiftIn(dxDp: Int = 0, dyDp: Int = Motion.SHIFT_DP, delay: Long = 0L, d
     sp.onRest = { invalidate(); glassAncestor()?.invalidate() }
 }
 
+/** Isi bilah tiba bergantian dari tepi layar ([dyDp] < 0 = dari atas); hanya posisi, termal berat → langsung. */
+fun ViewGroup.barIn(dyDp: Int) {
+    if (!Power.decorAllowed) return
+    for (i in 0 until childCount) getChildAt(i).let { if (it.visibility == View.VISIBLE) it.shiftIn(dyDp = dyDp, delay = i * Motion.CASCADE_STEP) }
+}
+
+/**
+ * Baris daftar yang baru masuk dari bawah layar saat digulir naik dengan pegas & sedikit membesar — sekali per baris.
+ * Murah: hanya baris BERIKUTNYA yang diperiksa tiap gulir, bukan seluruh daftar. Lemparan cepat, hemat daya, memori
+ * tertekan, dan "Hapus animasi" → tanpa efek.
+ */
+class RiseOnScroll(private val scroller: View, private val page: ViewGroup) {
+    private var rows: List<View> = emptyList()
+    private var sig = 0
+    private var next = 0
+    private val r = android.graphics.Rect()
+
+    private fun topOf(v: View): Int { r.set(0, 0, v.width, v.height); page.offsetDescendantRectToMyCoords(v, r); return r.top }
+
+    private fun signature(): Int { var s = page.childCount; for (i in 0 until page.childCount) s = s * 31 + ((page.getChildAt(i) as? ViewGroup)?.childCount ?: 0); return s }
+
+    /** Baris = anak halaman; wadah tegak berisi banyak anak dibuka satu tingkat. */
+    private fun collect(bottom: Int) {
+        val out = ArrayList<View>()
+        for (i in 0 until page.childCount) {
+            val c = page.getChildAt(i)
+            if (c is android.widget.LinearLayout && c.orientation == android.widget.LinearLayout.VERTICAL && c.childCount > 3)
+                for (j in 0 until c.childCount) out.add(c.getChildAt(j))
+            else out.add(c)
+        }
+        rows = out
+        next = out.indexOfFirst { it.height > 0 && topOf(it) >= bottom }.let { if (it < 0) out.size else it }
+    }
+
+    fun scrolled(y: Int, oy: Int) {
+        val dy = y - oy
+        if (dy <= 0 || !Motion.on() || !Power.optionalAllowed) return
+        val s = signature()
+        if (s != sig || rows.getOrNull(next)?.isAttachedToWindow == false) { sig = s; collect(oy + scroller.height) }
+        val calm = dy < scroller.dp(40)
+        while (next < rows.size) {
+            val v = rows[next]
+            if (v.isAttachedToWindow && v.height > 0) {
+                if (topOf(v) >= y + scroller.height) return
+                if (calm && v.visibility == View.VISIBLE) {
+                    val sp = ViewSprings.of(v)
+                    sp.to(sp.ty, 0f, Springs.K_CASCADE, Springs.Z_CASCADE, from = v.dp(30).toFloat())
+                    sp.to(sp.sc, 1f, Springs.K_CASCADE, Springs.Z_CASCADE, from = 0.96f)
+                    sp.onRest = { v.glassAncestor()?.invalidate() }
+                }
+            }
+            next++
+        }
+    }
+}
+
 /** Meluncur ke tempatnya tanpa menghilang dulu (nama lama, kini sama dengan [shiftIn]). */
 fun View.glide(delay: Long = 0L, dyDp: Int = Motion.SHIFT_DP, dxDp: Int = 0) = shiftIn(dxDp, dyDp, delay)
 

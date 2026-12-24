@@ -132,6 +132,9 @@ object Vault {
 }
 
 class VaultActivity : AppCompatActivity() {
+
+    /** Tutup = mengecil kembali ke ikon/kartu asalnya ([Hero]); tanpa asal → tutup biasa. */
+    override fun finish() { if (!Hero.close(this)) super.finish() }
     private lateinit var holder: LinearLayout
 
     private val picker = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { l ->

@@ -104,6 +104,9 @@ class PinchScroll(ctx: Context) : HorizontalScrollView(ctx) {
 
 /** Pembaca PDF ringan: halaman dirender satu per satu saat di-scroll. Pinch / ketuk dua kali untuk zoom. */
 class ViewerActivity : AppCompatActivity() {
+
+    /** Tutup = mengecil kembali ke ikon/kartu asalnya ([Hero]); tanpa asal → tutup biasa. */
+    override fun finish() { if (!Hero.close(this)) super.finish() }
     companion object {
         /** Langsung buka dialog cetak (Simpan sebagai PDF) setelah dokumen Office selesai tampil. */
         const val EXTRA_AUTO_PRINT = "auto_print"
@@ -373,6 +376,7 @@ class ViewerActivity : AppCompatActivity() {
             val pdf = protectedPdf ?: openPdf(uri)
             val u = uri
             // PDF terenkripsi: PdfRenderer menolak. Coba tanpa password (PDF yang hanya dibatasi izin), selain itu minta.
+            Hero.awaitOpen(this)   // layar pembaca dibangun setelah animasi buka selesai
             if (pdf.locked) {
                 val dec = try { decryptInMemory(u, "") } catch (error: Throwable) {
                     runOnUiThread { if (!isFinishing && !isDestroyed) { toast("Tidak bisa membuka PDF dari memori aman."); finish() } }
@@ -877,6 +881,7 @@ class ViewerActivity : AppCompatActivity() {
         }
         applyChromeDensity()
         setContentView(Glass.scaffold(root))
+        stage.beforeDraw { stage.shiftIn(dyDp = 26) }   // isi berkas naik ke tempatnya menggantikan kerangka
     }
 
     /**

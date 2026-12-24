@@ -60,6 +60,9 @@ import kotlin.math.roundToInt
  */
 class DocEditorActivity : AppCompatActivity() {
 
+    /** Tutup = mengecil kembali ke ikon/kartu asalnya ([Hero]); tanpa asal → tutup biasa. */
+    override fun finish() { if (!Hero.close(this)) super.finish() }
+
     companion object {
         /** Jumlah baris tabel per potongan pembangunan bertahap. */
         private const val TABLE_CHUNK = 8
@@ -276,6 +279,7 @@ class DocEditorActivity : AppCompatActivity() {
     private fun startOpen() {
         Thread(null, {
             val opened = try { openDocument() } catch (_: Throwable) { null }
+            Hero.awaitOpen(this)   // editor dibangun setelah animasi buka selesai
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 lockedProt?.let { guard.enable(); askEditPassword(it, false); return@runOnUiThread }

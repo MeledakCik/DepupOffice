@@ -36,6 +36,8 @@ object LaunchFrom {
         val v = hit(act.window.decorView) ?: return null
         if (v.width <= 0 || v.height <= 0) return null
         at = 0L   // satu ketukan = satu layar
+        // layar berkas & catatan: membuka seperti aplikasi iOS, dan bisa kembali ke ikonnya
+        Hero.launch(act, intent, v)?.let { return it }
         return ActivityOptions.makeScaleUpAnimation(v, 0, 0, v.width, v.height).toBundle()
     }
 

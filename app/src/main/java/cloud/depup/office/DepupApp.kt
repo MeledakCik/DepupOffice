@@ -55,6 +55,7 @@ class DepupApp : Application() {
         for (n in PREFS_AT_START) getSharedPreferences(n, MODE_PRIVATE)
         Integrity.init(this)
         Nav.init(this)          // tujuan yang sama tidak terbuka dua kali (ketukan / tautan berulang)
+        Hero.init(this)         // buka/tutup berkas membesar dari & mengecil ke ikonnya
         FrameStats.init(this)   // pantau kelancaran (opsional) + pangkas latar jendela yang tertutup penuh
         // Salinan terdekripsi yang tertinggal (aplikasi ditutup paksa saat membaca dokumen terkunci) dihapus di latar.
         val started = System.currentTimeMillis()

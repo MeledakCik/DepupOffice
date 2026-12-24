@@ -317,6 +317,9 @@ class MarkView(ctx: Context) : View(ctx) {
 
 /** Coret-coret PDF: pena, stabilo, catatan, dan tanda tangan langsung di halaman. */
 class PdfAnnotateActivity : AppCompatActivity() {
+
+    /** Tutup = mengecil kembali ke ikon/kartu asalnya ([Hero]); tanpa asal → tutup biasa. */
+    override fun finish() { if (!Hero.close(this)) super.finish() }
     companion object {
         const val EXTRA_URI = "uri"
         /** Buka langsung di mode tanda tangan (dari menu "Tanda tangan PDF"). */
@@ -373,6 +376,7 @@ class PdfAnnotateActivity : AppCompatActivity() {
                 }
                 total > 0
             } catch (_: SecurityException) { null } catch (_: Throwable) { false }
+            Hero.awaitOpen(this)
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 when (ok) {
