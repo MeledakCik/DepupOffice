@@ -1709,7 +1709,7 @@ class ViewerActivity : AppCompatActivity() {
                 visibleQueued.decrementAndGet()
                 // Saat di-scroll cepat, halaman yang sudah lewat tidak perlu dirender lagi.
                 if (myGen != gen || h.iv.tag != pos) return@execute
-                cache.get(pos)?.let { c -> runOnUiThread { if (h.iv.tag == pos && myGen == gen) showPage(h, pos, c) } }; return@execute }
+                cache.get(pos)?.let { c -> runOnUiThread { if (h.iv.tag == pos && myGen == gen) showPage(h, pos, c) }; return@execute }
                 val bmp = pageBitmap(pos, tw)
                 if (bmp == null && myGen == gen) {
                     // gagal sementara (mis. renderer sibuk/memori): coba sekali lagi saat halaman masih terlihat
