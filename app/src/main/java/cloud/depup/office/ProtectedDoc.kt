@@ -127,7 +127,7 @@ object AccessCodeVault {
      * ini — lebih sempit daripada kode akses yang dulu disimpan (satu kode bisa dipakai untuk beberapa dokumen), dan kode
      * tidak bisa diturunkan balik dari IKM. Tetap terenkripsi kunci Keystore yang sama dengan kode.
      */
-    fun loadIkm(ctx: Context, meta: SecurePackage.Meta): ByteArray? = try {
+    internal fun loadIkm(ctx: Context, meta: SecurePackage.Meta): ByteArray? = try {
         val raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(ikmSlot(meta.docId), null)
         raw?.let {
             val b = android.util.Base64.decode(it, android.util.Base64.NO_WRAP)
@@ -140,7 +140,7 @@ object AccessCodeVault {
     } catch (_: Throwable) { null }
 
     /** Ingat IKM (lihat [loadIkm]). Kode akses lama di slot kode ikut dihapus: rahasia yang tersimpan cukup satu. */
-    fun saveIkm(ctx: Context, meta: SecurePackage.Meta, ikm: ByteArray) {
+    internal fun saveIkm(ctx: Context, meta: SecurePackage.Meta, ikm: ByteArray) {
         try {
             val c = Cipher.getInstance("AES/GCM/NoPadding")
             c.init(Cipher.ENCRYPT_MODE, key())
@@ -203,7 +203,7 @@ object ProtectedDoc {
      * mengurai ulang seluruh berkas dan menyalin paket 2–3× (puluhan MB sekaligus untuk dokumen besar), termasuk sekali
      * di thread utama saat layar dibangun (ID dokumen untuk tanda air).
      */
-    class Sealed internal constructor(private val pkg: ByteArray, val meta: SecurePackage.Meta) {
+    internal class Sealed(private val pkg: ByteArray, val meta: SecurePackage.Meta) {
         val version: Int get() = meta.version
         val docId: String get() = meta.docId
 
@@ -253,7 +253,7 @@ object ProtectedDoc {
      * Urai berkas sekali. null = bukan Dokumen Terlindungi DepUp (PDF biasa / tidak bisa diurai). Penanda ada tetapi
      * paketnya rusak → SecurityException: ditolak, bukan ditampilkan sebagai PDF biasa (sampulnya saja).
      */
-    fun parse(bytes: ByteArray): Sealed? {
+    internal fun parse(bytes: ByteArray): Sealed? {
         if (bytes.isEmpty()) return null
         val f = try { PdfFile.open(bytes) } catch (_: Throwable) { return null }   // termasuk Error dari PDF rusak/jahat
         val entry = try { f.catalog["DepupSecureData"] } catch (_: Throwable) { null } ?: return null
