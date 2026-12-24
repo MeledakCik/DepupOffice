@@ -181,7 +181,7 @@ class ViewerActivity : AppCompatActivity() {
     /** Word yang hanya bisa diedit dengan password (lihat [DocxProtect]). */
     private var secureDocx = false
     /** Dokumen terkunci dalam bentuk apa pun → mode aman (tanpa tangkapan layar, salin, cetak, simpan sebagai). */
-    private val secure get() = lockedSource != null || protectedBytes != null || secureDocx
+    private val secure get() = lockedSource != null || sealedDoc != null || secureDocx
     private val guard = SecureGuard(this)
 
     override fun onPause() { super.onPause(); if (guard.on) guard.onPause() }
@@ -217,9 +217,13 @@ class ViewerActivity : AppCompatActivity() {
     private val showFloats = Runnable { setFloatsShown(true) }
     private lateinit var pageBadge: TextView
     private lateinit var zoomLabel: TextView
-    private var protectedBytes: ByteArray? = null
-    /** Kode akses Dokumen Terlindungi v3 yang berhasil membuka dokumen ini (untuk verifikasi password guru & ekspor). */
-    @Volatile private var accessCode: String? = null
+    /** Dokumen Terlindungi yang sedang dibuka: paket terenkripsinya diurai SEKALI dan dipakai ulang (lihat [ProtectedDoc.Sealed]). */
+    @Volatile private var sealedDoc: ProtectedDoc.Sealed? = null
+    /**
+     * Kunci Dokumen Terlindungi v3 sesi ini (dari kode akses / kunci yang diingat). Dipakai ulang untuk cek password guru
+     * & ekspor tanpa PBKDF2 600.000 iterasi lagi (dulu ±1–3 detik per aksi di HP kelas bawah). Dihapus di onDestroy.
+     */
+    @Volatile private var docKeys: SecurePackage.Keys? = null
     /** Proteksi Word ("hanya bisa diedit dengan password") — untuk memverifikasi password sebelum berbagi/ekspor. */
     private var docxProt: DocxProtect.Prot? = null
     /** Berkas yang dibuka pengguna (bukan salinan cache / terdekripsi). */
@@ -232,7 +236,7 @@ class ViewerActivity : AppCompatActivity() {
      * tidak pernah salinan terdekripsi di cache (dulu Dokumen Terlindungi ikut terbagi dalam bentuk terbuka).
      */
     private fun shareTarget(viewUri: android.net.Uri): android.net.Uri = when {
-        protectedBytes != null -> srcUri ?: viewUri
+        sealedDoc != null -> srcUri ?: viewUri
         lockedSource != null -> lockedSource!!
         // salinan cache biasa ("open_…") dari berkas asli: bagikan berkas ASLINYA, supaya penerima melihat nama
         // aslinya (bukan "open_nama.pdf") dan tidak bergantung pada salinan sementara
@@ -244,7 +248,7 @@ class ViewerActivity : AppCompatActivity() {
     /** Password pemilik/guru benar? Dokumen Terlindungi: password edit guru; PDF terkunci: password PEMILIK; Word: password edit. */
     private fun ownerPasswordOk(pw: String): Boolean {
         if (pw.isEmpty()) return false
-        protectedBytes?.let { return ProtectedDoc.verifyEditPassword(it, pw, accessCode) }
+        sealedDoc?.let { return it.editPasswordOk(docKeys, pw) }
         lockedSource?.let { src ->
             return try {
                 val b = Files.readOrNull(this@ViewerActivity, src) ?: return false
@@ -264,7 +268,7 @@ class ViewerActivity : AppCompatActivity() {
         if (!secure) { action(); return }
         val now = android.os.SystemClock.elapsedRealtime()
         if (now < gateLockUntil) { toast("Terlalu banyak percobaan. Coba lagi dalam ${(gateLockUntil - now) / 1000 + 1} detik."); return }
-        val pwField = field(when { protectedBytes != null -> "Password Edit Guru"; docxProt != null -> "Password Edit Dokumen"; else -> "Password Pemilik PDF" }, pin = false).apply {
+        val pwField = field(when { sealedDoc != null -> "Password Edit Guru"; docxProt != null -> "Password Edit Dokumen"; else -> "Password Pemilik PDF" }, pin = false).apply {
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
         val d = androidx.appcompat.app.AlertDialog.Builder(this)
@@ -321,13 +325,20 @@ class ViewerActivity : AppCompatActivity() {
                 if (looksPdf(rawUri)) rawBytes = Files.readOrNull(this@ViewerActivity, rawUri) ?: ByteArray(0)
             } catch (_: Throwable) { rawBytes = ByteArray(0) }
 
+            // Dokumen Terlindungi diurai SEKALI di sini (dulu 3× + sekali lagi di thread utama). Salinan berkas mentah
+            // langsung dilepas: yang disimpan hanya paket terenkripsinya — memori puncak saat membuka jauh lebih kecil.
+            var sealed: ProtectedDoc.Sealed? = null
+            var sealError: Throwable? = null
+            try { sealed = ProtectedDoc.parse(rawBytes) } catch (e: Throwable) { sealError = e }
+            rawBytes = ByteArray(0)
+
             var uri = Files.cacheCopy(this, rawUri)
             if (uri.scheme == "file") uri.path?.let { DocxProtect.of(java.io.File(it)) }?.takeIf { it.hasPassword }?.let { docxProt = it; secureDocx = true }
             var protectedPdf: OpenedPdf? = null
-            if (ProtectedDoc.isProtected(rawBytes)) {
-                protectedBytes = rawBytes
+            if (sealed != null || sealError != null) {
+                sealedDoc = sealed
                 try {
-                    val decryptedBytes = openProtectedWithCode(rawBytes) ?: run {
+                    val decryptedBytes = openProtectedWithCode(sealed ?: throw sealError!!) ?: run {
                         runOnUiThread { if (!isFinishing && !isDestroyed) finish() }
                         return@Thread
                     }
@@ -378,15 +389,22 @@ class ViewerActivity : AppCompatActivity() {
     }
 
     /**
-     * Buka Dokumen Terlindungi di thread latar. v3: coba kode yang diingat (Keystore), lalu minta kode ke pengguna
-     * (maks. 8 percobaan). Mengembalikan null bila pengguna membatalkan atau layar ditutup.
+     * Buka Dokumen Terlindungi di thread latar. v3: (1) kunci yang diingat perangkat — tanpa PBKDF2, (2) kode lama yang
+     * diingat (format simpan lama; berhasil → diganti kunci), (3) minta kode ke pengguna (maks. 8 percobaan). Kunci yang
+     * berhasil disimpan di [docKeys] untuk sesi ini. Mengembalikan null bila pengguna membatalkan atau layar ditutup.
      */
-    private fun openProtectedWithCode(bytes: ByteArray): ByteArray? {
-        val info = ProtectedDoc.info(bytes)
-        if (info.version != 3) return ProtectedDoc.openProtected(bytes)
-        var code: String? = AccessCodeVault.load(this, info.docId)
+    private fun openProtectedWithCode(sealed: ProtectedDoc.Sealed): ByteArray? {
+        if (sealed.version != 3) return sealed.openLegacy()
+        AccessCodeVault.loadIkm(this, sealed.meta)?.let { ikm ->
+            val keys = try { sealed.keys(ikm) } finally { ikm.fill(0) }
+            val plain = try { sealed.open(keys) } catch (e: Throwable) { keys.wipe(); throw e }
+            if (plain != null) { docKeys = keys; return plain }
+            keys.wipe()
+            AccessCodeVault.forget(this, sealed.docId)   // kunci usang / dokumen dibuat ulang: minta kode lagi
+        }
+        var code: String? = AccessCodeVault.load(this, sealed.docId)
         var fromVault = code != null
-        var remember = false
+        var remember = fromVault
         var wrong = false
         for (attempt in 0 until 8) {
             if (code == null) {
@@ -401,21 +419,33 @@ class ViewerActivity : AppCompatActivity() {
                 val p = picked ?: return null
                 code = p.first; remember = p.second; fromVault = false
             }
-            val tryCode: String = code
             try {
-                val plain = ProtectedDoc.openProtected(bytes, tryCode)
-                accessCode = tryCode
-                if (!fromVault) {
-                    if (remember) AccessCodeVault.save(this, info.docId, tryCode) else AccessCodeVault.forget(this, info.docId)
-                }
-                return plain
+                val ikm = sealed.ikmForCode(code)   // PBKDF2: langkah mahal, hanya saat kode benar-benar diketik / dimigrasi
+                try {
+                    val keys = sealed.keys(ikm)
+                    val plain = try { sealed.open(keys) } catch (e: Throwable) { keys.wipe(); throw e }
+                    if (plain != null) {
+                        docKeys = keys
+                        if (remember) AccessCodeVault.saveIkm(this, sealed.meta, ikm) else AccessCodeVault.forget(this, sealed.docId)
+                        return plain
+                    }
+                    keys.wipe()
+                    throw SecurePackage.AccessCodeException("Kode akses salah, atau dokumen telah diubah di luar DepUp Office.", missing = false)
+                } finally { ikm.fill(0) }
             } catch (e: SecurePackage.AccessCodeException) {
-                if (fromVault) AccessCodeVault.forget(this, info.docId)
+                if (fromVault) AccessCodeVault.forget(this, sealed.docId)
                 code = null; wrong = !e.missing
                 if (attempt >= 3) Thread.sleep(1_000L * (attempt - 2))   // perlambat tebakan beruntun
             }
         }
         throw SecurityException("Terlalu banyak percobaan kode akses. Tutup dan buka kembali dokumen.")
+    }
+
+    /** Isi asli Dokumen Terlindungi untuk ekspor (setelah password guru benar): kunci sesi, tanpa PBKDF2 ulang. */
+    private fun exportPlain(sd: ProtectedDoc.Sealed): ByteArray {
+        if (sd.version != 3) return sd.openLegacy()
+        val keys = docKeys ?: throw SecurityException("Kunci dokumen tidak tersedia. Tutup lalu buka kembali dokumen.")
+        return sd.open(keys) ?: throw SecurityException("Dokumen tidak autentik atau telah diubah.")
     }
 
     /** Decrypts password PDFs into a sealed anonymous memfd; plaintext never gets a filesystem path. */
@@ -553,7 +583,7 @@ class ViewerActivity : AppCompatActivity() {
 
     private fun build(rawUri: android.net.Uri, uri: android.net.Uri, pdf: OpenedPdf) {
         srcUri = rawUri
-        if (secure) { guard.netWatch = protectedBytes != null; guard.enable(); AiShield.protect(this) }
+        if (secure) { guard.netWatch = sealedDoc != null; guard.enable(); AiShield.protect(this) }
 
         val name = nameOverride ?: Files.nameOf(this, rawUri)   // nama berkas ASLI (bukan "open_xxx" dari salinan cache)
         val mime = if (nameOverride != null) PDF else intent.getStringExtra("mime") ?: Files.mimeOf(this, uri)
@@ -635,13 +665,13 @@ class ViewerActivity : AppCompatActivity() {
             setOnClickListener { v ->
                 val pm = android.widget.PopupMenu(this@ViewerActivity, v)
                 val office = officeWeb != null
-                val pBytes = protectedBytes
-                if (pBytes != null) {
+                val sd = sealedDoc
+                if (sd != null) {
                     // Yang dibagikan selalu berkas TERENKRIPSI aslinya; pembaca tetap butuh kode akses.
                     pm.menu.add(0, 1, 0, "Bagikan dokumen terlindungi")
                     pm.menu.add(0, 9, 1, "Ekspor PDF Asli (password guru)")
                     pm.menu.add(0, 6, 2, "Pengaturan Reader PDF")
-                    if (accessCode != null) pm.menu.add(0, 12, 3, "Lupakan kode akses di perangkat ini")
+                    if (sd.version == 3) pm.menu.add(0, 12, 3, "Lupakan kode akses di perangkat ini")
                     pm.setOnMenuItemClickListener { item ->
                         when (item.itemId) {
                             1 -> try { Files.share(this@ViewerActivity, srcUri ?: rawUri, mime, false) }
@@ -649,7 +679,7 @@ class ViewerActivity : AppCompatActivity() {
                             9 -> requirePassword("Ekspor PDF Asli") {
                                 work("Mengekspor PDF asli…", {
                                     val out = Files.namedOut(this@ViewerActivity, "Asli_" + Files.baseName(name), "pdf")
-                                    val plain = ProtectedDoc.openProtected(pBytes, accessCode)
+                                    val plain = exportPlain(sd)
                                     try { out.writeBytes(plain) } finally { plain.fill(0) }
                                     out
                                 }) { r ->
@@ -661,7 +691,7 @@ class ViewerActivity : AppCompatActivity() {
                             }
                             6 -> showPdfSettingsSheet()
                             12 -> {
-                                try { AccessCodeVault.forget(this@ViewerActivity, ProtectedDoc.documentId(pBytes)) } catch (_: Throwable) {}
+                                try { AccessCodeVault.forget(this@ViewerActivity, sd.docId) } catch (_: Throwable) {}
                                 toast("Kode akses tidak lagi diingat di perangkat ini")
                             }
                         }
@@ -683,7 +713,7 @@ class ViewerActivity : AppCompatActivity() {
                 if (isPdfLoaded) pm.menu.add(0, 7, 7, locked("Sedot Foto / Ekstrak Gambar"))
                 if (isPdfLoaded) pm.menu.add(0, 10, 8, locked("Susun & Putar Halaman"))
                 if (isPdfLoaded) pm.menu.add(0, 11, 9, "Mode Slideshow & Presentasi")
-                if (protectedBytes != null) {
+                if (sealedDoc != null) {
                     pm.menu.add(0, 9, 10, "Ekspor PDF Asli (Password Guru)")
                 }
                 pm.setOnMenuItemClickListener { m ->
@@ -707,11 +737,11 @@ class ViewerActivity : AppCompatActivity() {
                                 }
                             }
                             9 -> {
-                                val bytes = protectedBytes ?: return@setOnMenuItemClickListener true
+                                val bytes = sealedDoc ?: return@setOnMenuItemClickListener true
                                 requirePassword("Ekspor PDF Asli") {
                                     work("Mengekspor PDF asli…", {
                                         val out = Files.namedOut(this@ViewerActivity, "Asli_" + Files.baseName(name), "pdf")
-                                        val plain = ProtectedDoc.openProtected(bytes, accessCode)
+                                        val plain = exportPlain(bytes)
                                         try { out.writeBytes(plain) } finally { plain.fill(0) }
                                         out
                                     }) { r ->
@@ -839,9 +869,10 @@ class ViewerActivity : AppCompatActivity() {
         }
 
         root.add(stage, w = MATCH, h = 0, weight = 1f)
-        if (protectedBytes != null && isPdfLoaded) {
-            val docId = try { ProtectedDoc.documentId(protectedBytes!!) } catch (_: Throwable) { "unknown" }
-            stage.addView(ProtectedWatermarkView(this, docId), FrameLayout.LayoutParams(MATCH, MATCH))
+        val sd = sealedDoc
+        if (sd != null && isPdfLoaded) {
+            // ID dari paket yang sudah diurai di thread latar (dulu berkas diurai ulang di sini, di thread utama)
+            stage.addView(ProtectedWatermarkView(this, sd.docId), FrameLayout.LayoutParams(MATCH, MATCH))
         }
         applyChromeDensity()
         setContentView(Glass.scaffold(root))
@@ -1748,6 +1779,7 @@ class ViewerActivity : AppCompatActivity() {
     override fun onDestroy() {
         zoomAnim?.cancel()
         guard.disable()
+        docKeys?.wipe(); docKeys = null
         Perf.removeTrim(trimHook)
         if (::rv.isInitialized) rv.removeCallbacks(showFloats)
         try { officeWeb?.destroy() } catch (_: Exception) {}
