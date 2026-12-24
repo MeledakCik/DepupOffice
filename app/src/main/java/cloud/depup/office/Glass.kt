@@ -222,8 +222,6 @@ open class GlassSurface(ctx: Context) : FrameLayout(ctx) {
     private var appliedR = -1f                    // radius efek blur biasa yang sedang terpasang di node
     private val tint = Paint()
     private val line = Paint()
-    private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-    private val inner = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val touchPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val bmpPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val me = IntArray(2)
@@ -623,18 +621,10 @@ open class GlassSurface(ctx: Context) : FrameLayout(ctx) {
      * Garis luar abu sangat tipis (±0,5 dp) di sekeliling kaca berbentuk kapsul — kaca cair maupun biasa — supaya
      * batasnya tetap terbaca di atas latar sewarna. Terang: abu gelap samar; gelap: abu terang samar.
      */
+    @Suppress("UNUSED_PARAMETER")
     private fun drawHairline(canvas: Canvas, top: Float, dark: Boolean, mat: Float) {
-        if (corner <= 0f) return
-        val w = max(width - trimRight, height - top)
-        val h = height.toFloat()
-        val sw = resources.displayMetrics.density * 0.5f
-        val r = min(corner, (h - top) / 2f)
-        line.style = Paint.Style.STROKE; line.strokeWidth = sw; line.isAntiAlias = true
-        val a = ((if (dark) 46 else 34) * mat).roundToInt()
-        line.color = if (dark) Color.argb(a, 200, 200, 200) else Color.argb(a, 60, 60, 60)
-        val i = sw / 2f
-        canvas.drawContinuousRect(i, top + i, w - i, h - i, max(0f, r - i), line)
-        line.style = Paint.Style.FILL
+        // sengaja kosong — aturan desain: bangun datar tanpa garis tepi (lihat outlineAsFill); batas kaca terbaca
+        // dari isian, kilau shader & bayangan
     }
 
     /**
@@ -669,31 +659,8 @@ open class GlassSurface(ctx: Context) : FrameLayout(ctx) {
     private fun drawLight(canvas: Canvas, top: Float, dark: Boolean) {
         val w = max(width - trimRight, height - top)
         val h = height.toFloat()
-        if (corner > 0f) {
-            val r = min(corner, (h - top) / 2f)
-            val key = (w.toLong() shl 40) xor (h.toLong() shl 24) xor (top.toLong() shl 8) xor
-                ((GlassLight.x * 1000).toLong() shl 2) xor (GlassLight.y * 1000).toLong() xor (if (dark) 1L else 0L)
-            if (key != rimKey) {
-                rimKey = key
-                // gradien sepanjang arah cahaya: sisi yang menghadap cahaya terang, sisi seberang redup
-                val cx = w / 2f; val cy = (top + h) / 2f; val ext = max(w, h - top) / 2f
-                val x0 = cx + GlassLight.x * ext; val y0 = cy + GlassLight.y * ext
-                val x1 = cx - GlassLight.x * ext; val y1 = cy - GlassLight.y * ext
-                fun white(a: Int) = Color.argb(a, 255, 255, 255)
-                rim.shader = LinearGradient(x0, y0, x1, y1,
-                    intArrayOf(white(if (dark) 110 else 220), white(if (dark) 16 else 40), white(if (dark) 44 else 96)),
-                    floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP)
-                rim.strokeWidth = dp(1).toFloat()
-                inner.shader = LinearGradient(x0, y0, x1, y1,
-                    intArrayOf(white(if (dark) 24 else 44), white(0), white(if (dark) 8 else 14)),
-                    floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP)
-                inner.strokeWidth = dp(6).toFloat()
-            }
-            val gi = inner.strokeWidth / 2f
-            canvas.drawContinuousRect(gi, top + gi, w - gi, h - gi, max(0f, r - gi), inner)
-            val i = rim.strokeWidth / 2f
-            canvas.drawContinuousRect(i, top + i, w - i, h - i, max(0f, r - i), rim)
-        } else if (edge != 0) {
+        // kapsul (corner > 0): tanpa cincin tepi — aturan desain: bangun datar tanpa garis tepi; kilau tepi dari shader
+        if (corner <= 0f && edge != 0) {
             line.style = Paint.Style.FILL
             line.color = if (dark) Color.argb(46, 255, 255, 255) else Color.argb(38, 20, 30, 60)
             val y = if (edge < 0) h - 1f else 0f

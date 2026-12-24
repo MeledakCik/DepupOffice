@@ -128,7 +128,7 @@ fun AppCompatActivity.pdfReadySheet(file: File, title: String = "PDF siap") {
             val thumbs = (0 until n).map { i ->
                 ImageView(this).apply {
                     scaleType = ImageView.ScaleType.FIT_CENTER
-                    background = shape(Color.WHITE, 8, C.LINE, 1)
+                    background = shape(Color.WHITE, 8)
                     elevation = dp(2).toFloat()
                     contentDescription = "Halaman ${i + 1}"
                 }

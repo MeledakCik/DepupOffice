@@ -113,12 +113,13 @@ class GuideView(ctx: Context) : View(ctx) {
             c.drawLine(l, t + fh * i / 3f, r, t + fh * i / 3f, thin)
         }
         // sudut melengkung: garis pendek yang membelok mulus, putih → biru DepUp saat menunggu stabil
-        val L = context.dp(28).toFloat(); val R = context.dp(12).toFloat()
+        val L = context.dp(28).toFloat()
         corners.reset()
-        corners.moveTo(l, t + L); corners.lineTo(l, t + R); corners.quadTo(l, t, l + R, t); corners.lineTo(l + L, t)
-        corners.moveTo(r - L, t); corners.lineTo(r - R, t); corners.quadTo(r, t, r, t + R); corners.lineTo(r, t + L)
-        corners.moveTo(r, b - L); corners.lineTo(r, b - R); corners.quadTo(r, b, r - R, b); corners.lineTo(r - L, b)
-        corners.moveTo(l + L, b); corners.lineTo(l + R, b); corners.quadTo(l, b, l, b - R); corners.lineTo(l, b - L)
+        // penanda sudut: dua garis LURUS bertemu di sudut (tanpa lengkung) — aturan desain: garis hanya lurus
+        corners.moveTo(l, t + L); corners.lineTo(l, t); corners.lineTo(l + L, t)
+        corners.moveTo(r - L, t); corners.lineTo(r, t); corners.lineTo(r, t + L)
+        corners.moveTo(r, b - L); corners.lineTo(r, b); corners.lineTo(r - L, b)
+        corners.moveTo(l + L, b); corners.lineTo(l, b); corners.lineTo(l, b - L)
         edge.color = android.graphics.Color.rgb(
             (255 + (Color.red(CAM_BRAND_LIGHT) - 255) * progress).toInt(),
             (255 + (Color.green(CAM_BRAND_LIGHT) - 255) * progress).toInt(),
@@ -138,6 +139,7 @@ class ShutterRing(ctx: Context) : FrameLayout(ctx) {
         style = Paint.Style.STROKE; color = CAM_BRAND_LIGHT; strokeWidth = ctx.dp(4).toFloat(); strokeCap = Paint.Cap.ROUND
     }
     private val oval = android.graphics.RectF()
+    private val ringFill = Paint(Paint.ANTI_ALIAS_FLAG)
 
     init { setWillNotDraw(false) }
 
@@ -152,10 +154,12 @@ class ShutterRing(ctx: Context) : FrameLayout(ctx) {
     }
 
     override fun onDraw(c: Canvas) {
-        val sw = ring.strokeWidth / 2f
-        oval.set(sw, sw, width - sw, height - sw)
-        c.drawOval(oval, ring)
-        if (progress > 0.001f) c.drawArc(oval, -90f, 360f * progress, false, arc)
+        // tanpa cincin garis — aturan desain: bangun datar tanpa garis tepi. Cincin = cakram isian putih tembus;
+        // kemajuan = juring isian warna merek (bukan busur garis)
+        oval.set(0f, 0f, width.toFloat(), height.toFloat())
+        ringFill.color = 0x59FFFFFF
+        c.drawOval(oval, ringFill)
+        if (progress > 0.001f) { ringFill.color = CAM_BRAND_LIGHT; c.drawArc(oval, -90f, 360f * progress, true, ringFill) }
     }
 }
 
@@ -163,10 +167,12 @@ class ShutterRing(ctx: Context) : FrameLayout(ctx) {
 class FocusRing(ctx: Context) : View(ctx) {
     private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; style = Paint.Style.STROKE; strokeWidth = ctx.dp(2).toFloat() }
     private val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+    private val disc = Paint(Paint.ANTI_ALIAS_FLAG)
     init { alpha = 0f; isClickable = false; importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
     override fun onDraw(c: Canvas) {
-        val r = width / 2f - ring.strokeWidth
-        c.drawCircle(width / 2f, height / 2f, r, ring)
+        // tanpa cincin garis — aturan desain: cakram isian putih tembus + titik
+        disc.color = 0x40FFFFFF
+        c.drawCircle(width / 2f, height / 2f, width / 2f, disc)
         c.drawCircle(width / 2f, height / 2f, context.dp(3).toFloat(), dot)
     }
     fun show(x: Float, y: Float) {

@@ -345,9 +345,7 @@ object SelectionKit {
         private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 2f * d }
         private val rf = RectF()
         override fun draw(c: Canvas) {
-            edge.color = C.ACCENT
-            rf.set(bounds); rf.inset(1f * d, 1f * d)
-            c.drawContinuousRect(rf, rf.height() / 2f, edge)
+            // sengaja kosong — aturan desain: bangun datar tanpa garis tepi; loupe dipisahkan oleh bayangannya sendiri
         }
         override fun setAlpha(alpha: Int) {}
         override fun setColorFilter(cf: ColorFilter?) {}

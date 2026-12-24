@@ -378,6 +378,31 @@ fun android.graphics.Outline.setContinuousRect(l: Int, t: Int, r: Int, b: Int, r
  * lewat API GradientDrawable biasa; hanya bentuk persegi berwarna rata yang digambar ulang — gradien, garis
  * putus-putus & oval memakai gambar bawaan.
  */
+/**
+ * ATURAN DESAIN: bangun datar (persegi bersudut, kapsul, lingkaran) TIDAK diberi garis tepi — garis hanya untuk
+ * pemisah lurus. Maksud garis tepi lama dipindah ke warna isian:
+ *  - garis samar/tembus (alfa < 50 %) → diabaikan;
+ *  - isian transparan → isian SURFACE2 (kontrol di atas permukaan);
+ *  - garis netral tipis (LINE, LINE_STRONG) di permukaan putih → SURFACE2;
+ *  - garis netral kontras (INK/TEXT = tanda terpilih) di permukaan netral → SURFACE3;
+ *  - garis berwarna (aksen = terpilih/status) di permukaan netral → isian disemburat warna itu 16 %.
+ * Isian berwarna lain (swatch, chip status) tetap warnanya; tanda terpilihnya diberi ikon centang di tempatnya.
+ */
+fun outlineAsFill(fill: Int, stroke: Int): Int {
+    if (stroke == 0 || Color.alpha(stroke) < 0x80) return fill
+    if (Color.alpha(fill) == 0) return C.SURFACE2
+    val neutralFill = fill == C.SURFACE || fill == C.SURFACE2 || fill == C.BG || fill == Color.WHITE
+    val hsv = FloatArray(3); Color.colorToHSV(stroke, hsv)
+    return if (hsv[1] < 0.2f) {
+        val strong = kotlin.math.abs(Color.luminance(stroke) - Color.luminance(fill)) > 0.5f
+        when {
+            strong && neutralFill -> C.SURFACE3
+            fill == C.SURFACE -> C.SURFACE2
+            else -> fill
+        }
+    } else if (neutralFill) mixColor(fill, stroke, 0.16f) else fill
+}
+
 open class G2Drawable : GradientDrawable() {
     private var rad = 0f
     private var radii: FloatArray? = null
@@ -402,8 +427,7 @@ open class G2Drawable : GradientDrawable() {
         val p = path ?: android.graphics.Path().also { path = it }
         if (pathFor != bounds) {
             pathFor.set(bounds)
-            val half = strokeW / 2f
-            rect.set(bounds); rect.inset(half, half)
+            rect.set(bounds)
             p.rewind()
             val rr = radii
             if (rr != null && rr.size >= 8) p.addContinuousRect(rect.left, rect.top, rect.right, rect.bottom, rr[0], rr[2], rr[4], rr[6])
@@ -420,17 +444,13 @@ open class G2Drawable : GradientDrawable() {
         val p = buildPath()
         val pt = paint ?: Paint(Paint.ANTI_ALIAS_FLAG).also { paint = it }
         pt.colorFilter = colorFilter
-        color?.let { csl ->
-            pt.style = Paint.Style.FILL
-            pt.color = withAlpha(csl.getColorForState(state, csl.defaultColor))
-            if (Color.alpha(pt.color) > 0) canvas.drawPath(p, pt)
-        }
         val sc = strokeC
-        if (strokeW > 0 && sc != null) {
-            pt.style = Paint.Style.STROKE; pt.strokeWidth = strokeW.toFloat()
-            pt.color = withAlpha(sc.getColorForState(state, sc.defaultColor))
-            if (Color.alpha(pt.color) > 0) canvas.drawPath(p, pt)
-        }
+        val stroke = if (strokeW > 0 && sc != null) sc.getColorForState(state, sc.defaultColor) else 0
+        val base = color?.let { it.getColorForState(state, it.defaultColor) } ?: Color.TRANSPARENT
+        // tanpa garis tepi: maksudnya pindah ke isian (lihat outlineAsFill)
+        pt.style = Paint.Style.FILL
+        pt.color = withAlpha(outlineAsFill(base, stroke))
+        if (Color.alpha(pt.color) > 0) canvas.drawPath(p, pt)
     }
 
     override fun getOutline(outline: android.graphics.Outline) {
@@ -454,14 +474,9 @@ class SquircleDrawable(
     }
     override fun draw(canvas: Canvas) {
         if (bounds.isEmpty) return
-        paint.style = Paint.Style.FILL; paint.color = color
+        // tanpa garis tepi: maksudnya pindah ke isian (lihat outlineAsFill)
+        paint.style = Paint.Style.FILL; paint.color = if (strokePx > 0f) outlineAsFill(color, strokeColor) else color
         canvas.drawPath(path, paint)
-        if (strokePx > 0f && strokeColor != 0) {
-            val sh = paint.shader; paint.shader = null
-            paint.style = Paint.Style.STROKE; paint.strokeWidth = strokePx; paint.color = strokeColor
-            canvas.drawPath(path, paint)
-            paint.shader = sh
-        }
     }
     override fun getOutline(outline: android.graphics.Outline) {
         // jalur hanya bisa memotong isi (clipToOutline) mulai Android 13
@@ -558,7 +573,7 @@ fun Context.choiceBg(on: Boolean, radiusDp: Int = 14): android.graphics.drawable
 
 /** Thumbnail halaman putih: garis tipis supaya tepi tetap terlihat di kedua tema. */
 fun Context.paperThumbBg(radiusDp: Int = 8): GradientDrawable =
-    shape(Color.WHITE, radiusDp, C.LINE, 1)
+    shape(Color.WHITE, radiusDp)
 
 /** Kontrol melayang di atas isi (zoom, navigasi halaman): permukaan, garis tipis, bayangan lembut. */
 fun View.floating(radiusDp: Int) {
@@ -846,7 +861,8 @@ fun Context.field(hintText: String, multi: Boolean = false, number: Boolean = fa
         imeOptions = imeOptions or android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI
         // Cincin fokus 2dp warna utama: penanda fokus yang jelas (juga untuk keyboard fisik).
         onFocusChangeListener = View.OnFocusChangeListener { _, has ->
-            background = shape(C.SURFACE, 14, if (has) C.INK else C.LINE, if (has) 2 else 1)
+            // tanpa cincin: fokus ditandai isian wadah biru (kontras jelas), tidak fokus = isian abu
+            background = if (has) shape(C.PRIMARY_C, 14) else shape(C.SURFACE2, 14)
         }
     }
 

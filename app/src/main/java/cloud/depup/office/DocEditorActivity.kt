@@ -2340,7 +2340,7 @@ class DocEditorActivity : AppCompatActivity() {
             list.add(tv(s.label, ((f.sz ?: 22) / 2f * 1.1f).coerceIn(13f, 26f), (f.color ?: Color.BLACK).let { if (it == CharFmt.AUTO) Color.BLACK else it }).apply {
                 typeface = DocFonts.get(f.font, f.b == true, f.i == true)
                 setPadding(dp(14), dp(10), dp(14), dp(10))
-                background = if (sel) shape(Color.WHITE, 10, C.PRIMARY, 2) else shape(Color.WHITE, 10, C.LINE, 1) // "kertas" putih: warna asli gaya tetap terbaca di tema gelap
+                background = if (sel) shape(Color.WHITE, 10, C.PRIMARY, 2) else shape(Color.WHITE, 10) // "kertas" putih: warna asli gaya tetap terbaca di tema gelap
                 setOnClickListener {
                     dismiss()
                     val e = cur() ?: return@setOnClickListener
