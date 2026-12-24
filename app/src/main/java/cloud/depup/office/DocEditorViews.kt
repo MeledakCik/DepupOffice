@@ -1119,8 +1119,9 @@ class EditorScroll(ctx: Context) : GlassScrollView(ctx) {
         super.onSizeChanged(w, h, oldw, oldh)
         isSmoothScrollingEnabled = smooth
         scrollTo(sx, sy)
-        // keyboard muncul / layar berubah: tampilkan kursor dengan hitungan yang benar
-        post { zf.revealFocus() }
+        // keyboard muncul / layar diputar: tampilkan kursor dengan hitungan yang benar. Keyboard MENUTUP (layar meninggi)
+        // tidak menggulir: dulu halaman meloncat ke kursor yang jauh, mis. saat gambar diketuk selagi mengetik
+        if (h < oldh || w != oldw) post { zf.revealFocus() }
     }
 
     override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
