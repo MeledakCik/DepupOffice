@@ -129,15 +129,23 @@ class SecureGuard(private val a: Activity) {
     }
 }
 
-/** Repeated, time-varying watermark for protected PDF pages. */
+/**
+ * Tanda air berulang & berganti waktu di halaman PDF terlindungi. Isinya: ID dokumen, ID salinan aplikasi (acak,
+ * dibuat sekali per pemasangan, hanya di HP ini), model HP, dan waktu — supaya foto layar bisa ditelusuri ke salinan
+ * aplikasi & waktu pembukaannya.
+ *
+ * Warna abu tengah semi-transparan: terlihat sama samarnya di halaman PUTIH maupun latar gelap. (Dulu putih 27 %:
+ * di halaman putih tidak terlihat sama sekali — juga tidak muncul di foto layar.)
+ */
 internal class ProtectedWatermarkView(context: Activity, docId: String) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0x44FFFFFF
+        color = 0x48808080
         textSize = context.dp(12).toFloat()
         typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
     }
     private val shortId = docId.take(8)
     private val device = Build.MODEL.orEmpty().take(24)
+    private val install = installTag(context)
     private val clock = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ROOT)
     private val refresh = object : Runnable {
         override fun run() {
@@ -150,7 +158,7 @@ internal class ProtectedWatermarkView(context: Activity, docId: String) : View(c
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val label = "DOC $shortId  •  $device  •  ${clock.format(Date())}"
+        val label = "DOC $shortId  •  APP $install  •  $device  •  ${clock.format(Date())}"
         val save = canvas.save()
         canvas.rotate(-22f, width / 2f, height / 2f)
         val stepX = (paint.measureText(label) + dp(90)).toInt().coerceAtLeast(dp(240))
@@ -169,4 +177,18 @@ internal class ProtectedWatermarkView(context: Activity, docId: String) : View(c
 
     override fun onAttachedToWindow() { super.onAttachedToWindow(); post(refresh) }
     override fun onDetachedFromWindow() { removeCallbacks(refresh); super.onDetachedFromWindow() }
+}
+
+/**
+ * ID salinan aplikasi untuk tanda air: 8 karakter acak, dibuat sekali per pemasangan dan disimpan lokal. Bukan data
+ * pribadi dan tidak dikirim ke mana pun — hanya tampil di tanda air supaya foto layar bisa dicocokkan dengan HP pembuka.
+ */
+internal fun installTag(ctx: android.content.Context): String {
+    val p = ctx.getSharedPreferences("secure", android.content.Context.MODE_PRIVATE)
+    p.getString("install_tag", null)?.let { return it }
+    val abc = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"   // tanpa huruf/angka yang mirip (I/1, O/0)
+    val rnd = java.security.SecureRandom()
+    val tag = String(CharArray(8) { abc[rnd.nextInt(abc.length)] })
+    p.edit().putString("install_tag", tag).apply()
+    return tag
 }
