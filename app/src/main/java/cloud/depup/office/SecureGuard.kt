@@ -39,11 +39,18 @@ class SecureGuard(private val a: Activity) {
     private var msg: TextView? = null
     private var recCb: java.util.function.Consumer<Int>? = null
     private val dm by lazy { a.getSystemService(DisplayManager::class.java) }
+    /** Hasil terakhir [extraDisplay]; dihitung ulang hanya saat layar LAIN berubah dan saat kembali ke aplikasi. */
+    private var extra = false
+    // Layar utama berganti refresh rate (60↔90↔120 Hz) tiap kali disentuh/diam di HP berlayar adaptif, dan setiap
+    // pergantian memicu onDisplayChanged. Dulu tiap kejadian = panggilan binder getDisplays() di thread utama, tepat
+    // saat gulir dimulai. Yang relevan untuk casting/mirroring hanya layar lain.
     private val dl = object : DisplayManager.DisplayListener {
-        override fun onDisplayAdded(id: Int) = update()
-        override fun onDisplayRemoved(id: Int) = update()
-        override fun onDisplayChanged(id: Int) = update()
+        override fun onDisplayAdded(id: Int) { if (id != Display.DEFAULT_DISPLAY) displaysChanged() }
+        override fun onDisplayRemoved(id: Int) { if (id != Display.DEFAULT_DISPLAY) displaysChanged() }
+        override fun onDisplayChanged(id: Int) { if (id != Display.DEFAULT_DISPLAY) displaysChanged() }
     }
+
+    private fun displaysChanged() { extra = extraDisplay(); update() }
 
     fun enable() {
         if (on) return
@@ -60,6 +67,7 @@ class SecureGuard(private val a: Activity) {
             recCb = cb
         } catch (_: Throwable) {}
         try { dm?.registerDisplayListener(dl, null) } catch (_: Throwable) {}
+        extra = extraDisplay()
         update()
         checkNet()
     }
@@ -68,6 +76,8 @@ class SecureGuard(private val a: Activity) {
     private fun checkNet() {
         if (!netWatch) return
         Thread {
+            // prioritas latar: tidak berebut CPU dengan frame pertama dokumen di HP 4 inti
+            try { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) } catch (_: Throwable) {}
             val f = try { NetGuard.findings(a) } catch (_: Throwable) { emptyList() }
             val why = f.firstOrNull()?.let { "Dokumen terlindungi ditutup: " + (NetGuard.describe(it) ?: it) + "." }
             a.runOnUiThread { if (on) { netIssue = why; update() } }
@@ -83,7 +93,7 @@ class SecureGuard(private val a: Activity) {
     }
 
     fun onPause() { paused = true; update() }
-    fun onResume() { paused = false; update(); checkNet() }
+    fun onResume() { paused = false; if (on) extra = extraDisplay(); update(); checkNet() }
     fun onMultiWindow() = update()
 
     /** Ada layar lain yang menampilkan isi (casting / mirroring / layar presentasi). */
@@ -98,7 +108,7 @@ class SecureGuard(private val a: Activity) {
             netIssue != null -> netIssue
             recording -> "Layar sedang direkam. Dokumen terkunci tidak ditampilkan selama perekaman layar."
             a.isInMultiWindowMode -> "Dokumen terkunci tidak ditampilkan di layar terpisah atau jendela mengambang."
-            extraDisplay() -> "Dokumen terkunci tidak ditampilkan saat layar dibagikan ke perangkat lain (casting/mirroring)."
+            extra -> "Dokumen terkunci tidak ditampilkan saat layar dibagikan ke perangkat lain (casting/mirroring)."
             paused -> ""
             else -> null
         }
