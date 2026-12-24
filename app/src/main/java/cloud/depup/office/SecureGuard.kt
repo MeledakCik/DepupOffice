@@ -147,27 +147,59 @@ internal class ProtectedWatermarkView(context: Activity, docId: String) : View(c
     private val device = Build.MODEL.orEmpty().take(24)
     private val install = installTag(context)
     private val clock = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ROOT)
+    private val ascent = -paint.fontMetrics.ascent
+    private val descent = paint.fontMetrics.descent
+    private val stepY = dp(92).toFloat()
+
+    // Teks & jaraknya dihitung sekali per menit (dulu tiap onDraw: format tanggal + ukur teks).
+    private var minute = -1L
+    private var label = ""
+    private var labelW = 0f
+    private var stepX = 1f
+
     private val refresh = object : Runnable {
         override fun run() {
-            invalidate()
-            if (isAttachedToWindow) postDelayed(this, 60_000L)
+            if (!isAttachedToWindow) return
+            if (nowMinute() != minute) invalidate()
+            postDelayed(this, 60_000L - System.currentTimeMillis() % 60_000L + 50L)   // tepat setelah menit berganti
         }
     }
 
     init { isClickable = false; importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
 
+    private fun nowMinute() = System.currentTimeMillis() / 60_000L
+
+    private fun prepare() {
+        val m = nowMinute()
+        if (m == minute) return
+        minute = m
+        label = "DOC $shortId  •  APP $install  •  $device  •  ${clock.format(Date(m * 60_000L))}"
+        labelW = paint.measureText(label)
+        stepX = (labelW + dp(90)).coerceAtLeast(dp(240).toFloat())
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val label = "DOC $shortId  •  APP $install  •  $device  •  ${clock.format(Date())}"
+        val w = width; val h = height
+        if (w <= 0 || h <= 0) return
+        prepare()
+        val cx = w / 2f; val cy = h / 2f
+        // Hanya ubin yang menyentuh layar. Di ruang teks yang diputar, layar menjadi kotak setengah-lebar
+        // (W·cos + H·sin)/2 × (W·sin + H·cos)/2 di sekitar pusat. Dulu digambar 9× luas layar (±84 baris teks
+        // per frame di layar 1080×2400, kini ±33) — tanda air ikut digambar ulang di setiap frame saat halaman digulir.
+        val hx = (w * COS + h * SIN) / 2f
+        val hy = (w * SIN + h * COS) / 2f
+        val x0 = gridFloor(cx - hx - labelW, stepX)
+        val y0 = gridFloor(cy - hy - descent, stepY)
+        val x1 = cx + hx
+        val y1 = cy + hy + ascent
         val save = canvas.save()
-        canvas.rotate(-22f, width / 2f, height / 2f)
-        val stepX = (paint.measureText(label) + dp(90)).toInt().coerceAtLeast(dp(240))
-        val stepY = dp(92)
-        var y = -height
-        while (y < height * 2) {
-            var x = -width
-            while (x < width * 2) {
-                canvas.drawText(label, x.toFloat(), y.toFloat(), paint)
+        canvas.rotate(-ANGLE, cx, cy)
+        var y = y0
+        while (y <= y1) {
+            var x = x0
+            while (x <= x1) {
+                canvas.drawText(label, x, y, paint)
                 x += stepX
             }
             y += stepY
@@ -177,6 +209,14 @@ internal class ProtectedWatermarkView(context: Activity, docId: String) : View(c
 
     override fun onAttachedToWindow() { super.onAttachedToWindow(); post(refresh) }
     override fun onDetachedFromWindow() { removeCallbacks(refresh); super.onDetachedFromWindow() }
+
+    private companion object {
+        const val ANGLE = 22f
+        val COS = Math.cos(Math.toRadians(ANGLE.toDouble())).toFloat()
+        val SIN = Math.sin(Math.toRadians(ANGLE.toDouble())).toFloat()
+        /** Titik kisi terdekat di bawah [v]: pola tetap di tempat walau ukuran layar berubah. */
+        fun gridFloor(v: Float, step: Float) = Math.floor((v / step).toDouble()).toFloat() * step
+    }
 }
 
 /**
