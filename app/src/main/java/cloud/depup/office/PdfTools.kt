@@ -444,6 +444,11 @@ object PdfTools {
                         if (thumb != null) setImageBitmap(thumb)
                         else setBackgroundColor(C.SURFACE2)
                     }
+                    // sudut gambar konsentris dengan kartu (radius 14, jarak 6)
+                    iv.outlineProvider = object : android.view.ViewOutlineProvider() {
+                        override fun getOutline(v: View, o: android.graphics.Outline) { o.setContinuousRect(0, 0, v.width, v.height, activity.dp(concentric(14, 6)).toFloat(), clip = true) }
+                    }
+                    iv.clipToOutline = true
                     card.addView(iv, FrameLayout.LayoutParams(activity.dp(110), activity.dp(150)))
 
                     val badge = activity.tv("${idx + 1}", 11f, Color.WHITE, true).apply {

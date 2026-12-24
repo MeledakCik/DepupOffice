@@ -1437,7 +1437,7 @@ class MainActivity : AppCompatActivity(), ThemeFade.Host {
                 val ic = when (label) { "PDF" -> R.drawable.ic_pdf; "DOCX" -> R.drawable.ic_doc; "XLSX" -> R.drawable.ic_sheet; "IMG" -> R.drawable.ic_image; else -> R.drawable.ic_folder }
                 val meta = Files.relTime(e[3].toLongOrNull() ?: 0L)
                 // sampul = isi dokumen terkini (halaman pertama PDF, foto, cuplikan DOCX, tabel XLSX); ikon bila tidak bisa
-                val cv = cover(fg, ic, label).also { Thumbs.attach(it, e[0], e[2], e[1], dp(14).toFloat()) }
+                val cv = cover(fg, ic, label).also { Thumbs.attach(it, e[0], e[2], e[1], dp(COVER_RADIUS).toFloat()) }
                 coverCard(cv, e[1], if (meta.isBlank()) readableType(label) else meta, 156,
                     "${e[1]}, ${readableType(label)}. Ketuk untuk membuka") {
                     try { Files.open(this, Uri.parse(e[0]), e[2]) } catch (_: Exception) { toast("File tidak lagi tersedia") }

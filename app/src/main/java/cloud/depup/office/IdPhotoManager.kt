@@ -150,12 +150,20 @@ object IdPhotoManager {
             )
             val pad = activity.vbox().apply { setPadding(activity.dp(16), 0, activity.dp(16), activity.dp(20)) }
 
-            val ivPreview = ZoomImageView(activity).apply {
+            // bingkai (radius 16, jarak 8) + foto bersudut konsentris (16 − 8) — dulu foto bersudut siku di bingkai bulat
+            val previewFrame = android.widget.FrameLayout(activity).apply {
                 background = activity.shape(C.SURFACE2, 16)
                 setPadding(activity.dp(8), activity.dp(8), activity.dp(8), activity.dp(8))
-                contentDescription = "Pratinjau pasfoto"
             }
-            pad.add(ivPreview, h = activity.dp(300))
+            val ivPreview = ZoomImageView(activity).apply {
+                contentDescription = "Pratinjau pasfoto"
+                outlineProvider = object : android.view.ViewOutlineProvider() {
+                    override fun getOutline(v: View, o: android.graphics.Outline) { o.setContinuousRect(0, 0, v.width, v.height, activity.dp(concentric(16, 8)).toFloat(), clip = true) }
+                }
+                clipToOutline = true
+            }
+            previewFrame.addView(ivPreview, android.widget.FrameLayout.LayoutParams(-1, -1))
+            pad.add(previewFrame, h = activity.dp(300))
             val note = activity.tv("", 12f, C.MUTED).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
             pad.add(note, top = 8)
 
