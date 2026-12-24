@@ -182,15 +182,36 @@ class MainActivity : AppCompatActivity(), ThemeFade.Host {
         if (::content.isInitialized) content.removeCallbacks(prebuild)
         swapGen++; swapping = false; titleAnim = false; splashing = false
         for (i in pages.indices) { pages[i] = null; pageKey[i] = null }
-        startupDone = false   // tema baru: semua tab lobi dibangun ulang — tapi SESUDAH pudaran tema
-        // tab lain tidak dibangun selama pudaran (dulu satu halaman per frame tepat saat memudar → patah-patah)
-        hold(ThemeFade.FADE_MS + 350L)
+        // Tab lain dibangun ulang SESUDAH pudaran, satu per satu saat menganggur. Ditahan sampai pudaran benar-benar
+        // selesai ([themeSettled]), bukan sekian ms: membangun halaman ini sendiri bisa > 1 detik di HP pelan, jadi
+        // batas waktu sudah lewat sebelum pudaran mulai dan halaman lain dibangun tepat di tengahnya (layar membeku).
+        startupDone = true
+        themeHold = true
+        val wasMini = glass?.minimized == true
         orphans.clear()
         sv = null; renderedTab = -1; docsList = null; docsSearch = null; continueKey = null; scrollRun = 0
         contentJob?.cancel(); contentJob = null
         window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(C.BG))
-        buildUi()
-        select(tab)
+        val quiet = Motion.quiet
+        Motion.quiet = true   // kapsul "Lanjutkan" langsung di tempatnya, tidak tumbuh lagi di balik pudaran
+        try { buildUi(); select(tab) } finally { Motion.quiet = quiet }
+        // navigasi tetap diperkecil / penuh seperti sebelum tema diganti (memulihkan gulir bisa mengubahnya).
+        // Dua kali: sesudah tata letak pertama, dan sesudah jarak bilah sistem diterapkan pada frame berikutnya.
+        val g = glass ?: return
+        fun keepBar() { scrollRun = 0; g.restoreMinimized(wasMini) }
+        g.beforeDraw {
+            keepBar()
+            g.post { g.beforeDraw { keepBar() }; g.invalidate() }
+        }
+    }
+
+    /** Tema sedang berganti: tidak ada halaman lain yang dibangun sampai pudarannya selesai. */
+    private var themeHold = false
+
+    override fun themeSettled() {
+        themeHold = false
+        hold(200L)
+        schedulePrebuild()
     }
 
     /**
@@ -728,13 +749,13 @@ class MainActivity : AppCompatActivity(), ThemeFade.Host {
     /** Pengguna sedang menyentuh/menggulir atau transisi berjalan → tunda pekerjaan berat. */
     private fun busy(): Boolean {
         val now = android.os.SystemClock.uptimeMillis()
-        return swapping || now < holdUntil || now - maxOf(lastTouch, lastScroll) < 600L
+        return swapping || themeHold || now < holdUntil || now - maxOf(lastTouch, lastScroll) < 600L
     }
 
     /** Animasi berjalan atau jari sedang di layar / baru saja menggulir (startup: ambang lebih pendek). */
     private fun interacting(): Boolean {
         val now = android.os.SystemClock.uptimeMillis()
-        return now < holdUntil || now - maxOf(lastTouch, lastScroll) < 150L
+        return themeHold || now < holdUntil || now - maxOf(lastTouch, lastScroll) < 150L
     }
 
     /**

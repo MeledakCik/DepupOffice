@@ -30,6 +30,8 @@ object ThemeFade {
     interface Host {
         /** Bangun ulang seluruh tampilan dengan token warna tema saat ini (C.dark sudah diperbarui). */
         fun rebuildForTheme()
+        /** Pudaran selesai (atau tidak ada pudaran): pekerjaan berat yang ditunda boleh berjalan lagi. */
+        fun themeSettled() {}
     }
 
     const val FADE_MS = 300L
@@ -51,7 +53,9 @@ object ThemeFade {
     fun change(a: Activity, apply: () -> Unit = {}) {
         if (busy[a] == true) return
         busy[a] = true
+        val t0 = SystemClock.uptimeMillis()
         capture(a) { shot ->
+            val t1 = SystemClock.uptimeMillis()
             apply()
             val host = a as? Host
             if (host == null) {
@@ -67,8 +71,13 @@ object ThemeFade {
                 built[a] = C.dark
                 busy.remove(a)
             }
-            if (veil == null) Theme.apply(a)
-            else veil.fadeOut(onHalf = { Theme.apply(a) })
+            val t2 = SystemClock.uptimeMillis()
+            if (veil == null) { Theme.apply(a); host.themeSettled() }
+            else veil.fadeOut(onStart = {
+                // hanya build uji: rincian jeda sejak ketukan (logcat, tag ThemeFade)
+                if (BuildConfig.DEBUG) android.util.Log.d("ThemeFade",
+                    "potret ${t1 - t0} ms, bangun ${t2 - t1} ms, gambar pertama ${SystemClock.uptimeMillis() - t2} ms")
+            }, onHalf = { Theme.apply(a) }, onEnd = { host.themeSettled() })
         }
     }
 
@@ -118,18 +127,20 @@ object ThemeFade {
         private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
 
         /**
-         * Mulai memudar sesudah layar baru selesai digambar DUA kali di balik potret: frame pertama tampilan baru
+         * Mulai memudar sesudah layar baru selesai digambar TIGA kali di balik potret: frame pertama tampilan baru
          * (tata letak, shader kaca, unggah gambar) paling berat — pudaran baru berjalan saat frame sudah ringan.
          */
-        fun fadeOut(onHalf: () -> Unit = {}) {
+        fun fadeOut(onStart: () -> Unit = {}, onHalf: () -> Unit = {}, onEnd: () -> Unit = {}) {
             post {
-                postOnAnimation { postOnAnimation {
+                postOnAnimation { postOnAnimation { postOnAnimation {
+                    onStart()
                     postDelayed({ onHalf() }, FADE_MS / 2)
                     animate().alpha(0f).setDuration(FADE_MS).setInterpolator(EASE).withEndAction {
                         (parent as? ViewGroup)?.removeView(this)
                         bmp.recycle()
+                        onEnd()
                     }.start()
-                } }
+                } } }
             }
         }
 

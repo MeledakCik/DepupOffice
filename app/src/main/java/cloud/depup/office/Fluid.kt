@@ -1004,6 +1004,6 @@ class SegmentedBar(ctx: Context, private var selected: Int, private val waitThum
         performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         mark(segs[i], true)
         removeCallbacks(fire)
-        if (waitThumb && Motion.on()) postDelayed(fire, Motion.SLOW + 30L) else onPick(i)
+        if (waitThumb && Motion.on()) postDelayed(fire, Motion.MED + 30L) else onPick(i)
     }
 }
