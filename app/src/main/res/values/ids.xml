@@ -18,4 +18,9 @@
     <item name="view_springs" type="id" />
     <!-- FrameStats: latar jendela asli (dipulihkan bila isi layar baru tidak pekat). -->
     <item name="window_bg_trim" type="id" />
+    <!-- Motion.fillTo: warna isian latar saat ini & animatornya. -->
+    <item name="fill_color" type="id" />
+    <item name="fill_anim" type="id" />
+    <!-- Motion.inkIn: tinta gambar yang sedang menebal (halaman PDF yang baru selesai dirender). -->
+    <item name="ink_anim" type="id" />
 </resources>

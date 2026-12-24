@@ -414,7 +414,20 @@ object PdfTools {
                 } catch (_: Throwable) { null }
             }
 
-            fun renderList() {
+            // Gerak susun yang mengalir: halaman yang dipindah meluncur dari slot lamanya sementara tetangganya bergeser ke
+            // arah sebaliknya; halaman dihapus → yang di kanannya meluncur menutup celah; diputar → sampulnya berputar
+            // 90° dengan pegas. Posisi gulir strip dijaga (dulu kembali ke halaman pertama setiap kali ada aksi).
+            val slotDp = 132   // kartu 110 + bantalan 2×6 + jarak antarkartu 10
+            var keepX = 0
+            fun fit(a: Float): Pair<Float, Float> = if (a > 110f / 150f) 110f to 110f / a else 150f * a to 150f
+            fun spin(v: View, s0: Float) {
+                if (!Motion.on() || !Power.decorAllowed) return
+                v.rotation = -90f; v.scaleX = s0; v.scaleY = s0
+                v.animate().rotation(0f).scaleX(1f).scaleY(1f).setDuration(Motion.SPRING_SOFT_MS).setInterpolator(Motion.SPRING_SOFT).start()
+            }
+
+            fun renderList(moved: Int = -1, from: Int = -1, removedAt: Int = -1, spun: Set<Int> = emptySet()) {
+                for (i in 0 until container.childCount) (container.getChildAt(i) as? android.widget.HorizontalScrollView)?.let { keepX = it.scrollX }
                 container.removeAllViews()
 
                 if (pagesOrder.isEmpty()) {
@@ -468,35 +481,49 @@ object PdfTools {
                         contentDescription = desc
                         addView(activity.icon(iconRes, C.TEXT, 14), FrameLayout.LayoutParams(activity.dp(14), activity.dp(14), Gravity.CENTER))
                         setOnClickListener { onClick() }
+                        springPress(0.85f)
                     }
 
                     if (idx > 0) {
                         ctrlRow.add(miniBtn(R.drawable.ic_back, "Geser Kiri") {
                             pagesOrder.add(idx - 1, pagesOrder.removeAt(idx))
-                            renderList()
+                            renderList(moved = idx - 1, from = idx)
                         }, w = activity.dp(28), h = activity.dp(28))
                     }
 
                     ctrlRow.add(miniBtn(R.drawable.ic_rotate, "Putar 90°") {
                         rotations[origIdx] = ((rotations[origIdx] ?: 0) + 90) % 360
-                        renderList()
+                        renderList(spun = setOf(idx))
                     }, w = activity.dp(28), h = activity.dp(28), side = 2)
 
                     ctrlRow.add(miniBtn(R.drawable.ic_close, "Hapus") {
                         pagesOrder.removeAt(idx)
-                        renderList()
+                        renderList(removedAt = idx)
                     }, w = activity.dp(28), h = activity.dp(28), side = 2)
 
                     if (idx < pagesOrder.size - 1) {
                         ctrlRow.add(miniBtn(R.drawable.ic_next, "Geser Kanan") {
                             pagesOrder.add(idx + 1, pagesOrder.removeAt(idx))
-                            renderList()
+                            renderList(moved = idx + 1, from = idx)
                         }, w = activity.dp(28), h = activity.dp(28))
                     }
 
                     val itemBox = activity.vbox(0).apply {
                         add(card)
                         add(ctrlRow, top = 6)
+                    }
+                    val dx = when {
+                        moved >= 0 && idx == moved -> (from - moved) * slotDp     // datang dari slot lamanya
+                        moved >= 0 && idx == from -> (moved - from) * slotDp      // tetangga yang bertukar tempat
+                        removedAt >= 0 && idx >= removedAt -> slotDp              // menutup celah halaman yang dihapus
+                        else -> 0
+                    }
+                    if (dx != 0) itemBox.beforeDraw { itemBox.shiftIn(dxDp = dx, dyDp = 0) }
+                    if (idx in spun && thumb != null) {
+                        // mulai dari ukuran tampil sebelum diputar, jadi gambarnya tidak meloncat mengecil/membesar
+                        val aNew = thumb.width.toFloat() / thumb.height.coerceAtLeast(1)
+                        val s0 = fit(1f / aNew).first / fit(aNew).second
+                        iv.beforeDraw { spin(iv, s0) }
                     }
 
                     grid.addView(itemBox, LinearLayout.LayoutParams(WRAP, WRAP).apply {
@@ -505,6 +532,8 @@ object PdfTools {
                 }
 
                 container.add(scroll, top = 8)
+                val x = keepX
+                if (x > 0) scroll.beforeDraw { scroll.scrollTo(x, 0) }
             }
 
             renderList()
@@ -515,7 +544,7 @@ object PdfTools {
                     pagesOrder.forEach { origIdx ->
                         rotations[origIdx] = ((rotations[origIdx] ?: 0) + 90) % 360
                     }
-                    renderList()
+                    renderList(spun = pagesOrder.indices.toSet())
                 }, w = 0, weight = 1f)
 
                 add(activity.btn("Simpan PDF Baru", true, C.ACCENT) {

@@ -798,7 +798,8 @@ class ViewerActivity : AppCompatActivity() {
                         // label selebar isinya (WRAP) selalu memicu requestLayout → seluruh layar diukur & ditata ulang
                         // tiap frame, beban yang terasa di HP kelas bawah.
                         if (p >= 0 && p != curPage) {
-                            curPage = p; counter.text = "Hal ${p + 1} / $total"; pageBadge.text = "${p + 1}"; updateProgress(p)
+                            curPage = p; counter.text = "Hal ${p + 1} / $total"; updateProgress(p)
+                            pageBadge.rollTo(p + 1)   // nomor halaman bergulir seperti odometer, bukan berganti mendadak
                             pageBadge.boing(0.8f)   // lencana halaman berdenyut tiap ganti halaman
                         }
                     }
@@ -1633,7 +1634,10 @@ class ViewerActivity : AppCompatActivity() {
         0f, 0f, 0f, 1f, 0f
     )))
 
-    private class VH(val iv: ImageView) : RecyclerView.ViewHolder(iv)
+    private class VH(val iv: ImageView) : RecyclerView.ViewHolder(iv) {
+        /** Halaman yang gambarnya sedang tampil di [iv] (−1 = kosong). */
+        var shownPos = -1
+    }
 
     /** Lebar [tw] & tinggi halaman [pos] (rasio aslinya bila sudah diketahui, selain itu perkiraan). */
     private fun sizePage(iv: ImageView, pos: Int, tw: Int) {
@@ -1688,9 +1692,14 @@ class ViewerActivity : AppCompatActivity() {
             val tw = (baseW * zoom).toInt() - dp(16)
             sizePage(h.iv, pos, tw)
             h.iv.alpha = 1f
+            // Tampilan dipakai ulang untuk halaman LAIN: kosongkan dulu (kertas polos) — dulu isi halaman sebelumnya
+            // sempat tampil, teregang, sampai halaman ini selesai dirender. Halaman yang SAMA (mis. setelah zoom)
+            // tetap memakai gambar lamanya sampai resolusi baru siap.
+            if (h.shownPos != pos) { h.iv.inkDone(); h.iv.setImageDrawable(null); h.shownPos = -1 }
             val c = cache.get(pos)
             if (c != null) {
-                h.iv.setImageBitmap(c)
+                h.iv.inkDone()
+                h.iv.setImageBitmap(c); h.shownPos = pos
                 prefetch(pos + scrollDir, tw, gen)   // halaman siap dari cache: siapkan yang berikutnya juga
                 return
             }
@@ -1700,7 +1709,7 @@ class ViewerActivity : AppCompatActivity() {
                 visibleQueued.decrementAndGet()
                 // Saat di-scroll cepat, halaman yang sudah lewat tidak perlu dirender lagi.
                 if (myGen != gen || h.iv.tag != pos) return@execute
-                cache.get(pos)?.let { c -> runOnUiThread { if (h.iv.tag == pos && myGen == gen) { h.iv.alpha = 1f; h.iv.setImageBitmap(c) } }; return@execute }
+                cache.get(pos)?.let { c -> runOnUiThread { if (h.iv.tag == pos && myGen == gen) showPage(h, pos, c) } }; return@execute }
                 val bmp = pageBitmap(pos, tw)
                 if (bmp == null && myGen == gen) {
                     // gagal sementara (mis. renderer sibuk/memori): coba sekali lagi saat halaman masih terlihat
@@ -1713,14 +1722,25 @@ class ViewerActivity : AppCompatActivity() {
                     runOnUiThread {
                         if (h.iv.tag == pos && myGen == gen) {
                             sizePage(h.iv, pos, tw)   // halaman berukuran lain dari perkiraan: tingginya dikoreksi
-                            h.iv.alpha = 1f
-                            h.iv.setImageBitmap(bmp)
+                            showPage(h, pos, bmp)
                         }
                     }
                     prefetch(pos + scrollDir, tw, myGen)
                 }
             }
         }
+    }
+
+    /**
+     * Pasang gambar halaman [pos]. Halaman yang sebelumnya kosong "menebal" lembut di atas kertasnya ([inkIn]) — bukan
+     * meletup; sekadar resolusi baru dari halaman yang sudah tampil (mis. setelah zoom) langsung ditukar tanpa efek.
+     */
+    private fun showPage(h: VH, pos: Int, bmp: Bitmap) {
+        val fresh = h.shownPos != pos
+        h.iv.alpha = 1f
+        h.iv.setImageBitmap(bmp)
+        h.shownPos = pos
+        if (fresh) h.iv.inkIn() else h.iv.inkDone()
     }
 
     /**

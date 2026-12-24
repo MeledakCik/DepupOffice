@@ -606,8 +606,12 @@ class NoteEditActivity : AppCompatActivity() {
         }
         et.setOnFocusChangeListener { _, has -> del.visibility = if (has) View.VISIBLE else View.INVISIBLE }
         et.addTextChangedListener(watch { t -> if (!muting) itemTyped(r, t) })
+        // posisi tampilan dihitung dari tetangganya: baris yang sedang dilipat keluar ([dropRow]) masih ada di wadah
+        // sampai animasinya selesai, jadi indeks data ≠ indeks tampilan selama itu
+        val holder = itemsBox
+        val viewAt = if (holder == null) 0 else rows.getOrNull(at)?.let { holder.indexOfChild(it.view) }?.takeIf { it >= 0 } ?: holder.childCount
         rows.add(at, r)
-        itemsBox?.addView(row, at, LinearLayout.LayoutParams(MATCH, WRAP))
+        holder?.addView(row, viewAt, LinearLayout.LayoutParams(MATCH, WRAP))
         paintRow(r)
         return r
     }
@@ -692,6 +696,9 @@ class NoteEditActivity : AppCompatActivity() {
         val i = at.coerceIn(0, note.items.size)
         note.items.add(i, item)
         val r = addRowView(item, i)
+        // item baru membuka seperti akordeon: baris di bawahnya turun mulus, bukan melompat (animasi mati → langsung)
+        r.view.visibility = View.GONE
+        r.view.showIf(true)
         changed()
         return r
     }
@@ -755,7 +762,10 @@ class NoteEditActivity : AppCompatActivity() {
     private fun dropRow(i: Int) {
         val r = rows.removeAt(i)
         note.items.removeAt(i)
-        itemsBox?.removeView(r.view)
+        // data langsung terhapus; tampilannya meluncur keluar lalu melipat sehingga baris di bawahnya naik mulus
+        r.box.isEnabled = false; r.del.isEnabled = false
+        val holder = itemsBox
+        r.view.collapseOut { holder?.removeView(r.view) }
         changed()
         paintMeta()
     }

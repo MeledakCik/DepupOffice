@@ -97,5 +97,7 @@ class NoteWidgetConfigActivity : AppCompatActivity() {
         val scroll = ScrollView(this).apply { addView(col) }
         root.add(scroll, h = 0, weight = 1f)
         setContentView(Glass.scaffold(root, floatTop = true))
+        // isi masuk bergelombang berpegas saat layar dibuka (posisi saja; mulai tepat sebelum frame pertama)
+        col.beforeDraw { col.cascadeIn(dyDp = 14, delay = 40L) }
     }
 }

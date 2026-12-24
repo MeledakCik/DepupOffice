@@ -23,6 +23,8 @@ class NotesActivity : AppCompatActivity() {
     private lateinit var search: EditText
     private lateinit var promo: View
     private var query = ""
+    /** Gelombang masuk kartu sudah diputar (sekali saat layar dibuka — tidak tiap kembali dari catatan / mengetik cari). */
+    private var waved = false
     private val refill = Runnable { fill() }
     private val pickBackup = registerForActivityResult(NoteBackup.Pick()) { uri ->
         if (uri != null) work("Memulihkan catatan…", { Notes.restore(this, NoteBackup.open(this, uri)) }) { r ->
@@ -142,32 +144,44 @@ class NotesActivity : AppCompatActivity() {
         }
         val pinned = shown.filter { it.pinned }
         val others = shown.filter { !it.pinned }
+        val wave = !waved
+        waved = true
         if (pinned.isNotEmpty()) {
             list.add(sectionTitle("Disematkan"), top = 14)
-            list.add(grid(pinned), top = 4)
+            list.add(grid(pinned, if (wave) 0 else -1), top = 4)
         }
         if (others.isNotEmpty()) {
             if (pinned.isNotEmpty()) list.add(sectionTitle("Lainnya"), top = 18)
-            list.add(grid(others), top = if (pinned.isEmpty()) 16 else 4)
+            list.add(grid(others, if (wave) pinned.size else -1), top = if (pinned.isEmpty()) 16 else 4)
         }
         list.add(actionRow(R.drawable.ic_download, "Cadangan catatan", NoteBackup.status(this), C.AMBER, C.AMBER_BG, shadow = false) {
             noteBackupSheet({ restoreNotes() }) { list.postDelayed(refill, 600L) }
         }, top = 18)
     }
 
-    /** Kisi dua kolom bergaya "masonry": tiap kartu masuk ke kolom yang (perkiraannya) lebih pendek. */
-    private fun grid(ns: List<Note>): View {
+    /**
+     * Kisi dua kolom bergaya "masonry": tiap kartu masuk ke kolom yang (perkiraannya) lebih pendek.
+     * [waveFrom] ≥ 0: kartu masuk bergelombang, urutan gelombang dimulai dari nomor ini; −1 = tanpa gelombang.
+     */
+    private fun grid(ns: List<Note>, waveFrom: Int = -1): View {
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; isBaselineAligned = false }
         val cols = arrayOf(vbox(), vbox())
         row.add(cols[0], w = 0, weight = 1f)
         row.add(cols[1], w = 0, weight = 1f)
         (cols[1].layoutParams as LinearLayout.LayoutParams).marginStart = dp(10)
         val h = intArrayOf(0, 0)
-        ns.forEach { n ->
+        ns.forEachIndexed { i, n ->
             val c = if (h[0] <= h[1]) 0 else 1
             val card = noteCard(n, onOpen = { openNote(n.id) }, onLong = { noteActions(n.id, { fill() }, { fill() }) })
             cols[c].add(card, top = if (cols[c].childCount == 0) 0 else 10)
             h[c] += estimate(n)
+            // pertama kali dibuka: kartu meluncur naik bergantian mengikuti urutannya — gelombang menyeberangi kedua
+            // kolom (posisi saja, pegas; kartu utuh sejak frame pertama, tidak pernah kosong)
+            // (dimulai tepat sebelum frame pertama: saat onResume pertama, layar belum terpasang ke jendela)
+            if (waveFrom >= 0) {
+                val d = minOf(waveFrom + i, Motion.CASCADE_MAX) * Motion.CASCADE_STEP
+                card.beforeDraw { card.shiftIn(dyDp = 18, delay = d) }
+            }
         }
         return row
     }
