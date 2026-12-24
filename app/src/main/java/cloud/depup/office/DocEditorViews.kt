@@ -868,7 +868,12 @@ class ParaEdit(ctx: Context, val host: DocEditorActivity) : androidx.appcompat.w
         } else { lastSelA = selStart; lastSelB = selEnd }
         SelectionKit.refresh()       // pegangan mengikuti (seleksi lepas → pegangan seleksi tidak digambar)
         wakeCaret()
-        if (::para.isInitialized && !suppress) { lastChange = android.os.SystemClock.uptimeMillis(); host.onSel(this) }
+        if (::para.isInitialized && !suppress) {
+            // hanya kursor yang sedang dipakai: paragraf yang baru DIBUAT saat dokumen dimuat bertahap juga lewat sini,
+            // dan dulu dianggap "kursor pindah" sehingga halaman terus ditarik balik ke kursor
+            if (isFocused) lastChange = android.os.SystemClock.uptimeMillis()
+            host.onSel(this)
+        }
     }
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
@@ -1056,7 +1061,16 @@ class EditorScroll(ctx: Context) : GlassScrollView(ctx) {
             }
             return true
         }
-        return super.dispatchTouchEvent(ev)
+        val r = super.dispatchTouchEvent(ev)
+        // geseran mendatar diambil alih ZoomHScroll, jadi "jari terangkat" tidak pernah sampai ke track()
+        if (touching && (m == android.view.MotionEvent.ACTION_UP || m == android.view.MotionEvent.ACTION_CANCEL)) movedByUser()
+        return r
+    }
+
+    /** Halaman baru saja digeser (termasuk mendatar, lihat [ZoomHScroll]): jangan langsung ditarik balik ke kursor. */
+    fun movedByUser(lifted: Boolean = true) {
+        if (lifted) touching = false
+        lastMove = android.os.SystemClock.uptimeMillis()
     }
 
     override fun onInterceptTouchEvent(ev: android.view.MotionEvent): Boolean { track(ev); return super.onInterceptTouchEvent(ev) }
@@ -1463,6 +1477,26 @@ class ZoomHScroll(ctx: Context) : android.widget.HorizontalScrollView(ctx) {
         keepOnLayout = isLayoutRequested
         super.requestChildFocus(child, focused)
         if (scrollX != sx) scrollTo(sx, 0)
+    }
+
+    /**
+     * Tinggi tampilan ini = tinggi dokumen, jadi berubah setiap kali blok baru dimuat (atau baris bertambah saat
+     * mengetik). Bawaan Android lalu meluncurkan halaman ke tampilan yang fokus, dihitung TANPA skala zoom → halaman
+     * yang sedang digeser selalu kembali ke kiri. Saat diperbesar posisi mendatar dipertahankan.
+     */
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        if (!zoomed) { super.onSizeChanged(w, h, oldw, oldh); return }
+        val sx = scrollX
+        val smooth = isSmoothScrollingEnabled
+        isSmoothScrollingEnabled = false          // tanpa luncuran yang menyusul sesudah posisi dikembalikan
+        super.onSizeChanged(w, h, oldw, oldh)
+        isSmoothScrollingEnabled = smooth
+        if (scrollX != sx) scrollTo(sx, 0)
+    }
+
+    override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
+        super.onScrollChanged(l, t, oldl, oldt)
+        if (l != oldl) (zoomFrame?.vScroll as? EditorScroll)?.movedByUser(lifted = false)
     }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
