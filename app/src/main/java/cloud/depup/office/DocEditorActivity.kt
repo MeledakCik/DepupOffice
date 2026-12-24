@@ -65,7 +65,7 @@ class DocEditorActivity : AppCompatActivity() {
 
     companion object {
         /** Ukuran cepat gambar: bagian dari lebar area tulis. */
-        private val SIZES = listOf("Ukuran kecil (30%)" to 0.3f, "Ukuran sedang (50%)" to 0.5f, "Ukuran besar (75%)" to 0.75f, "Selebar halaman (100%)" to 1f)
+        private val PIC_SIZES = listOf("Ukuran kecil (30%)" to 0.3f, "Ukuran sedang (50%)" to 0.5f, "Ukuran besar (75%)" to 0.75f, "Selebar halaman (100%)" to 1f)
         /** Jumlah baris tabel per potongan pembangunan bertahap. */
         private const val TABLE_CHUNK = 8
         /** Anggaran membangun tampilan maks. per frame (ms) di 60 Hz — sisa frame untuk ukur/gambar & masukan pengguna. */
@@ -1584,7 +1584,7 @@ class DocEditorActivity : AppCompatActivity() {
         }
         val full = (roomFor(p) / ptPx() * 12700f).toLong()
         val more = ArrayList<Pair<String, () -> Unit>>()
-        for ((name, f) in SIZES) more.add(name to { val cx = (full * f).toLong(); setRef(p, im, im.with(cx = cx, cy = (im.cy.toDouble() * cx / im.cx).toLong())) })
+        for ((name, f) in PIC_SIZES) more.add(name to { val cx = (full * f).toLong(); setRef(p, im, im.with(cx = cx, cy = (im.cy.toDouble() * cx / im.cx).toLong())) })
         if (im.bakeable) {
             more.add("Balik mendatar" to { bake(bytes, 0f, true, false) { m -> setRef(p, im, im.with(crop = im.crop.flippedH(), media = m)) } })
             more.add("Balik tegak" to { bake(bytes, 0f, false, true) { m -> setRef(p, im, im.with(crop = im.crop.flippedV(), media = m)) } })
@@ -1598,7 +1598,7 @@ class DocEditorActivity : AppCompatActivity() {
     /** Menu gambar yang baru disisipkan. */
     private fun imgItems(img: EImage, owner: Owner): List<SelectionGlass.Item> {
         val more = ArrayList<Pair<String, () -> Unit>>()
-        for ((name, f) in SIZES) more.add(name to { setImg(img, img.with(widthFrac = f), owner) })
+        for ((name, f) in PIC_SIZES) more.add(name to { setImg(img, img.with(widthFrac = f), owner) })
         for ((k, name) in listOf("Rata kiri", "Rata tengah", "Rata kanan").withIndex()) if (k != img.align) more.add(name to { setImg(img, img.with(align = k), owner) })
         more.add("Balik mendatar" to { bake({ img.bytes }, 0f, true, false) { m -> setImg(img, img.with(crop = img.crop.flippedH(), media = m), owner) } })
         more.add("Balik tegak" to { bake({ img.bytes }, 0f, false, true) { m -> setImg(img, img.with(crop = img.crop.flippedV(), media = m), owner) } })
