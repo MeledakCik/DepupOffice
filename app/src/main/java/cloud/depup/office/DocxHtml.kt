@@ -923,6 +923,22 @@ object DocxHtml {
         gd.first("blip")?.let { b -> imgSrc(c, b.attr("embed") ?: b.attr("link"), w, h)?.let { out.append("<img src=\"$it\" style=\"width:${w}pt;height:${h}pt\">") } }
     }
 
+    /** Bentuk, garis tepi, bayangan & transparansi gambar. */
+    private fun pictureStyle(c: Ctx, pic: XNode): PicStyle {
+        val sp = pic.child("spPr") ?: return PicStyle.NONE
+        val g = sp.child("prstGeom")
+        val ln = sp.child("ln")
+        val fill = ln?.child("solidFill")
+        return PicStyle(
+            shape = PicStyle.shapeOf(g?.attr("prst")),
+            radius = PicStyle.radiusOf(g?.path("avLst", "gd")?.attr("fmla")) ?: PicStyle.DEFAULT_RADIUS,
+            lineW = if (fill == null) 0f else (ln?.attr("w")?.toFloatOrNull() ?: 9525f) / 12700f,
+            lineColor = dmlColor(c, fill) ?: 0,
+            shadow = sp.path("effectLst", "outerShdw") != null,
+            alpha = ((pic.path("blipFill", "blip", "alphaModFix")?.attr("amt")?.toFloatOrNull() ?: 100000f) / 100000f).coerceIn(0f, 1f)
+        )
+    }
+
     private fun picture(c: Ctx, pic: XNode, w: Double, h: Double, out: StringBuilder) {
         val blip = pic.first("blip")
         val crop = pic.first("srcRect")
@@ -943,9 +959,11 @@ object DocxHtml {
             tr.append(';')
         }
         // bingkai bentuk (foto profil bulat di CV, sudut membulat)
-        when (pic.first("prstGeom")?.attr("prst")) { "ellipse" -> tr.append("border-radius:50%;"); "roundRect" -> tr.append("border-radius:12%;") }
-        val clip = tr.contains("border-radius")
-        if (l != 0.0 || t != 0.0 || r != 0.0 || b != 0.0 || clip) {
+        val st = pictureStyle(c, pic)
+        if (!st.plain) {
+            out.append(st.html(src, w, h, Crop(l.toFloat(), t.toFloat(), r.toFloat(), b.toFloat()), "block", tr.toString())); return
+        }
+        if (l != 0.0 || t != 0.0 || r != 0.0 || b != 0.0) {
             out.append("<span style=\"display:block;overflow:hidden;width:${w}pt;height:${h}pt;$tr\"><img src=\"$src\" style=\"width:${fw}pt;height:${fh}pt;margin-left:${-fw * l}pt;margin-top:${-fh * t}pt;max-width:none\"></span>")
         } else out.append("<img src=\"$src\" style=\"width:${w}pt;height:${h}pt;$tr\">")
     }

@@ -347,7 +347,7 @@ class DocEditorActivity : AppCompatActivity() {
         root.add(ribbonScroll)
         root.add(View(this).apply { setBackgroundColor(C.LINE) }, h = dp(1))
 
-        val docArea = FrameLayout(this)
+        docArea = FrameLayout(this)
         scroll = EditorScroll(this).apply {
             isFillViewport = true
             setBackgroundColor(C.CANVAS)
@@ -1298,7 +1298,8 @@ class DocEditorActivity : AppCompatActivity() {
         // ketuk di luar gambar terpilih & menunya → pilihan dilepas
         if (ev.actionMasked == android.view.MotionEvent.ACTION_DOWN) picked?.let { v ->
             val r = android.graphics.Rect()
-            if (!(v.getGlobalVisibleRect(r) && r.contains(ev.rawX.toInt(), ev.rawY.toInt())) && !SelectionGlass.hit(ev.rawX, ev.rawY)) unpick()
+            if (!(v.getGlobalVisibleRect(r) && r.contains(ev.rawX.toInt(), ev.rawY.toInt())) && !SelectionGlass.hit(ev.rawX, ev.rawY) &&
+                handles?.hit(ev.rawX, ev.rawY) != true) unpick()
         }
         return super.dispatchTouchEvent(ev)
     }
@@ -1465,9 +1466,9 @@ class DocEditorActivity : AppCompatActivity() {
             r.images.gravity = when (side) { 1 -> Gravity.CENTER_HORIZONTAL; 2 -> Gravity.END; else -> Gravity.START }
             val v = PicView(this).apply {
                 if (!im.editable) scaleType = ImageView.ScaleType.FIT_CENTER
-                resizable = im.editable; align = side; maxW = room
+                resizable = im.editable; align = side; maxW = room; unit = ptPx(); look = im.style
                 setBackgroundColor(0xFFF2F3F6.toInt())
-                contentDescription = "Gambar, ketuk untuk mengedit"
+                contentDescription = (if (im.alt.isBlank()) "Gambar" else "Gambar: ${im.alt}") + ", ketuk untuk mengedit"
                 setOnClickListener { pick(this) { refItems(p, im, this) } }
                 onDrag = { on -> if (on) SelectionGlass.hide(this) else showPicMenu() }
                 onResize = { w, h, _ -> setRef(p, im, im.with(cx = (w / ptPx() * 12700f).toLong(), cy = (h / ptPx() * 12700f).toLong())) }
@@ -1493,7 +1494,9 @@ class DocEditorActivity : AppCompatActivity() {
 
     // ------------------------------- edit gambar: pilih, ukuran, potong, putar, ganti -------------------------------
 
+    private lateinit var docArea: FrameLayout
     private var picked: PicView? = null
+    private var handles: PicHandles? = null
     private var pickedItems: (() -> List<SelectionGlass.Item>)? = null
 
     private fun pick(v: PicView, items: () -> List<SelectionGlass.Item>) {
@@ -1501,7 +1504,7 @@ class DocEditorActivity : AppCompatActivity() {
         clearSpan()
         (getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)?.hideSoftInputFromWindow(v.windowToken, 0)
         picked = v; pickedItems = items
-        v.picked = true
+        if (v.resizable) handles = PicHandles(this, v).also { docArea.addView(it, FrameLayout.LayoutParams(MATCH, MATCH)) }
         showPicMenu()
     }
 
@@ -1515,7 +1518,7 @@ class DocEditorActivity : AppCompatActivity() {
     private fun unpick() {
         val v = picked ?: return
         picked = null; pickedItems = null
-        v.picked = false
+        handles?.let { docArea.removeView(it) }; handles = null
         SelectionGlass.hide(v)
     }
 
@@ -1551,6 +1554,20 @@ class DocEditorActivity : AppCompatActivity() {
         Triple(bmp, if (o.outWidth > 0) o.outWidth else bmp.width, if (o.outHeight > 0) o.outHeight else bmp.height)
     }) { r -> r.onSuccess { (bmp, w, h) -> if (!isFinishing) cropPicture(bmp, w, h, now, done) }.onFailure { fail(it) } }
 
+    /** Buka layar edit; [done] menerima hasil dan gambar berwarna baru (null = warnanya tidak berubah / kembali asli). */
+    private fun startEdit(raw: () -> ByteArray?, crop: Crop, aspect: Float, widthPt: Float, now: PicLook, canTone: Boolean, done: (PicLook, PicMedia?) -> Unit) = work("Membuka gambar…", {
+        PicBake.cut(decodeAny(raw() ?: error("Gambar tidak dapat dibaca"), (1200 / crop.w).toInt().coerceAtMost(3000)) ?: error("Format gambar tidak didukung"), crop)
+    }) { r ->
+        r.onSuccess { bmp ->
+            if (!isFinishing) editPicture(bmp, aspect, widthPt, now, canTone) { l ->
+                if (l.tone == now.tone || l.tone.none) done(l, null)
+                else work("Menerapkan warna…", { PicBake.tint(decodeAny(raw() ?: error("Gambar tidak dapat dibaca"), 2048) ?: error("Format gambar tidak didukung"), l.tone, null) }) { b ->
+                    b.onSuccess { done(l, it) }.onFailure { fail(it) }
+                }
+            }
+        }.onFailure { fail(it) }
+    }
+
     private fun bake(bytes: () -> ByteArray?, deg: Float, flipH: Boolean, flipV: Boolean, done: (PicMedia) -> Unit) = work("Mengolah gambar…", {
         val b = bytes() ?: error("Gambar tidak dapat dibaca")
         PicBake.turn(decodeAny(b, 2048) ?: error("Format gambar tidak didukung"), deg, flipH, flipV)
@@ -1576,16 +1593,23 @@ class DocEditorActivity : AppCompatActivity() {
         out.add(item("Potong", R.drawable.ic_crop) {
             startCrop(bytes, im.crop) { c -> setRef(p, im, im.with(cx = (im.cx * (c.w / im.crop.w)).toLong(), cy = (im.cy * (c.h / im.crop.h)).toLong(), crop = c)) }
         })
-        if (im.bakeable) {
-            out.add(item("Putar", R.drawable.ic_rotate) { bake(bytes, 90f, false, false) { m -> setRef(p, im, im.with(im.cy, im.cx, im.crop.turned(), m)) } })
-            out.add(item("Ganti", R.drawable.ic_image) {
-                pickReplacement { n -> setRef(p, im, im.with(cy = (im.cx.toDouble() * n.hPx / n.wPx.coerceAtLeast(1)).toLong(), crop = Crop.NONE, media = PicMedia(n.bytes, n.ext, n.wPx, n.hPx))) }
-            })
-        }
+        // gambar sebelum diberi warna (null = berkas asli di dokumen)
+        val raw = im.media?.let { if (it.tone.none) it else it.src }
+        val rawBytes = { raw?.bytes ?: doc.imageBytes(im.rId) }
+        out.add(item("Edit", R.drawable.ic_tune) {
+            startEdit(rawBytes, im.crop, im.cx.toFloat() / im.cy, im.cx / 12700f, PicLook(im.media?.tone ?: Tone.NONE, im.style, im.alt), im.bakeable) { l, m ->
+                setRef(p, im, im.with(media = if (m != null) PicMedia(m.bytes, m.ext, m.wPx, m.hPx, l.tone, raw) else if (l.tone.none) raw else im.media, style = l.style, alt = l.alt))
+            }
+        })
         val full = (roomFor(p) / ptPx() * 12700f).toLong()
         val more = ArrayList<Pair<String, () -> Unit>>()
         for ((name, f) in PIC_SIZES) more.add(name to { val cx = (full * f).toLong(); setRef(p, im, im.with(cx = cx, cy = (im.cy.toDouble() * cx / im.cx).toLong())) })
         if (im.bakeable) {
+            more.add("Putar ke kanan" to { bake(bytes, 90f, false, false) { m -> setRef(p, im, im.with(im.cy, im.cx, im.crop.turned(), m)) } })
+            more.add("Putar ke kiri" to { bake(bytes, 270f, false, false) { m -> setRef(p, im, im.with(im.cy, im.cx, im.crop.turned().turned().turned(), m)) } })
+            more.add("Ganti gambar" to {
+                pickReplacement { n -> setRef(p, im, im.with(cy = (im.cx.toDouble() * n.hPx / n.wPx.coerceAtLeast(1)).toLong(), crop = Crop.NONE, media = PicMedia(n.bytes, n.ext, n.wPx, n.hPx))) }
+            })
             more.add("Balik mendatar" to { bake(bytes, 0f, true, false) { m -> setRef(p, im, im.with(crop = im.crop.flippedH(), media = m)) } })
             more.add("Balik tegak" to { bake(bytes, 0f, false, true) { m -> setRef(p, im, im.with(crop = im.crop.flippedV(), media = m)) } })
         }
@@ -1600,6 +1624,13 @@ class DocEditorActivity : AppCompatActivity() {
         val more = ArrayList<Pair<String, () -> Unit>>()
         for ((name, f) in PIC_SIZES) more.add(name to { setImg(img, img.with(widthFrac = f), owner) })
         for ((k, name) in listOf("Rata kiri", "Rata tengah", "Rata kanan").withIndex()) if (k != img.align) more.add(name to { setImg(img, img.with(align = k), owner) })
+        // lebar baru = tinggi lama, jadi ukurannya terasa sama; dibatasi selebar area tulis
+        fun turn(deg: Float, c: Crop) = bake({ img.bytes }, deg, false, false) { m ->
+            setImg(img, img.with(widthFrac = (img.widthFrac * img.ratio).coerceIn(0.03f, 1f), crop = c, stretch = 1f / img.stretch, media = m), owner)
+        }
+        more.add("Putar ke kanan" to { turn(90f, img.crop.turned()) })
+        more.add("Putar ke kiri" to { turn(270f, img.crop.turned().turned().turned()) })
+        more.add("Ganti gambar" to { pickReplacement { n -> setImg(img, img.with(crop = Crop.NONE, stretch = 1f, media = PicMedia(n.bytes, n.ext, n.wPx, n.hPx)), owner) } })
         more.add("Balik mendatar" to { bake({ img.bytes }, 0f, true, false) { m -> setImg(img, img.with(crop = img.crop.flippedH(), media = m), owner) } })
         more.add("Balik tegak" to { bake({ img.bytes }, 0f, false, true) { m -> setImg(img, img.with(crop = img.crop.flippedV(), media = m), owner) } })
         if (!img.crop.none) more.add("Batalkan potongan" to { setImg(img, img.with(widthFrac = (img.widthFrac / img.crop.w).coerceAtMost(1f), crop = Crop.NONE), owner) })
@@ -1610,14 +1641,11 @@ class DocEditorActivity : AppCompatActivity() {
             item("Potong", R.drawable.ic_crop) {
                 startCrop({ img.bytes }, img.crop) { c -> setImg(img, img.with(widthFrac = (img.widthFrac * c.w / img.crop.w).coerceIn(0.03f, 1f), crop = c), owner) }
             },
-            item("Putar", R.drawable.ic_rotate) {
-                // lebar baru = tinggi lama, jadi ukurannya terasa sama; dibatasi selebar area tulis
-                bake({ img.bytes }, 90f, false, false) { m ->
-                    setImg(img, img.with(widthFrac = (img.widthFrac * img.ratio).coerceIn(0.03f, 1f), crop = img.crop.turned(), stretch = 1f / img.stretch, media = m), owner)
+            item("Edit", R.drawable.ic_tune) {
+                val raw = img.raw ?: PicMedia(img.bytes, img.ext, img.wPx, img.hPx)
+                startEdit({ raw.bytes }, img.crop, 1f / img.ratio, (doc.page?.textWidth ?: 9026) / 20f * img.widthFrac, PicLook(img.tone, img.style, img.alt), true) { l, m ->
+                    setImg(img, img.with(media = if (m != null) PicMedia(m.bytes, m.ext, m.wPx, m.hPx, l.tone, raw) else if (l.tone.none) raw else null, style = l.style, alt = l.alt), owner)
                 }
-            },
-            item("Ganti", R.drawable.ic_image) {
-                pickReplacement { n -> setImg(img, img.with(crop = Crop.NONE, stretch = 1f, media = PicMedia(n.bytes, n.ext, n.wPx, n.hPx)), owner) }
             },
             item("Lainnya", R.drawable.ic_more) { sheetActions("Gambar", more) },
             item("Hapus", R.drawable.ic_trash) { command { removeBlock(img, owner) }; removedToast("Gambar") }
@@ -1668,9 +1696,9 @@ class DocEditorActivity : AppCompatActivity() {
         }
         val w = (innerWidth() * img.widthFrac).toInt().coerceAtLeast(1)
         val v = PicView(this).apply {
-            align = img.align; maxW = innerWidth()
+            align = img.align; maxW = innerWidth(); unit = ptPx(); look = img.style
             setBackgroundColor(0xFFF2F3F6.toInt())
-            contentDescription = "Gambar, ketuk untuk mengedit"
+            contentDescription = (if (img.alt.isBlank()) "Gambar" else "Gambar: ${img.alt}") + ", ketuk untuk mengedit"
             setOnClickListener { pick(this) { imgItems(img, owner) } }
             onDrag = { on -> if (on) SelectionGlass.hide(this) else showPicMenu() }
             onResize = { nw, nh, side ->
