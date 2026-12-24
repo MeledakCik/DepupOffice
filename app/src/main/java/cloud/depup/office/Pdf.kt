@@ -75,6 +75,32 @@ object Pdf {
         }
     }
 
+    /**
+     * Seperti [render] untuk layar, tetapi merender ke [reuse] bila muat (diubah ukurannya dengan reconfigure) —
+     * tanpa alokasi 4–8 MB baru di setiap halaman yang digulir. Bila [reuse] tidak muat, bitmap baru dibuat dan
+     * [reuse] tidak disentuh.
+     */
+    fun renderReusing(r: PdfRenderer, i: Int, targetW: Int, maxPx: Int, reuse: Bitmap?): Rendered {
+        val p = r.openPage(i)
+        try {
+            var s = if (targetW > 0) targetW.toFloat() / p.width else 1f
+            val big = max(p.width, p.height) * s
+            if (big > maxPx) s *= maxPx / big
+            val w = max(1, (p.width * s).toInt())
+            val h = max(1, (p.height * s).toInt())
+            val bmp = if (reuse != null && !reuse.isRecycled && reuse.isMutable &&
+                reuse.config == Bitmap.Config.ARGB_8888 && reuse.allocationByteCount.toLong() >= w.toLong() * h * 4) {
+                if (reuse.width != w || reuse.height != h) reuse.reconfigure(w, h, Bitmap.Config.ARGB_8888)
+                reuse
+            } else Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            bmp.eraseColor(Color.WHITE)
+            p.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+            return Rendered(bmp, p.width, p.height)
+        } finally {
+            p.close()
+        }
+    }
+
     private fun addPage(doc: PdfDocument, n: Int, rd: Rendered, extra: ((Canvas) -> Unit)? = null) {
         val pg = doc.startPage(PdfDocument.PageInfo.Builder(rd.pw, rd.ph, n).create())
         pg.canvas.drawBitmap(rd.bmp, null, Rect(0, 0, rd.pw, rd.ph), paint)

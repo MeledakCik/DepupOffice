@@ -151,7 +151,13 @@ class ViewerActivity : AppCompatActivity() {
     @Volatile private var aspect0 = 1.4142f
     @Volatile private var aspects = FloatArray(0)
     @Volatile private var gen = 0
-    private val trimHook: () -> Unit = { runOnUiThread { cache.evictAll() } }
+    /** Arah gulir terakhir (+1 ke bawah, −1 ke atas): halaman berikutnya di arah itu dirender lebih dulu ([prefetch]). */
+    @Volatile private var scrollDir = 1
+    /** Render halaman TERLIHAT yang masih antre di [exec]; pra-render hanya berjalan bila 0 (tidak menyerobot). */
+    private val visibleQueued = java.util.concurrent.atomic.AtomicInteger()
+    /** Bitmap kerja PdfRenderer yang dipakai ulang antarhalaman (hanya dibaca/ditulis thread [exec]). */
+    @Volatile private var scratch: Bitmap? = null
+    private val trimHook: () -> Unit = { scratch = null; runOnUiThread { cache.evictAll() } }
     private lateinit var rv: RecyclerView
     private lateinit var scroll: PinchScroll
     private val pageAdapter = PageAdapter()
@@ -756,11 +762,14 @@ class ViewerActivity : AppCompatActivity() {
                 overScrollMode = View.OVER_SCROLL_NEVER
                 addOnScrollListener(object : RecyclerView.OnScrollListener() {
                     override fun onScrolled(r: RecyclerView, dx: Int, dy: Int) {
+                        if (dy != 0) scrollDir = if (dy > 0) 1 else -1
                         val p = lm.findFirstVisibleItemPosition()
-                        if (p >= 0) {
-                            val turned = p != curPage
+                        // Label & progres hanya diperbarui saat halaman BERGANTI. Dulu di setiap frame gulir: setText pada
+                        // label selebar isinya (WRAP) selalu memicu requestLayout → seluruh layar diukur & ditata ulang
+                        // tiap frame, beban yang terasa di HP kelas bawah.
+                        if (p >= 0 && p != curPage) {
                             curPage = p; counter.text = "Hal ${p + 1} / $total"; pageBadge.text = "${p + 1}"; updateProgress(p)
-                            if (turned) pageBadge.boing(0.8f)   // lencana halaman berdenyut tiap ganti halaman
+                            pageBadge.boing(0.8f)   // lencana halaman berdenyut tiap ganti halaman
                         }
                     }
                     override fun onScrollStateChanged(r: RecyclerView, state: Int) {
@@ -1649,25 +1658,19 @@ class ViewerActivity : AppCompatActivity() {
             sizePage(h.iv, pos, tw)
             h.iv.alpha = 1f
             val c = cache.get(pos)
-            if (c != null) { h.iv.setImageBitmap(c); return }
+            if (c != null) {
+                h.iv.setImageBitmap(c)
+                prefetch(pos + scrollDir, tw, gen)   // halaman siap dari cache: siapkan yang berikutnya juga
+                return
+            }
             val myGen = gen
+            visibleQueued.incrementAndGet()
             exec.execute {
+                visibleQueued.decrementAndGet()
                 // Saat di-scroll cepat, halaman yang sudah lewat tidak perlu dirender lagi.
                 if (myGen != gen || h.iv.tag != pos) return@execute
                 cache.get(pos)?.let { c -> runOnUiThread { if (h.iv.tag == pos && myGen == gen) { h.iv.alpha = 1f; h.iv.setImageBitmap(c) } }; return@execute }
-                fun once(maxPx: Int) = synchronized(lock) {
-                    val r = renderer
-                    if (r == null) null else Pdf.render(r, pos, 1f, tw, maxPx).also { rd ->
-                        val a = aspects
-                        if (pos < a.size && rd.pw > 0) a[pos] = rd.ph.toFloat() / rd.pw
-                    }.bmp
-                }
-                // Halaman penuh foto bisa kehabisan memori: dulu halaman itu dibiarkan KOSONG. Sekarang cache dikosongkan
-                // lalu dicoba lagi dengan resolusi lebih kecil.
-                val bmp = try { once(Perf.pageMaxPx()) } catch (_: OutOfMemoryError) {
-                    cache.evictAll()
-                    try { once(Perf.pageMaxPx() * 2 / 3) } catch (_: Throwable) { null }
-                } catch (_: Throwable) { null }
+                val bmp = pageBitmap(pos, tw)
                 if (bmp == null && myGen == gen) {
                     // gagal sementara (mis. renderer sibuk/memori): coba sekali lagi saat halaman masih terlihat
                     val tries = (retries[pos] ?: 0) + 1
@@ -1683,9 +1686,63 @@ class ViewerActivity : AppCompatActivity() {
                             h.iv.setImageBitmap(bmp)
                         }
                     }
+                    prefetch(pos + scrollDir, tw, myGen)
                 }
             }
         }
+    }
+
+    /**
+     * Render halaman [pos] untuk layar; dijalankan di [exec]. Bitmap kerja PdfRenderer dipakai ulang antarhalaman, lalu
+     * hasilnya disalin ke bitmap HARDWARE (Android 12+): teksturnya diunggah di thread ini, bukan di RenderThread tepat
+     * saat halaman muncul (dulu 4–8 MB per halaman diunggah di frame itu → tersendat saat menggulir di HP kelas bawah),
+     * dan salinan CPU-nya tidak ikut tersimpan ganda. Halaman penuh foto bisa kehabisan memori: cache dikosongkan lalu
+     * dicoba lagi dengan resolusi lebih kecil (dulu halaman itu dibiarkan kosong).
+     */
+    private fun pageBitmap(pos: Int, tw: Int): Bitmap? {
+        fun once(maxPx: Int): Bitmap? {
+            val rd = synchronized(lock) {
+                val r = renderer ?: return null
+                Pdf.renderReusing(r, pos, tw, maxPx, scratch)
+            }
+            val a = aspects
+            if (pos < a.size && rd.pw > 0) a[pos] = rd.ph.toFloat() / rd.pw
+            return forDisplay(rd.bmp)
+        }
+        return try { once(Perf.pageMaxPx()) } catch (_: OutOfMemoryError) {
+            scratch = null
+            cache.evictAll()
+            try { once(Perf.pageMaxPx() * 2 / 3) } catch (_: Throwable) { null }
+        } catch (_: Throwable) { null }
+    }
+
+    /** Siapkan hasil render [src] untuk tampil. [scratch] hanya dipakai ulang bila tidak ikut ditampilkan. */
+    private fun forDisplay(src: Bitmap): Bitmap {
+        if (android.os.Build.VERSION.SDK_INT >= 31) {   // di bawah 12, kaca memotret isi lewat kanvas perangkat lunak (lihat Glass)
+            val hw = try { src.copy(Bitmap.Config.HARDWARE, false) } catch (_: Throwable) { null }
+            if (hw != null) { scratch = src; return hw }
+        }
+        if (scratch === src) scratch = null   // bitmap ini kini milik tampilan: jangan ditimpa render berikutnya
+        src.prepareToDraw()                   // unggah tekstur lebih awal, sebelum halaman terlihat
+        return src
+    }
+
+    /**
+     * Pra-render halaman [pos] (berikutnya di arah gulir) ke cache saat thread render senggang, supaya halaman sudah siap
+     * sebelum terlihat — tidak lagi putih kosong selama dirender. Mengalah pada halaman terlihat yang menunggu, dan
+     * tidak berjalan saat hemat daya/panas/memori tertekan atau bila cache tidak muat ±3 halaman.
+     */
+    private fun prefetch(pos: Int, tw: Int, myGen: Int) {
+        if (pos < 0 || pos >= total || !Power.optionalAllowed || cache.get(pos) != null) return
+        val pageBytes = tw.toLong() * (tw * aspect0).toLong() * 4L
+        if (pageBytes * 3 > cache.maxSize()) return
+        try {
+            exec.execute {
+                if (myGen != gen || visibleQueued.get() > 0 || cache.get(pos) != null) return@execute
+                val bmp = pageBitmap(pos, tw) ?: return@execute
+                if (myGen == gen) cache.put(pos, bmp)
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {}   // layar sudah ditutup
     }
 
     override fun onDestroy() {
