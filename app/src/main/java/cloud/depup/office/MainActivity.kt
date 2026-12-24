@@ -337,6 +337,7 @@ class MainActivity : AppCompatActivity(), ThemeFade.Host {
 
     /** Kapsul "Lanjutkan": dokumen terakhir dibuka, melayang di atas navigasi. Ketuk untuk membukanya lagi. */
     private var continueKey: String? = null
+    private val CONTINUE_INSET = 6   // dp; sampul 44 dp di baris 56 dp → jarak 6 di atas, bawah & kiri
 
     private fun refreshContinueBar() {
         val g = glass ?: return
@@ -350,12 +351,13 @@ class MainActivity : AppCompatActivity(), ThemeFade.Host {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(8), dp(6), dp(6), dp(6))
+            // jarak dalam SAMA di semua sisi (6) supaya sampul berkas konsentris dengan sudut kapsul
+            setPadding(dp(CONTINUE_INSET), dp(CONTINUE_INSET), dp(CONTINUE_INSET), dp(CONTINUE_INSET))
             minimumHeight = dp(56)
         }
         fun openIt() { try { Files.open(this, Uri.parse(e[0]), e[2]) } catch (_: Exception) { toast("File tidak lagi tersedia") } }
         row.tappable("Lanjutkan ${e[1]}, ${readableType(label)}") { openIt() }
-        row.add(cover(fg, 0, null, 10).apply {
+        row.add(cover(fg, 0, null, concentric(MINI_BAR_RADIUS_DP, CONTINUE_INSET)).apply {
             addView(tv(label, 11f, fg, true).apply { gravity = Gravity.CENTER; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO },
                 FrameLayout.LayoutParams(MATCH, MATCH))
         }, w = dp(44), h = dp(44))

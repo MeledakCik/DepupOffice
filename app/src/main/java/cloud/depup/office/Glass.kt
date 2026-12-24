@@ -51,6 +51,10 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+
+/** Radius kapsul "Lanjutkan" di atas navigasi bawah (dp) — isi di dalamnya memakai radius konsentris darinya. */
+const val MINI_BAR_RADIUS_DP = 22
+
 /**
  * Wadah isi layar yang menjadi SUMBER kaca.
  *
@@ -59,6 +63,7 @@ import kotlin.math.roundToInt
  * (bukan salinan gambar), setiap perubahan di dalam isi — gulir, animasi, ketikan, kedip kursor — otomatis ikut
  * tampil di kaca pada frame yang sama, tanpa perlu merekam ulang atau invalidate apa pun.
  */
+
 class GlassContent(ctx: Context) : FrameLayout(ctx) {
     // Hanya dibuat bila blur GPU diaktifkan. Mati = wadah biasa yang menggambar isinya langsung (paling stabil).
     val node: RenderNode? = if (Glass.BLUR && Build.VERSION.SDK_INT >= 31) RenderNode("glassContent") else null
@@ -881,7 +886,7 @@ class GlassScaffold(
     var forceDirect = false
         set(v) { field = v; requestLayout(); wholeGlass() }
 
-    /** Kapsul kaca tambahan yang melayang tepat di atas navigasi bawah (mis. "Lanjutkan dokumen"). */
+    /** Kapsul kaca tambahan yang melayang tepat di atas navigasi bawah (mis. "Lanjutkan dokumen"); radius [MINI_BAR_RADIUS_DP]. */
     val miniBar = GlassBar(ctx, false)
 
     /** Isi navigasi bawah yang bisa diperkecil ala iOS 26 (lihat [setMinimized]); dicari di dalam [bottomBar]. */
@@ -1150,7 +1155,7 @@ class GlassScaffold(
         addView(bottomBar, LayoutParams(MATCH, WRAP, Gravity.BOTTOM).apply { setMargins(gap, 0, gap, gap * 5 / 6) })
         addView(miniBar, LayoutParams(MATCH, WRAP, Gravity.BOTTOM).apply { setMargins(ctx.dp(12), 0, ctx.dp(12), 0) })
         miniBar.visibility = View.GONE
-        miniBar.corner = ctx.dp(22).toFloat()
+        miniBar.corner = ctx.dp(MINI_BAR_RADIUS_DP).toFloat()
         topBar.content = wrap; bottomBar.content = wrap; miniBar.content = wrap
         miniBar.isClickable = true
         if (floatBottom) bottomBar.corner = ctx.dp(30).toFloat()
