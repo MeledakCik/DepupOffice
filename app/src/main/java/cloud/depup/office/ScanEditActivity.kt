@@ -90,6 +90,7 @@ class CropView(ctx: Context) : View(ctx) {
         color = 0x66FFFFFF; style = Paint.Style.STROKE; strokeWidth = ctx.dp(1).toFloat()
     }
     private val hFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+    private val hDot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = C.ACCENT }
     private val hRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = C.ACCENT; style = Paint.Style.STROKE; strokeWidth = ctx.dp(3).toFloat()
     }
@@ -338,14 +339,14 @@ class CropView(ctx: Context) : View(ctx) {
             val ang = Math.toDegrees(kotlin.math.atan2((py(j) - py(k)).toDouble(), (px(j) - px(k)).toDouble())).toFloat()
             c.save(); c.rotate(ang, mx, my)
             val rr = tmpRF.apply { set(mx - r * 3, my - r, mx + r * 3, my + r) }
-            c.drawContinuousRect(rr, r, if (drag == 11 + k) hActive else hFill)
-            c.drawContinuousRect(rr, r, hRing)
+            c.drawContinuousRect(rr, r, if (drag == 11 + k) hActive else hDot)   // isian, tanpa cincin garis
             c.restore()
         }
         val rad = context.dp(10).toFloat()
         for (k in 0 until 4) {
+            // tanpa cincin garis: cakram putih + titik isian aksen di tengah
             c.drawCircle(px(k), py(k), rad, if (drag == 1 + k) hActive else hFill)
-            c.drawCircle(px(k), py(k), rad, hRing)
+            if (drag != 1 + k) c.drawCircle(px(k), py(k), rad * 0.55f, hDot)
         }
 
         // Lukis sensur hitam (blackout/redaksi)
@@ -408,8 +409,7 @@ class CropView(ctx: Context) : View(ctx) {
             c.drawBitmap(b, srcR, dstR, imgPaint)
             c.drawLine(lCx - 16, lCy, lCx + 16, lCy, hRing)
             c.drawLine(lCx, lCy - 16, lCx, lCy + 16, hRing)
-            c.restore()
-            c.drawCircle(lCx, lCy, size, hRing)
+            c.restore()   // tanpa lingkaran garis di tepi loupe — aturan desain
         }
     }
 

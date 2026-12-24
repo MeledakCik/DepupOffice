@@ -112,7 +112,7 @@ object ColorPicker {
         val hue = HueView(a, hsv)
         fun refresh(fromHex: Boolean) {
             val c = Color.HSVToColor(hsv)
-            preview.background = a.shape(c, 10, C.LINE, 1)
+            preview.background = a.shape(c, 10)   // warna asli, tanpa garis tepi
             if (!fromHex) { syncing = true; hexEt.setText(hex(c)); hexEt.setSelection(hexEt.text.length); syncing = false }
             sv.invalidate(); hue.invalidate()
         }
@@ -167,8 +167,12 @@ object ColorPicker {
             }
             canvas.drawContinuousRect(rect, r, p)
             val x = hsv[1] * width; val y = (1 - hsv[2]) * height
-            ring.color = Color.WHITE; canvas.drawCircle(x, y, r, ring)
-            ring.color = Color.BLACK; canvas.drawCircle(x, y, r + ring.strokeWidth, ring)
+            // penanda tanpa cincin garis: cakram hitam → putih → warna terpilih (isian bertumpuk)
+            val sw = ring.strokeWidth
+            ring.style = Paint.Style.FILL
+            ring.color = Color.BLACK; canvas.drawCircle(x, y, r + sw * 1.5f, ring)
+            ring.color = Color.WHITE; canvas.drawCircle(x, y, r + sw * 0.5f, ring)
+            ring.color = Color.HSVToColor(hsv); canvas.drawCircle(x, y, r - sw * 0.5f, ring)
         }
 
         @SuppressLint("ClickableViewAccessibility")
@@ -200,8 +204,10 @@ object ColorPicker {
             }
             canvas.drawContinuousRect(rect, r, p)
             val y = hsv[0] / 360f * height
+            // penanda tanpa garis tepi: pil isian putih tipis melintang
+            mark.style = Paint.Style.FILL
             mark.color = Color.WHITE
-            canvas.drawContinuousRect(-2f, y - r / 2, width + 2f, y + r / 2, r / 2, mark)
+            canvas.drawContinuousRect(-2f, y - r / 4, width + 2f, y + r / 4, r / 4, mark)
         }
 
         @SuppressLint("ClickableViewAccessibility")

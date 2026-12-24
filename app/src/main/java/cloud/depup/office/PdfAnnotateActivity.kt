@@ -103,6 +103,7 @@ class MarkView(ctx: Context) : View(ctx) {
     private val hitR get() = dp(24).toFloat()
     private val hPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; style = Paint.Style.FILL; setShadowLayer(dp(2).toFloat(), 0f, dp(1).toFloat(), 0x55000000) }
     private val hStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = C.ACCENT; style = Paint.Style.STROKE; strokeWidth = dp(2).toFloat(); strokeCap = Paint.Cap.ROUND }
+    private val hDot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = C.ACCENT }
     private val delPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(220, 38, 38); style = Paint.Style.FILL }
     private val xPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; style = Paint.Style.STROKE; strokeWidth = dp(2).toFloat(); strokeCap = Paint.Cap.ROUND }
 
@@ -197,7 +198,8 @@ class MarkView(ctx: Context) : View(ctx) {
             }
             for (d in SIZE_HANDLES) hs[d]?.let { p ->
                 val rr = if (d == Drag.CORNER) handleR else handleR * 0.75f
-                c.drawCircle(p[0], p[1], rr, hPaint); c.drawCircle(p[0], p[1], rr, hStroke)
+                // tanpa cincin garis: cakram putih (berbayang) + titik isian aksen
+                c.drawCircle(p[0], p[1], rr, hPaint); c.drawCircle(p[0], p[1], rr * 0.5f, hDot)
             }
             hs[Drag.DELETE]?.let { p ->
                 c.drawCircle(p[0], p[1], handleR, delPaint)
@@ -459,8 +461,11 @@ class PdfAnnotateActivity : AppCompatActivity() {
                 val names = if (hl) hlNames else penNames
                 colors.forEachIndexed { i, c ->
                     val on = (if (hl) mv.hlColor else mv.penColor) == c
-                    val sw = View(this).apply {
-                        background = shape(c, 100, if (on) C.TEXT else C.LINE, if (on) 3 else 1)
+                    val sw = FrameLayout(this).apply {
+                        // tanpa cincin: warna asli utuh, yang terpilih diberi centang kontras
+                        background = shape(c, 100)
+                        if (on) addView(icon(R.drawable.ic_check, if (Color.luminance(c) > 0.5f) Color.BLACK else Color.WHITE, 18),
+                            FrameLayout.LayoutParams(dp(18), dp(18), android.view.Gravity.CENTER))
                         tappable("Warna ${names[i]}${if (on) ", terpilih" else ""}") {
                             val prev = if (hl) mv.hlColor else mv.penColor
                             if (hl) mv.hlColor = c else mv.penColor = c
@@ -487,7 +492,7 @@ class PdfAnnotateActivity : AppCompatActivity() {
                     val acts = hbox()
                     sigInks.forEachIndexed { i, c ->
                         acts.add(View(this).apply {
-                            background = shape(c, 100, C.LINE, 1)
+                            background = shape(c, 100)
                             tappable("Tinta ${sigInkNames[i]}") { s.bmp = PdfTools.recolor(s.bmp, c); dirty = true; mv.invalidate(); boing(0.7f) }
                             springPress(0.86f)
                         }, w = dp(32), h = dp(32), side = 5)
@@ -569,7 +574,7 @@ class PdfAnnotateActivity : AppCompatActivity() {
         val inks = hbox()
         sigInks.forEachIndexed { i, c ->
             inks.add(View(this).apply {
-                background = shape(c, 100, C.LINE, 1)
+                background = shape(c, 100)
                 tappable("Tinta ${sigInkNames[i]}") { pad.color = c }
             }, w = dp(32), h = dp(32), side = 5)
         }

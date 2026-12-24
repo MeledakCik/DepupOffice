@@ -202,11 +202,7 @@ class PillIndicator(private val host: View) {
         sheen.shader = LinearGradient(0f, r.top, 0f, r.centerY(),
             Color.argb((64 * lf).roundToInt(), 255, 255, 255), 0, Shader.TileMode.CLAMP)
         c.drawContinuousRect(r, rad, sheen)
-        // tepi kaca terang tiruan, tipis & lembut (bukan garis luar)
-        rim.strokeWidth = 1f * dp
-        rim.color = Color.argb((70 * lf).roundToInt(), 255, 255, 255)
-        tmp.set(r); tmp.inset(0.5f * dp, 0.5f * dp)
-        c.drawContinuousRect(tmp, rad, rim)
+        // tanpa tepi garis — aturan desain: bangun datar tanpa garis tepi; kilau di atas sudah memberi kesan kaca
     }
 
     /** Pindah ke [v]. Tanpa animasi bila [animate] false / belum ada posisi awal / animasi HP dimatikan. */

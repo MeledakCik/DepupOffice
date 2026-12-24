@@ -257,7 +257,7 @@ private fun AppCompatActivity.showPrintSheet(file: File, name: String, info: Pri
                 val frame = FrameLayout(this).apply { clipChildren = false; clipToPadding = false }
                 val iv = ImageView(this).apply {
                     scaleType = ImageView.ScaleType.FIT_CENTER
-                    background = shape(Color.WHITE, 8, C.LINE, 1)
+                    background = shape(Color.WHITE, 8)
                     elevation = dp(2).toFloat()
                     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 }
