@@ -64,6 +64,8 @@ class DocEditorActivity : AppCompatActivity() {
     override fun finish() { if (!Hero.close(this)) super.finish() }
 
     companion object {
+        /** Ukuran cepat gambar: bagian dari lebar area tulis. */
+        private val SIZES = listOf("Ukuran kecil (30%)" to 0.3f, "Ukuran sedang (50%)" to 0.5f, "Ukuran besar (75%)" to 0.75f, "Selebar halaman (100%)" to 1f)
         /** Jumlah baris tabel per potongan pembangunan bertahap. */
         private const val TABLE_CHUNK = 8
         /** Anggaran membangun tampilan maks. per frame (ms) di 60 Hz — sisa frame untuk ukur/gambar & masukan pengguna. */
@@ -193,9 +195,10 @@ class DocEditorActivity : AppCompatActivity() {
 
     private var onImgPickCb: ((Uri) -> Unit)? = null
     private val pickImage = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        // dibatalkan pun tujuannya dilupakan: "Gambar" berikutnya harus menyisipkan, bukan mengganti gambar lama
+        val cb = onImgPickCb
+        onImgPickCb = null
         if (uri != null) {
-            val cb = onImgPickCb
-            onImgPickCb = null
             if (cb != null) cb(uri) else insertImageFrom(uri)
         }
     }
@@ -1292,6 +1295,11 @@ class DocEditorActivity : AppCompatActivity() {
     }
     override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
         lastTouchAt = SystemClock.uptimeMillis()
+        // ketuk di luar gambar terpilih & menunya → pilihan dilepas
+        if (ev.actionMasked == android.view.MotionEvent.ACTION_DOWN) picked?.let { v ->
+            val r = android.graphics.Rect()
+            if (!(v.getGlobalVisibleRect(r) && r.contains(ev.rawX.toInt(), ev.rawY.toInt())) && !SelectionGlass.hit(ev.rawX, ev.rawY)) unpick()
+        }
         return super.dispatchTouchEvent(ev)
     }
 
@@ -1450,33 +1458,170 @@ class DocEditorActivity : AppCompatActivity() {
         val r = rows[p] ?: return
         r.images.removeAllViews()
         for (im in p.images) {
-            val iv = ImageView(this).apply {
-                adjustViewBounds = true
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                setBackgroundColor(0xFFF2F3F6.toInt())
-                setOnClickListener {
-                    sheetActions("Gambar", listOf("Hapus gambar ini" to { command { p.images.remove(im); renderParaImages(p) }; removedToast("Gambar") }))
-                }
-            }
             val room = roomFor(p).coerceAtLeast(1)
-            val wPx = if (im.cx > 0) min(room, ((im.cx / 12700f) * ptPx()).toInt()) else room / 2
-            val hPx = if (im.cx > 0 && im.cy > 0) (wPx * im.cy.toDouble() / im.cx).toInt() else wPx * 2 / 3
-            val gravity = when (doc.effPara(p.pf).align) { 1 -> Gravity.CENTER_HORIZONTAL; 2 -> Gravity.END; else -> Gravity.START }
-            r.images.gravity = gravity
-            r.images.add(iv, w = wPx, h = hPx, top = 2)
-            loadImage(im.rId, wPx) { bmp -> if (bmp != null) { iv.setImageBitmap(bmp); iv.background = null } }
+            val wPx = if (im.cx > 0) min(room, ((im.cx / 12700f) * ptPx()).toInt()).coerceAtLeast(1) else room / 2
+            val hPx = if (im.cx > 0 && im.cy > 0) (wPx * im.cy.toDouble() / im.cx).toInt().coerceAtLeast(1) else wPx * 2 / 3
+            val side = when (doc.effPara(p.pf).align) { 1 -> 1; 2 -> 2; else -> 0 }
+            r.images.gravity = when (side) { 1 -> Gravity.CENTER_HORIZONTAL; 2 -> Gravity.END; else -> Gravity.START }
+            val v = PicView(this).apply {
+                if (!im.editable) scaleType = ImageView.ScaleType.FIT_CENTER
+                resizable = im.editable; align = side; maxW = room
+                setBackgroundColor(0xFFF2F3F6.toInt())
+                contentDescription = "Gambar, ketuk untuk mengedit"
+                setOnClickListener { pick(this) { refItems(p, im, this) } }
+                onDrag = { on -> if (on) SelectionGlass.hide(this) else showPicMenu() }
+                onResize = { w, h, _ -> setRef(p, im, im.with(cx = (w / ptPx() * 12700f).toLong(), cy = (h / ptPx() * 12700f).toLong())) }
+            }
+            r.images.add(v, w = wPx, h = hPx, top = 2)
+            showPic(v, "${im.media?.let { "m${System.identityHashCode(it.bytes)}" } ?: im.rId}", wPx, im.crop) { im.media?.bytes ?: doc.imageBytes(im.rId) }
         }
     }
 
-    private fun loadImage(rId: String, targetW: Int, done: (Bitmap?) -> Unit) {
-        val key = "$rId@$targetW"
-        imgCache.get(key)?.let { done(it); return }
-        if (rId in imgFailed) { done(null); return }
+    /** Muat gambar di latar pada ukuran tampilnya, sudah dipotong menurut [crop]. */
+    private fun showPic(v: PicView, id: String, w: Int, crop: Crop, bytes: () -> ByteArray?) {
+        val key = "$id@$w@$crop"
+        imgCache.get(key)?.let { v.setImageBitmap(it); v.background = null; return }
+        if (id in imgFailed) return
         // Pool bersama (2–3 thread), bukan satu thread baru per gambar: dokumen bergambar banyak tidak membanjiri CPU/RAM.
         Perf.io.execute {
-            val bmp = try { doc.imageBytes(rId)?.let { decodeAny(it, targetW) } } catch (_: Throwable) { null }
-            runOnUiThread { if (bmp != null) imgCache.put(key, bmp) else imgFailed.add(rId); if (!isFinishing) done(bmp) }
+            val bmp = try { bytes()?.let { decodeAny(it, (w / crop.w).toInt().coerceIn(1, 3000)) }?.let { PicBake.cut(it, crop) } } catch (_: Throwable) { null }
+            runOnUiThread {
+                if (bmp != null) { imgCache.put(key, bmp); if (!isFinishing) { v.setImageBitmap(bmp); v.background = null } } else imgFailed.add(id)
+            }
         }
+    }
+
+    // ------------------------------- edit gambar: pilih, ukuran, potong, putar, ganti -------------------------------
+
+    private var picked: PicView? = null
+    private var pickedItems: (() -> List<SelectionGlass.Item>)? = null
+
+    private fun pick(v: PicView, items: () -> List<SelectionGlass.Item>) {
+        if (picked !== v) unpick()
+        clearSpan()
+        (getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)?.hideSoftInputFromWindow(v.windowToken, 0)
+        picked = v; pickedItems = items
+        v.picked = true
+        showPicMenu()
+    }
+
+    private fun showPicMenu() {
+        val v = picked ?: return
+        if (!v.isAttachedToWindow) { unpick(); return }
+        SelectionGlass.reshow = { showPicMenu() }
+        SelectionGlass.show(v, android.graphics.RectF(0f, 0f, v.width.toFloat(), v.height.toFloat()), pickedItems?.invoke().orEmpty())
+    }
+
+    private fun unpick() {
+        val v = picked ?: return
+        picked = null; pickedItems = null
+        v.picked = false
+        SelectionGlass.hide(v)
+    }
+
+    /** Sesudah diedit gambar yang sama tetap terpilih, jadi bisa langsung disesuaikan lagi. */
+    private fun repick(v: View?) { v?.post { if (v.isAttachedToWindow) v.performClick() } }
+
+    private fun setRef(p: EPara, old: ImgRef, new: ImgRef) {
+        val k = p.images.indexOf(old)
+        if (k < 0) return
+        // tidak pernah lebih lebar dari area tulis
+        val most = (roomFor(p) / ptPx() * 12700f).toLong().coerceAtLeast(1)
+        val fit = if (new.cx > most) new.with(cx = most, cy = (new.cy.toDouble() * most / new.cx).toLong()) else new
+        command { p.images[k] = fit; renderParaImages(p) }
+        repick(rows[p]?.images?.getChildAt(k))
+    }
+
+    private fun setImg(old: EImage, new: EImage, owner: Owner) {
+        val i = owner.list.indexOf(old)
+        if (i < 0) return
+        command {
+            owner.list[i] = new
+            owner.box.removeViewAt(i); owner.box.addView(blockView(new, owner), i)
+        }
+        repick((owner.box.getChildAt(i) as? android.view.ViewGroup)?.getChildAt(0))
+    }
+
+    /** Buka layar potong untuk gambar utuhnya; gambar besar didekode di latar. */
+    private fun startCrop(bytes: () -> ByteArray?, now: Crop, done: (Crop) -> Unit) = work("Membuka gambar…", {
+        val b = bytes() ?: error("Gambar tidak dapat dibaca")
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(b, 0, b.size, o)
+        val bmp = decodeAny(b, 1600) ?: error("Format gambar tidak didukung")
+        Triple(bmp, if (o.outWidth > 0) o.outWidth else bmp.width, if (o.outHeight > 0) o.outHeight else bmp.height)
+    }) { r -> r.onSuccess { (bmp, w, h) -> if (!isFinishing) cropPicture(bmp, w, h, now, done) }.onFailure { fail(it) } }
+
+    private fun bake(bytes: () -> ByteArray?, deg: Float, flipH: Boolean, flipV: Boolean, done: (PicMedia) -> Unit) = work("Mengolah gambar…", {
+        val b = bytes() ?: error("Gambar tidak dapat dibaca")
+        PicBake.turn(decodeAny(b, 2048) ?: error("Format gambar tidak didukung"), deg, flipH, flipV)
+    }) { r -> r.onSuccess { done(it) }.onFailure { fail(it) } }
+
+    private fun pickReplacement(done: (EImage) -> Unit) {
+        onImgPickCb = { uri ->
+            work("Menyiapkan gambar…", { prepareImage(Files.readOrNull(this@DocEditorActivity, uri) ?: error("Gambar tidak dapat dibaca")) }) { r ->
+                r.onSuccess { done(it) }.onFailure { fail(it) }
+            }
+        }
+        pickImage.launch("image/*")
+    }
+
+    private fun item(label: String, icon: Int, run: () -> Unit) = SelectionGlass.Item(label, { SelectionGlass.hide(); run() }, icon)
+
+    /** Menu gambar yang sudah ada di dokumen (termasuk yang disisipkan lalu disimpan). */
+    private fun refItems(p: EPara, im: ImgRef, v: PicView): List<SelectionGlass.Item> {
+        val bytes = { im.media?.bytes ?: doc.imageBytes(im.rId) }
+        val del = item("Hapus", R.drawable.ic_trash) { command { p.images.remove(im); renderParaImages(p) }; removedToast("Gambar") }
+        if (!im.editable) return listOf(del)
+        val out = ArrayList<SelectionGlass.Item>()
+        out.add(item("Potong", R.drawable.ic_crop) {
+            startCrop(bytes, im.crop) { c -> setRef(p, im, im.with(cx = (im.cx * (c.w / im.crop.w)).toLong(), cy = (im.cy * (c.h / im.crop.h)).toLong(), crop = c)) }
+        })
+        if (im.bakeable) {
+            out.add(item("Putar", R.drawable.ic_rotate) { bake(bytes, 90f, false, false) { m -> setRef(p, im, im.with(im.cy, im.cx, im.crop.turned(), m)) } })
+            out.add(item("Ganti", R.drawable.ic_image) {
+                pickReplacement { n -> setRef(p, im, im.with(cy = (im.cx.toDouble() * n.hPx / n.wPx.coerceAtLeast(1)).toLong(), crop = Crop.NONE, media = PicMedia(n.bytes, n.ext, n.wPx, n.hPx))) }
+            })
+        }
+        val full = (roomFor(p) / ptPx() * 12700f).toLong()
+        val more = ArrayList<Pair<String, () -> Unit>>()
+        for ((name, f) in SIZES) more.add(name to { val cx = (full * f).toLong(); setRef(p, im, im.with(cx = cx, cy = (im.cy.toDouble() * cx / im.cx).toLong())) })
+        if (im.bakeable) {
+            more.add("Balik mendatar" to { bake(bytes, 0f, true, false) { m -> setRef(p, im, im.with(crop = im.crop.flippedH(), media = m)) } })
+            more.add("Balik tegak" to { bake(bytes, 0f, false, true) { m -> setRef(p, im, im.with(crop = im.crop.flippedV(), media = m)) } })
+        }
+        if (!im.crop.none) more.add("Batalkan potongan" to { setRef(p, im, im.with((im.cx / im.crop.w).toLong(), (im.cy / im.crop.h).toLong(), Crop.NONE)) })
+        out.add(item("Lainnya", R.drawable.ic_more) { sheetActions("Gambar", more) })
+        out.add(del)
+        return out
+    }
+
+    /** Menu gambar yang baru disisipkan. */
+    private fun imgItems(img: EImage, owner: Owner): List<SelectionGlass.Item> {
+        val more = ArrayList<Pair<String, () -> Unit>>()
+        for ((name, f) in SIZES) more.add(name to { setImg(img, img.with(widthFrac = f), owner) })
+        for ((k, name) in listOf("Rata kiri", "Rata tengah", "Rata kanan").withIndex()) if (k != img.align) more.add(name to { setImg(img, img.with(align = k), owner) })
+        more.add("Balik mendatar" to { bake({ img.bytes }, 0f, true, false) { m -> setImg(img, img.with(crop = img.crop.flippedH(), media = m), owner) } })
+        more.add("Balik tegak" to { bake({ img.bytes }, 0f, false, true) { m -> setImg(img, img.with(crop = img.crop.flippedV(), media = m), owner) } })
+        if (!img.crop.none) more.add("Batalkan potongan" to { setImg(img, img.with(widthFrac = (img.widthFrac / img.crop.w).coerceAtMost(1f), crop = Crop.NONE), owner) })
+        if (img.stretch != 1f) more.add("Kembalikan proporsi asli" to { setImg(img, img.with(stretch = 1f), owner) })
+        more.add("Geser ke atas" to { moveImage(img, owner, -1) })
+        more.add("Geser ke bawah" to { moveImage(img, owner, +1) })
+        return listOf(
+            item("Potong", R.drawable.ic_crop) {
+                startCrop({ img.bytes }, img.crop) { c -> setImg(img, img.with(widthFrac = (img.widthFrac * c.w / img.crop.w).coerceIn(0.03f, 1f), crop = c), owner) }
+            },
+            item("Putar", R.drawable.ic_rotate) {
+                // lebar baru = tinggi lama, jadi ukurannya terasa sama; dibatasi selebar area tulis
+                bake({ img.bytes }, 90f, false, false) { m ->
+                    setImg(img, img.with(widthFrac = (img.widthFrac * img.ratio).coerceIn(0.03f, 1f), crop = img.crop.turned(), stretch = 1f / img.stretch, media = m), owner)
+                }
+            },
+            item("Ganti", R.drawable.ic_image) {
+                pickReplacement { n -> setImg(img, img.with(crop = Crop.NONE, stretch = 1f, media = PicMedia(n.bytes, n.ext, n.wPx, n.hPx)), owner) }
+            },
+            item("Lainnya", R.drawable.ic_more) { sheetActions("Gambar", more) },
+            item("Hapus", R.drawable.ic_trash) { command { removeBlock(img, owner) }; removedToast("Gambar") }
+        )
     }
 
     /**
@@ -1517,32 +1662,25 @@ class DocEditorActivity : AppCompatActivity() {
     } catch (_: Throwable) { null }
 
     private fun newImageView(img: EImage, owner: Owner): View {
-        val box = LinearLayout(this).apply { gravity = Gravity.CENTER_HORIZONTAL; setPadding(0, dp(4), 0, dp(4)) }
-        val iv = ImageView(this).apply {
-            adjustViewBounds = true
+        val box = LinearLayout(this).apply {
+            gravity = when (img.align) { 0 -> Gravity.START; 2 -> Gravity.END; else -> Gravity.CENTER_HORIZONTAL }
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        val w = (innerWidth() * img.widthFrac).toInt().coerceAtLeast(1)
+        val v = PicView(this).apply {
+            align = img.align; maxW = innerWidth()
             setBackgroundColor(0xFFF2F3F6.toInt())
-            setOnClickListener {
-                sheetActions("Gambar", listOf(
-                    "Ukuran kecil (30%)" to { command { img.widthFrac = 0.3f; rerenderBlock(img) } },
-                    "Ukuran sedang (50%)" to { command { img.widthFrac = 0.5f; rerenderBlock(img) } },
-                    "Ukuran besar (75%)" to { command { img.widthFrac = 0.75f; rerenderBlock(img) } },
-                    "Selebar halaman (100%)" to { command { img.widthFrac = 1f; rerenderBlock(img) } },
-                    "Geser ke atas" to { moveImage(img, owner, -1) },
-                    "Geser ke bawah" to { moveImage(img, owner, +1) },
-                    "Hapus gambar" to { command { removeBlock(img, owner) }; removedToast("Gambar") }
-                ))
+            contentDescription = "Gambar, ketuk untuk mengedit"
+            setOnClickListener { pick(this) { imgItems(img, owner) } }
+            onDrag = { on -> if (on) SelectionGlass.hide(this) else showPicMenu() }
+            onResize = { nw, nh, side ->
+                val natural = img.ratio / img.stretch
+                val st = if (side) (nh.toFloat() / nw / natural).let { if (kotlin.math.abs(it - 1f) < 0.02f) 1f else it } else img.stretch
+                setImg(img, img.with(widthFrac = (nw.toFloat() / innerWidth()).coerceIn(0.03f, 1f), stretch = st), owner)
             }
         }
-        val w = (innerWidth() * img.widthFrac).toInt()
-        box.add(iv, w = w, h = (w * img.hPx.toDouble() / img.wPx.coerceAtLeast(1)).toInt())
-        // didekode di latar (dulu di thread UI saat membangun tampilan: foto besar = layar tersendat)
-        val key = "blk${System.identityHashCode(img.bytes)}@$w"
-        val hit = imgCache.get(key)
-        if (hit != null) { iv.setImageBitmap(hit); iv.background = null }
-        else Perf.io.execute {
-            val bmp = try { decodeAny(img.bytes, w) } catch (_: Throwable) { null }
-            runOnUiThread { if (bmp != null) { imgCache.put(key, bmp); if (!isFinishing) { iv.setImageBitmap(bmp); iv.background = null } } }
-        }
+        box.add(v, w = w, h = (w * img.ratio).toInt().coerceAtLeast(1))
+        showPic(v, "blk${System.identityHashCode(img.bytes)}", w, img.crop) { img.bytes }
         return box
     }
 
@@ -1991,6 +2129,7 @@ class DocEditorActivity : AppCompatActivity() {
 
     /** Jalankan perubahan sebagai satu langkah yang bisa diurungkan. */
     private fun command(block: () -> Unit) {
+        unpick()
         if (!keepSpan) clearSpan()
         ensureRendered()
         typing = false
@@ -2019,6 +2158,7 @@ class DocEditorActivity : AppCompatActivity() {
     private fun scheduleStatus() { handler.removeCallbacks(statusTick); handler.postDelayed(statusTick, 500) }
 
     private fun restore(s: Snap) {
+        unpick()
         clearSpan()
         if (restoreInPlace(s)) return
         doc.body.clear(); doc.body.addAll(s.body.map { it.deepCopy() }); doc.page = s.page
@@ -2764,17 +2904,31 @@ class DocEditorActivity : AppCompatActivity() {
         }
     }
 
+    /** Putaran/pantulan menurut EXIF; null = sudah tegak. */
+    private fun exifTurn(b: ByteArray): android.graphics.Matrix? {
+        val m = android.graphics.Matrix()
+        when (try { androidx.exifinterface.media.ExifInterface(java.io.ByteArrayInputStream(b)).getAttributeInt(androidx.exifinterface.media.ExifInterface.TAG_ORIENTATION, 1) } catch (_: Throwable) { 1 }) {
+            2 -> m.postScale(-1f, 1f); 3 -> m.postRotate(180f); 4 -> m.postScale(1f, -1f)
+            5 -> { m.postRotate(90f); m.postScale(-1f, 1f) }; 6 -> m.postRotate(90f)
+            7 -> { m.postRotate(-90f); m.postScale(-1f, 1f) }; 8 -> m.postRotate(-90f)
+            else -> return null
+        }
+        return m
+    }
+
     /** Perkecil gambar besar agar dokumen tetap ringan; PNG transparan dipertahankan. */
     private fun prepareImage(bytes: ByteArray): EImage {
         val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
         if (o.outWidth <= 0) error("Format gambar tidak didukung")
         val isPng = o.outMimeType == "image/png"
-        if (o.outWidth <= 1600 && (o.outMimeType == "image/jpeg" || isPng) && bytes.size < 1_500_000)
+        val turn = exifTurn(bytes)   // foto kamera: arah disimpan di EXIF, yang diabaikan Word & editor
+        if (turn == null && o.outWidth <= 1600 && (o.outMimeType == "image/jpeg" || isPng) && bytes.size < 1_500_000)
             return EImage(bytes, if (isPng) "png" else "jpeg", o.outWidth, o.outHeight, 0.6f)
         var s = 1
         while (o.outWidth / (s * 2) >= 1600) s *= 2
         var bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = s }) ?: error("Gambar rusak")
+        if (turn != null) bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, turn, true)
         if (bmp.width > 1600) bmp = Bitmap.createScaledBitmap(bmp, 1600, (bmp.height * 1600.0 / bmp.width).toInt(), true)
         val out = ByteArrayOutputStream()
         if (isPng) bmp.compress(Bitmap.CompressFormat.PNG, 100, out) else bmp.compress(Bitmap.CompressFormat.JPEG, 88, out)
