@@ -62,6 +62,32 @@ class DocxPictureTest {
         assertTrue(x.indexOf("<a:blip") < x.indexOf("<a:srcRect") && x.indexOf("<a:srcRect") < x.indexOf("<a:stretch"))
     }
 
+    private val framed = PicStyle(PicStyle.ROUND, 0.25f, 3f, 0x1F5EFF, true, 0.6f)
+
+    @Test fun frameAndAltTextSurviveSaveForNewPicture() {
+        val f = tmp(); val w = DocxWriter(f); w.beginPage(); w.finish()
+        val d = DocxDocument.open(f)!!
+        d.body.add(EImage(original, "png", 400, 200, style = framed, alt = "Foto \"tim\" & ketua"))
+        val im = para(d.saved().second).images.single()
+        assertEquals(framed, im.style); assertEquals("Foto \"tim\" & ketua", im.alt)
+    }
+
+    @Test fun frameIsAddedChangedAndRemovedOnExistingPicture() {
+        var d = inserted().second
+        fun set(s: PicStyle): String { para(d).images.let { it[0] = it[0].with(style = s) }; val (f, n) = d.saved(); d = n; assertEquals(s, para(n).images.single().style); return xml(f) }
+        val x = set(framed)
+        // urutan skema: geometri → garis → efek; tiap elemen tepat satu
+        val order = listOf("<a:prstGeom", "<a:ln ", "<a:effectLst>", "</pic:spPr>").map { x.indexOf(it) }
+        assertEquals(order.sorted(), order); assertTrue(order.all { it > 0 })
+        assertTrue(x.indexOf("<wp:extent ") < x.indexOf("<wp:effectExtent ") && x.indexOf("<wp:effectExtent ") < x.indexOf("<wp:docPr "))
+        val y = set(PicStyle(PicStyle.OVAL, lineW = 1.5f, lineColor = 0xE5484D))
+        for (e in listOf("<a:prstGeom", "<a:ln ", "<wp:effectExtent ")) assertEquals(e, 1, y.split(e).size - 1)
+        assertTrue("alphaModFix" !in y && "outerShdw" !in y)
+        assertEquals(0.1f, para(d).images.single().crop.l, 1e-4f)      // potongan tidak ikut berubah
+        set(PicStyle.NONE)
+        set(framed)                                                    // bisa dipasang lagi
+    }
+
     @Test fun replacedPictureIsWrittenAndUntouchedOneIsNot() {
         val (f0, d) = inserted()
         assertEquals(xml(f0), xml(d.saved().first))      // tidak diubah → XML sama persis
