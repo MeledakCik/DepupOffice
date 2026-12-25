@@ -143,11 +143,13 @@ internal class SheetArt(private val ctx: Context, private val src: File, private
     private fun bitmap(p: Scene.Picture, unit: Float): Bitmap? {
         val cut = p.cut; val full = (p.r - p.l) / (if (cut == null) 1.0 else max(0.05, 1 - cut[0] - cut[2])) * unit / coarse
         val need = if (full <= 256) 256 else if (full <= 512) 512 else if (full <= 1024) 1024 else 2048
-        val k = pics.get(p.media)
+        val k = pics.get(p.media); wanted[p.media] = android.os.SystemClock.uptimeMillis()
         if ((k == null || k.px < need) && p.media !in waiting && p.media !in broken) {
             waiting.add(p.media)
             val m = p.media
             later {
+                // digulir cepat melewati puluhan foto: yang sudah lewat dari layar tidak didekode, yang tampak didahulukan
+                if (android.os.SystemClock.uptimeMillis() - (wanted[m] ?: 0L) > 500) { main.post { waiting.remove(m); if (!closed) changed() }; return@later }
                 val b = try { pkg?.open(m)?.use { it.readBytes() }?.let { OfficeBitmap.decode(it, need) } } catch (_: OutOfMemoryError) { null } catch (_: Exception) { null }
                 main.post {
                     waiting.remove(m); if (closed) return@post
@@ -168,6 +170,8 @@ internal class SheetArt(private val ctx: Context, private val src: File, private
     /** Ada gambar yang sedang memudar masuk di frame ini. */
     private var fading = false
     private var fades = false
+    /** Kapan tiap gambar terakhir digambar di layar. */
+    private val wanted = java.util.concurrent.ConcurrentHashMap<String, Long>()
     /** Kapan tiap gambar terakhir didekode. */
     private val lost = HashMap<String, Long>()
 

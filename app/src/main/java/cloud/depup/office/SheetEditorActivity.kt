@@ -1515,7 +1515,7 @@ class SheetEditorActivity : AppCompatActivity() {
         grid.layer?.pick(null, false)
         if (at != cur) switchSheet(at, if (at > cur) 1 else -1)
         setActive(rg.top.coerceAtMost(sh.rows.size - 1), rg.left.coerceAtMost(sh.cols - 1)); selR = rg.bottom; selC = rg.right
-        syncFormulaBar(); grid.ensureVisible(rg.bottom.coerceAtMost(sh.rows.size - 1), rg.right.coerceAtMost(sh.cols - 1)); grid.ensureVisible(activeRow, activeCol)
+        syncFormulaBar(); grid.invalidate(); grid.reveal(sh.colW.pos(rg.left), sh.rowH.pos(rg.top), sh.colW.pos(rg.right + 1), sh.rowH.pos(rg.bottom + 1))
         grid.pulseActive(0.9f); refreshRibbon(); updateStatus()
     }
 
