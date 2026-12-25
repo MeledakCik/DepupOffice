@@ -79,6 +79,11 @@ class SheetEditorActivity : AppCompatActivity() {
     private val engine = BookEngine({ sheets }, { currentCurrency }, { origin?.names.orEmpty() }, { origin?.date1904 == true })
     private val shown = HashMap<Long, String>()
 
+    /** Gambar, grafik, dan bentuk dari berkas aslinya; null = buku kerja tanpa objek. */
+    private var art: SheetArt? = null
+    private var showArt = true
+    private var noteCard: SheetNoteCard? = null
+
     private var currentGridlines = true
     private var currentCurrency = "Rp"
     private var currentSeparator = ","
@@ -483,7 +488,7 @@ class SheetEditorActivity : AppCompatActivity() {
         }
         grid = SheetGridView(this, gridSource)
         @Suppress("ClickableViewAccessibility")
-        grid.setOnTouchListener { _, e -> if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN) dismissEditMenu(); false }
+        grid.setOnTouchListener { _, e -> if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN) { dismissEditMenu(); noteCard?.hide() }; false }
         cardGrid.addView(grid, FrameLayout.LayoutParams(MATCH, WRAP))
         cardGrid.addView(zoomBar(), FrameLayout.LayoutParams(WRAP, WRAP, Gravity.BOTTOM or Gravity.END).apply {
             bottomMargin = dp(60); marginEnd = dp(10)   // di atas kapsul ringkasan seleksi
@@ -528,6 +533,8 @@ class SheetEditorActivity : AppCompatActivity() {
 
         setContentView(Glass.scaffold(root))
         uiBuilt = true
+        noteCard = SheetNoteCard(contentFrame)
+        attachArt()
         updateSheetBar()
         selectCell(0, 0, false)
         renderGrid()
@@ -565,6 +572,7 @@ class SheetEditorActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        if (::grid.isInitialized) { grid.layer?.release(); grid.layer = null }
         SheetDrafts.markLive(draftId, false)
         if (isFinishing) SheetDrafts.clear(this, draftId)
         if (::topBarV.isInitialized) try { window.decorView.viewTreeObserver.removeOnGlobalLayoutListener(imeWatch) } catch (_: Exception) {}
@@ -613,11 +621,13 @@ class SheetEditorActivity : AppCompatActivity() {
                     1 -> VoiceReaderManager.showVoiceReaderDialog(this@SheetEditorActivity, title, getReadableGridText())
                     2 -> {
                         commitTyping()
-                        val g = printGrid(sh, if (sheets.size > 1) sh.name else title)
-                        val out = PrintKit.newFile(this@SheetEditorActivity, "tabel")
-                        val lines = currentGridlines
-                        work("Menyiapkan tabel…", { SheetPrint.pdf(title, listOf(g), out, lines) }) { r ->
-                            if (r.isSuccess) printSheet(out, title) else { out.delete(); toast("Tabel tidak bisa disiapkan untuk dicetak") }
+                        whenArtReady {
+                            val g = printGrid(sh, if (sheets.size > 1) sh.name else title)
+                            val out = PrintKit.newFile(this@SheetEditorActivity, "tabel")
+                            val lines = currentGridlines
+                            work("Menyiapkan tabel…", { printPdf(title, listOf(g), out, lines) }) { r ->
+                                if (r.isSuccess) printSheet(out, title) else { out.delete(); toast("Tabel tidak bisa disiapkan untuk dicetak") }
+                            }
                         }
                     }
                     3 -> showGoTo()
@@ -1018,6 +1028,10 @@ class SheetEditorActivity : AppCompatActivity() {
                     SheetSettings.setShowGridlines(this, currentGridlines)
                     buildTools(); refreshCells()
                 }
+                if (art != null) tool(if (showArt) "Gambar & grafik: Ya" else "Gambar & grafik: Tidak", R.drawable.ic_image) {
+                    showArt = !showArt; grid.layer?.shown = showArt; dismissEditMenu()
+                    buildTools()
+                }
                 tool("Mode Dokumen", R.drawable.ic_doc) { setDocMode(true) }
             }
         }
@@ -1071,7 +1085,7 @@ class SheetEditorActivity : AppCompatActivity() {
     private fun setDocMode(on: Boolean) {
         if (on == docMode || !uiReady()) return
         commitTyping()
-        dismissEditMenu(false)
+        dismissEditMenu(false); noteCard?.hide()
         docMode = on
         (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(formulaEt.windowToken, 0)
         formulaEt.clearFocus()
@@ -1088,7 +1102,7 @@ class SheetEditorActivity : AppCompatActivity() {
         showStatus(null)
         val title = sheetTitleEt.text.toString().ifBlank { "Spreadsheet" }
         val lines = currentGridlines
-        val key = (fingerprint() * 31 + title.hashCode()) * 31 + (if (lines) 1 else 0)
+        val key = (fingerprint() * 31 + title.hashCode()) * 31 + (if (lines) 1 else 0) + (if (showArt) 2 else 0) + (if (art?.loaded == true) 4 else 0)
         val ready = docCache?.takeIf { it.first == key }?.second
         if (ready != null) { showDoc(ready, sheetPane); return }
         val grids = shownSheets().map { printGrid(it, if (sheets.size == 1) title else it.name) }
@@ -1096,7 +1110,7 @@ class SheetEditorActivity : AppCompatActivity() {
         val slow = Runnable { if (docMode && job == docJob) { docLoading.alpha = 0f; docLoading.visibility = View.VISIBLE; docLoading.animate().alpha(1f).setDuration(Motion.FAST).start() } }
         contentFrame.postDelayed(slow, 250)
         Thread {
-            val r = runCatching { SheetPrint.Renderer(title, grids, lines) }
+            val r = runCatching { SheetPrint.Renderer(title, grids, lines, { c, sc, r -> art?.paint(c, sc, r, docView.pxPerUnit(r.width() / sc.w.toFloat())) }) }
             runOnUiThread {
                 contentFrame.removeCallbacks(slow)
                 if (isFinishing || isDestroyed || job != docJob || !docMode) return@runOnUiThread
@@ -1182,7 +1196,7 @@ class SheetEditorActivity : AppCompatActivity() {
     // ================= NILAI & TAMPILAN SEL =================
 
     /** Isi berubah: semua nilai terhitung dibuang. */
-    private fun invalidateValues() { engine.clear(); shown.clear() }
+    private fun invalidateValues() { engine.clear(); shown.clear(); art?.stale() }
 
     private fun key(r: Int, c: Int): Long = (r.toLong() shl 32) or (c.toLong() and 0xFFFFFFFFL)
 
@@ -1256,6 +1270,7 @@ class SheetEditorActivity : AppCompatActivity() {
         if (scroll) grid.ensureVisible(activeRow, activeCol)
         if (pr != r || pc != c) grid.pulseActive(0.92f)
         refreshRibbon(); updateStatus()
+        if (pr != r || pc != c) showNote()
     }
 
     // --- menyisipkan rujukan saat mengetik rumus ---
@@ -1302,6 +1317,7 @@ class SheetEditorActivity : AppCompatActivity() {
             if (kind == SheetGridView.KIND_CELLS && ar == r && ac == c && !menu) grid.pulseActive(0.92f)
             // menu aksi: seleksi dengan tekan lama, kolom/baris utuh, atau ketuk lagi sel yang sudah aktif
             if (menu || kind != SheetGridView.KIND_CELLS || wasSingleSame) showSelectionMenu()
+            if (kind == SheetGridView.KIND_CELLS && ar == r && ac == c && !menu) showNote()
         }
     }
 
@@ -1399,6 +1415,7 @@ class SheetEditorActivity : AppCompatActivity() {
         selR = selR.coerceIn(0, (sh.rows.size - 1).coerceAtLeast(0))
         selC = selC.coerceIn(0, (sh.cols - 1).coerceAtLeast(0))
         grid.structureChanged()
+        grid.layer?.refresh()
         grid.ensureVisible(activeRow, activeCol, animate = false)
         syncFormulaBar(); refreshRibbon(); updateStatus()
     }
@@ -1408,6 +1425,148 @@ class SheetEditorActivity : AppCompatActivity() {
         invalidateValues()
         if (::grid.isInitialized) grid.invalidate()
         updateStatus()
+    }
+
+    // ================= GAMBAR, GRAFIK, BENTUK =================
+
+    /** Muat isi yang melayang di atas sel dari salinan berkas aslinya (di latar). */
+    private fun attachArt() {
+        val book = origin ?: return; val objects = sheets.flatMap { it.objects }; if (objects.isEmpty()) return
+        val was = book.sheets.mapNotNull { it.origin }
+        val a = SheetArt(this, SheetDrafts.source(this, draftId), { SheetFeed(sheets, was, book.defs, engine, currentCurrency) }) { if (::grid.isInitialized) { grid.invalidate(); if (docMode) docView.invalidate() } }
+        art = a; a.load(objects)
+        grid.layer = SheetObjectLayer(this, grid, a, object : SheetObjectLayer.Host {
+            override fun sheet() = sh
+            override fun picked(o: SheetObject?, menu: Boolean) {
+                noteCard?.hide()
+                if (o == null) { dismissEditMenu(); updateStatus(); return }
+                commitTyping(); if (menu) showObjectMenu(o) else dismissEditMenu()
+                showStatus(null)
+            }
+            override fun placed(was: SheetObject, now: SheetObject) = placeObject(was, now)
+            override fun trail(text: String?) = showStatus(text)
+            override fun sources(o: SheetObject) = chartSources(o).filter { it.second.first === sh }.map { it.first to it.second.second }
+        })
+    }
+
+    private fun chartSources(o: SheetObject): List<Pair<Int, Pair<SheetData, CellRange>>> {
+        val spec = art?.item(o)?.chart ?: return emptyList(); val book = origin ?: return emptyList()
+        val feed = SheetFeed(sheets, book.sheets.mapNotNull { it.origin }, book.defs, engine, currentCurrency)
+        return spec.refs.flatMap { (kind, f) -> feed.areas(f).orEmpty().map { kind to it } }
+    }
+
+    private fun objectWord(o: SheetObject) = when (o.kind) { SheetObject.CHART -> "grafik"; SheetObject.IMAGE -> "gambar"; else -> if (o.text.isNotEmpty()) "kotak teks" else "bentuk" }
+
+    /** Letak/ukuran baru: satu langkah Urungkan; lembar diperpanjang bila objek ditaruh di luar isinya. */
+    private fun placeObject(was: SheetObject, now: SheetObject) {
+        val s = sh; val key = SheetArt.key(was)
+        fun put(o: SheetObject) { s.objects = s.objects.map { if (SheetArt.key(it) == key) o else it } }
+        put(was)
+        val moved = kotlin.math.abs(was.box(s).let { it[2] - it[0] } - now.box(s).let { it[2] - it[0] }) < 1 && kotlin.math.abs(was.box(s).let { it[3] - it[1] } - now.box(s).let { it[3] - it[1] }) < 1
+        commitTyping()
+        val before = StructState(s, false)
+        put(now); val e = now.box(s); val lastR = s.rowH.indexAt(e[3]); val lastC = s.colW.indexAt(e[2])
+        if (lastC >= s.cols) s.cols = lastC + 1
+        while (s.rows.size <= lastR) s.rows.add(mutableListOf())
+        val after = StructState(s, false)
+        undo.push(UndoStack.Edit((if (moved) "Pindahkan " else "Ubah ukuran ") + objectWord(was), { before.apply(s); afterObject(s, key); grid.layer?.glide(now) }, { after.apply(s); afterObject(s, key); grid.layer?.glide(was) }))
+        grid.structureChanged()
+    }
+
+    /** Setelah Urungkan/Ulangi pada objek: lembarnya dibuka dan objeknya digulir sampai tampak (sel aktif tidak ikut). */
+    private fun afterObject(s: SheetData, key: String) {
+        val i = sheets.indexOf(s); if (i >= 0 && i != cur) { cur = i; activeRow = 0; activeCol = 0; selR = 0; selC = 0; updateSheetBar(); renderGrid() }
+        invalidateValues(); grid.structureChanged(); grid.layer?.refresh(); updateStatus()
+        s.objects.firstOrNull { !it.gone && SheetArt.key(it) == key }?.box(s)?.let { grid.reveal(it[0], it[1], it[2], it[3]) }
+    }
+
+    private fun showObjectMenu(o: SheetObject) {
+        val layer = grid.layer ?: return; val box = android.graphics.RectF(); if (!layer.frame(box)) return
+        fun act(f: () -> Unit) = { dismissEditMenu(true); f() }
+        val it = art?.item(o); val items = ArrayList<SelectionGlass.Item>()
+        if (it?.chart != null || o.kind == SheetObject.IMAGE) items.add(SelectionGlass.Item("Perbesar", act { enlarge(o) }, R.drawable.ic_full))
+        if (it?.chart != null && chartSources(o).isNotEmpty()) items.add(SelectionGlass.Item("Lihat data", act { gotoSource(o) }, R.drawable.ic_grid))
+        if (o.text.isNotBlank()) items.add(SelectionGlass.Item("Salin teks", act { copyText(o.text) }, R.drawable.ic_copy))
+        if (it?.chart != null || it?.anchor != null) items.add(SelectionGlass.Item("Bagikan", act { shareObject(o) }, R.drawable.ic_share))
+        items.add(SelectionGlass.Item("Hapus", act { deleteObject(o) }, R.drawable.ic_trash))
+        // objek lebih besar dari layar: menunya tetap di bagian yang tampak
+        if (!box.intersect(grid.headLeft, grid.headTop, grid.width.toFloat(), grid.height.toFloat())) return
+        editMenuShown = true
+        SelectionGlass.show(grid, box, items)
+    }
+
+    private fun copyText(t: String) {
+        (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("Teks", t)); toast("Teks disalin")
+    }
+
+    private fun deleteObject(o: SheetObject) {
+        val s = sh; val key = SheetArt.key(o); val word = objectWord(o)
+        fun flag(gone: Boolean) { s.objects = s.objects.map { if (SheetArt.key(it) == key) it.copy(gone = gone) else it } }
+        grid.layer?.pick(null, false); flag(true); haptic(grid)
+        undo.push(UndoStack.Edit("Hapus $word", { flag(false); afterObject(s, key) }, { flag(true); afterObject(s, key) }))
+        grid.invalidate(); updateStatus()
+        toast(word.replaceFirstChar { it.uppercase() } + " dihapus. Bisa diurungkan.")
+    }
+
+    /** Lompat ke sel sumber grafik dan memilihnya. */
+    private fun gotoSource(o: SheetObject) {
+        val (s, rg) = chartSources(o).let { l -> l.firstOrNull { it.first == ChartSpec.VALUES } ?: l.firstOrNull() }?.second ?: return
+        val at = sheets.indexOf(s); if (at < 0) return
+        grid.layer?.pick(null, false)
+        if (at != cur) switchSheet(at, if (at > cur) 1 else -1)
+        setActive(rg.top.coerceAtMost(sh.rows.size - 1), rg.left.coerceAtMost(sh.cols - 1)); selR = rg.bottom; selC = rg.right
+        syncFormulaBar(); grid.ensureVisible(rg.bottom.coerceAtMost(sh.rows.size - 1), rg.right.coerceAtMost(sh.cols - 1)); grid.ensureVisible(activeRow, activeCol)
+        grid.pulseActive(0.9f); refreshRibbon(); updateStatus()
+    }
+
+    /** Grafik/gambar selebar layar; grafik bisa disentuh untuk membaca nilainya. */
+    private fun enlarge(o: SheetObject) {
+        val a = art ?: return; val it = a.item(o) ?: return; val d = a.data(o)
+        val b = o.box(sh); val ratio = ((b[2] - b[0]) / (b[3] - b[1]).coerceAtLeast(1.0)).coerceIn(0.4, 4.0)
+        sheet { body, dismiss ->
+            val chart = it.chart
+            sheetHeader(body, if (chart != null) R.drawable.ic_chart else R.drawable.ic_image, C.TEAL, C.TEAL_BG, (if (chart != null) d?.title else o.alt)?.ifBlank { null } ?: o.name.ifEmpty { "Gambar" }, chart?.kindName ?: sh.name, dismiss)
+            val pad = vbox().apply { setPadding(dp(16), dp(4), dp(16), dp(20)) }
+            if (chart != null && d != null) {
+                val (row, say) = chartReadout()
+                val frame = FrameLayout(this).apply { background = shape(0xFFFFFFFF.toInt(), 16); clipToOutline = true; outlineProvider = android.view.ViewOutlineProvider.BACKGROUND; addView(ChartView(this@SheetEditorActivity, chart, d, ratio, say), FrameLayout.LayoutParams(MATCH, WRAP)) }
+                pad.add(frame); pad.add(row, top = 10)
+                if (chartSources(o).isNotEmpty()) pad.add(btn("Lihat data di sheet", true, C.TEAL, R.drawable.ic_grid) { dismiss(); gotoSource(o) }, top = 12)
+            } else a.scene(o, b[2] - b[0], b[3] - b[1])?.let { sc ->
+                val v = android.widget.ImageView(this).apply { adjustViewBounds = true; maxHeight = resources.displayMetrics.heightPixels * 6 / 10; contentDescription = o.alt.ifEmpty { o.name }; background = shape(0xFFFFFFFF.toInt(), 16); clipToOutline = true; outlineProvider = android.view.ViewOutlineProvider.BACKGROUND; minimumHeight = dp(120) }
+                pad.add(v)
+                Perf.io.execute { val bmp = runCatching { drawObject(sc, 1600) }.getOrNull(); runOnUiThread { if (!isFinishing && bmp != null) { v.setImageBitmap(bmp); if (Motion.on()) { v.alpha = 0f; v.animate().alpha(1f).setDuration(Motion.MED).start() } } } }
+            }
+            pad.add(btn("Bagikan sebagai gambar", false, C.ACCENT, R.drawable.ic_share) { dismiss(); shareObject(o) }, top = 8)
+            body.add(pad)
+        }
+    }
+
+    /** Vektor/gambar → bitmap selebar kira-kira [px] (di latar). */
+    private fun drawObject(sc: Scene, px: Int): android.graphics.Bitmap =
+        XlsxPackage(SheetDrafts.source(this, draftId)).use { pk -> val k = (px / sc.w).coerceIn(1.0, 4.0); SheetArtImage.render(this, sc, k.toFloat(), SheetArtImage.loader(pk, k)) }
+
+    private fun shareObject(o: SheetObject) {
+        val b = o.box(sh); val sc = art?.scene(o, b[2] - b[0], b[3] - b[1]) ?: return
+        val name = (art?.data(o)?.title ?: o.alt.ifEmpty { o.name }).ifBlank { objectWord(o) }
+        work("Menyiapkan gambar…", {
+            val out = Files.namedOut(this, Files.baseName(name).take(60).ifBlank { "Gambar" }, "png"); val bmp = drawObject(sc, 1600)
+            java.io.FileOutputStream(out).use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }; bmp.recycle(); out
+        }) { r -> r.onSuccess { Files.share(this, Files.uriFor(this, it), "image/png", false) }.onFailure { fail(it) } }
+    }
+
+    /** Komentar sel aktif tampil di dekat selnya. */
+    private fun showNote() {
+        noteCard?.hide()
+        if (docMode || !::grid.isInitialized) return
+        val r = activeRow; val c = activeCol; if (!selRange().let { it.isSingle || sh.mergeAt(r, c) != null }) return
+        val n = sh.noteAt(r, c) ?: return
+        grid.postDelayed({
+            if (isFinishing || activeRow != r || activeCol != c || docMode || !grid.isAttachedToWindow) return@postDelayed
+            val m = sh.mergeAt(r, c); val rf = android.graphics.RectF(); grid.cellsRect(m ?: CellRange(r, c, r, c), rf)
+            val a = IntArray(2); val h = IntArray(2); grid.getLocationInWindow(a); contentFrame.getLocationInWindow(h); rf.offset((a[0] - h[0]).toFloat(), (a[1] - h[1]).toFloat())
+            noteCard?.show(n, rf)
+        }, 280L)
     }
 
     // ================= URUNGKAN / ULANGI =================
@@ -2271,8 +2430,33 @@ class SheetEditorActivity : AppCompatActivity() {
         // skala lebar = skala huruf (sel 12 sp di layar → 9 pt di halaman): isi yang muat di layar juga muat dicetak
         val widths = FloatArray(s.cols) { c -> s.colW.size(c) * 0.75f }
         val hidden = s.rowH.sizes.filter { it.value <= 0f }.keys
-        return SheetLayout.Grid(name, rows, widths, hidden, ArrayList(s.merges))
+        return SheetLayout.Grid(name, rows, widths, hidden, ArrayList(s.merges)).also { it.figures = figures(s) }
     }
+
+    /** Gambar & grafik lembar untuk halaman cetak, urut baca; yang disembunyikan lewat Tampilan tidak ikut. */
+    private fun figures(s: SheetData): List<SheetLayout.Figure> {
+        val a = art ?: return emptyList(); if (!showArt) return emptyList()
+        return s.objects.filter { !it.gone }.map { it to it.box(s) }.filter { (_, b) -> b[2] - b[0] >= 4 || b[3] - b[1] >= 4 }.sortedWith(compareBy({ (it.second[1] / 60).toInt() }, { it.second[0] })).mapNotNull { (o, b) ->
+            val w = maxOf(1.0, b[2] - b[0]); val h = maxOf(1.0, b[3] - b[1])
+            a.scene(o, w, h)?.let { SheetLayout.Figure((w * 0.75).toFloat(), (h * 0.75).toFloat(), a.data(o)?.title ?: o.alt.ifEmpty { o.name }, it) }
+        }
+    }
+
+    /** Jalankan [go] setelah gambar & grafiknya selesai dimuat (ekspor sesaat setelah berkas dibuka tidak kehilangan isinya). */
+    private fun whenArtReady(go: () -> Unit) {
+        val a = art; if (a == null || a.loaded) { go(); return }
+        val d = busy("Memuat gambar & grafik…"); var left = 200
+        val wait = object : Runnable { override fun run() { if (isFinishing) return; if (a.loaded || left-- <= 0) { d.dismiss(); go() } else grid.postDelayed(this, 50L) } }
+        grid.postDelayed(wait, 50L)
+    }
+
+    /** Paket berkas asal untuk membaca gambarnya di latar; null = tidak ada gambar yang perlu dibaca. */
+    private fun <T> withSource(grids: List<SheetLayout.Grid>, body: (XlsxPackage?) -> T): T {
+        val src = SheetDrafts.source(this, draftId)
+        return if (grids.none { it.figures.isNotEmpty() } || !src.isFile) body(null) else XlsxPackage(src).use { body(it) }
+    }
+    private fun printPdf(title: String, grids: List<SheetLayout.Grid>, out: File, lines: Boolean) =
+        withSource(grids) { pk -> SheetPrint.pdf(title, grids, out, lines, pk?.let { SheetArtImage.printer(this, it, grids) }) }
 
     private fun showExportChooser() {
         commitTyping()
@@ -2292,11 +2476,11 @@ class SheetEditorActivity : AppCompatActivity() {
                     add(vbox().apply { add(tv(title, 15f, C.TEXT, true)); add(tv(desc, 12f, C.MUTED), top = 2) }, w = 0, weight = 1f, side = 12)
                 })
             }
-            val kept = keptItems()
+            val kept = keptItems(); val withArt = showArt && shownSheets().any { s -> s.objects.any { !it.gone } }
             opt(R.drawable.ic_sheet, "Excel (.${excelExt()})", if (kept.isEmpty()) "Semua sheet, rumus, warna, lebar kolom, sel gabungan + salinan PDF"
                 else "Isi aslinya tetap ada: ${XlsxInventory.summary(kept)}. Termasuk salinan PDF.") { exportAs("xlsx") }
-            opt(R.drawable.ic_doc, "Word (.docx)", "Tabel Word rapi seperti di Mode Dokumen") { exportAs("docx") }
-            opt(R.drawable.ic_pdf, "PDF", "Halaman A4 siap cetak") { exportAs("pdf") }
+            opt(R.drawable.ic_doc, "Word (.docx)", if (withArt) "Tabel Word rapi, gambar & grafik di bawahnya" else "Tabel Word rapi seperti di Mode Dokumen") { exportAs("docx") }
+            opt(R.drawable.ic_pdf, "PDF", if (withArt) "Halaman A4 siap cetak, termasuk gambar & grafik" else "Halaman A4 siap cetak") { exportAs("pdf") }
             body.add(pad)
         }
     }
@@ -2318,7 +2502,7 @@ class SheetEditorActivity : AppCompatActivity() {
         }
         val kept = if (excel) SheetKept.view(this, keptItems(), false) else null
         saveSheet(head, sub, defaultName, null, 0, "Ekspor Sekarang", ext = if (excel) excelExt() else ext,
-            iconRes = when (ext) { "docx" -> R.drawable.ic_doc; "pdf" -> R.drawable.ic_pdf; else -> R.drawable.ic_sheet }, extra = kept) { cleanName, _ ->
+            iconRes = when (ext) { "docx" -> R.drawable.ic_doc; "pdf" -> R.drawable.ic_pdf; else -> R.drawable.ic_sheet }, extra = kept) { cleanName, _ -> whenArtReady {
             val lines = currentGridlines
             val snap = fingerprint()   // revisi yang diekspor
             // nilai sel dihitung di thread UI (mesin rumus tidak dipakai bersamaan dari thread lain)
@@ -2326,19 +2510,19 @@ class SheetEditorActivity : AppCompatActivity() {
             when (ext) {
                 "docx" -> {
                     val out = Files.namedOut(this, cleanName, "docx")
-                    work("Mengekspor ke Word…", { SheetDocx.write(out, title, grids, lines) }) { r ->
+                    work("Mengekspor ke Word…", { withSource(grids) { pk -> SheetDocx.write(out, title, grids, lines) { f -> pk?.let { SheetArtImage.file(this, it, f) } } } }) { r ->
                         r.onSuccess { markClean(snap); showResult("Dokumen Word Berhasil Dibuat", out, DOCX) }.onFailure { fail(it) }
                     }
                 }
                 "pdf" -> {
                     val out = Files.namedOut(this, cleanName, "pdf")
-                    work("Mengekspor ke PDF…", { SheetPrint.pdf(title, grids, out, lines) }) { r ->
+                    work("Mengekspor ke PDF…", { printPdf(title, grids, out, lines) }) { r ->
                         r.onSuccess { markClean(snap); showResult("PDF Berhasil Dibuat", out, PDF) }.onFailure { fail(it) }
                     }
                 }
                 else -> exportExcel(cleanName, title, grids, snap, false)
             }
-        }
+        } }
     }
 
     private class Exported(val report: XlsxPatch.Report, val pdf: Boolean)
@@ -2363,7 +2547,7 @@ class SheetEditorActivity : AppCompatActivity() {
             val check = { say("Memeriksa hasilnya…") }
             val rep = if (keep) XlsxPatch.save(src, xlsx, book, value, money, edited, check) else XlsxPatch.create(xlsx, book, value, money, check)
             say("Membuat salinan PDF…")
-            Exported(rep, runCatching { SheetPrint.pdf(title, grids, pdf, lines) }.onFailure { pdf.delete() }.isSuccess)
+            Exported(rep, runCatching { printPdf(title, grids, pdf, lines) }.onFailure { pdf.delete() }.isSuccess)
         }) { res ->
             res.onSuccess { x ->
                 markClean(snap)

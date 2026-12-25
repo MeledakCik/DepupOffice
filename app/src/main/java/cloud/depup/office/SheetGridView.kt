@@ -82,6 +82,9 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
         private const val PAPER = 0xFFFFFFFF.toInt()
         private const val GRID = 0xFFE1E3E6.toInt()   // = garis kisi pratinjau (XlsxHtml)
         private const val INK = 0xFF000000.toInt()
+        private const val NOTE = 0xFFD93025.toInt()
+        /** Nomor simpul pembaca layar untuk objek (di atas semua nomor sel). */
+        private const val OBJECTS = 1 shl 28
 
         /** Font pengganti metrik-sama (sama dengan pratinjau), dibaca sekali per berkas. */
         private val faces = HashMap<String, Typeface>()
@@ -214,6 +217,34 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
 
     fun scrollToOrigin() { scroller.forceFinished(true); offX = 0.0; offY = 0.0; invalidate() }
 
+    // ---------- objek di atas sel (gambar, grafik, bentuk) ----------
+
+    /** null = buku kerja tanpa objek. */
+    internal var layer: SheetObjectLayer? = null
+        set(v) { field = v; invalidate(); a11y.invalidateRoot() }
+    internal val headLeft get() = headW
+    internal val headTop get() = headH
+    internal val unitPx get() = unit
+    internal val slop get() = touchSlop
+    internal val scrollXPx get() = offX
+    internal val scrollYPx get() = offY
+    /** Kotak dalam satuan lembar → koordinat tampilan. */
+    internal fun sheetRect(l: Double, t: Double, r: Double, b: Double, out: RectF) = out.set(sx(l * unit), sy(t * unit), sx(r * unit), sy(b * unit))
+    internal fun cellsRect(r: CellRange, out: RectF) = out.set(sx(colX(r.left)), sy(rowY(r.top)), sx(colX(r.right + 1)), sy(rowY(r.bottom + 1)))
+    /** Geser lembar; false = sudah di ujung. */
+    internal fun pan(dx: Float, dy: Float): Boolean { val x = offX; val y = offY; offX += dx; offY += dy; clamp(); if (x == offX && y == offY) return false; invalidate(); return true }
+    /** Lembar sedang meluncur / digulir. */
+    private val rolling get() = !scroller.isFinished || (mode == Mode.CELLS && axis != 0)
+
+    /** Gulir supaya kotak (satuan lembar) tampak — sudut kiri-atasnya diutamakan bila tidak muat. */
+    internal fun reveal(l: Double, t: Double, r: Double, b: Double) {
+        if (width == 0 || height == 0) { post { reveal(l, t, r, b) }; return }
+        metrics()
+        val vw = (width - headW).toDouble(); val vh = (height - headH).toDouble(); val m = px(16f)
+        fun to(off: Double, a: Double, z: Double, v: Double) = if (a - m < off || z - a + 2 * m > v) a - m else if (z + m > off + v) z + m - v else off
+        glideTo(to(offX, l * unit, r * unit, vw).coerceIn(0.0, maxX()), to(offY, t * unit, b * unit, vh).coerceIn(0.0, maxY()), true)
+    }
+
     // ---------- gambar ----------
 
     private val mergesInView = ArrayList<CellRange>()
@@ -286,8 +317,12 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
                 val x = rf.left; val y = rf.top; val ww = rf.width(); val hh = rf.height()
                 drawText(canvas, m.top, m.left, x, y, ww, hh, m.left)
             }
+            if (sh.notes.isNotEmpty()) drawNotes(canvas, r0, r1, c0, c1)
+            layer?.drawMarks(canvas)
             // 4) seleksi & sel aktif
             drawSelection(canvas)
+            // 5) gambar, grafik, bentuk — di atas sel, seperti di Excel
+            layer?.draw(canvas, !rolling)
         }
         canvas.restore()
 
@@ -305,6 +340,21 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
     private fun covered(r: Int, c: Int): Boolean {
         for (m in mergesInView) if (m.contains(r, c)) return true
         return false
+    }
+
+    private val noteP = Path()
+    /** Segitiga merah kecil di sudut kanan atas sel yang berkomentar. */
+    private fun drawNotes(canvas: Canvas, r0: Int, r1: Int, c0: Int, c1: Int) {
+        val k = 7f * unit
+        dotP.color = NOTE
+        for (r in r0..r1) for (c in c0..c1) {
+            if (sheet.noteAt(r, c) == null) continue
+            val m = sheet.mergeAt(r, c); if (m != null && (m.top != r || m.left != c)) continue
+            if (m != null) mergeRect(m) else rf.set(sx(colX(c)), sy(rowY(r)), sx(colX(c + 1)), sy(rowY(r + 1)))
+            val q = min(k, min(rf.width(), rf.height())); if (q <= 0f) continue
+            noteP.reset(); noteP.moveTo(rf.right - q, rf.top); noteP.lineTo(rf.right, rf.top); noteP.lineTo(rf.right, rf.top + q); noteP.close()
+            canvas.drawPath(noteP, dotP)
+        }
     }
 
     private val borderP = Paint().apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.SQUARE }
@@ -596,7 +646,7 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
 
     // ---------- sentuhan ----------
 
-    private enum class Mode { NONE, CELLS, SELECT, COL_HEAD, ROW_HEAD, RESIZE_COL, RESIZE_ROW, CORNER }
+    private enum class Mode { NONE, CELLS, SELECT, COL_HEAD, ROW_HEAD, RESIZE_COL, RESIZE_ROW, CORNER, OBJECT }
     private var mode = Mode.NONE
     private var axis = 0
     private var stopTap = false
@@ -639,6 +689,7 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
 
         override fun onSingleTapUp(e: MotionEvent): Boolean {
             if (mode != Mode.CELLS || stopTap) return true
+            if (layer?.tap(e.x, e.y) == true) return true
             val hit = cellAt(e.x, e.y) ?: return false
             playSoundEffect(SoundEffectConstants.CLICK)
             src.select(KIND_CELLS, hit.first, hit.second, hit.first, hit.second, PHASE_END, false)
@@ -646,7 +697,7 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
         }
 
         override fun onDoubleTap(e: MotionEvent): Boolean {
-            if (mode != Mode.CELLS) return false
+            if (mode != Mode.CELLS || layer?.hits(e.x, e.y) == true) return false
             val hit = cellAt(e.x, e.y) ?: return false
             src.doubleTap(hit.first, hit.second)
             return true
@@ -654,6 +705,7 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
 
         override fun onLongPress(e: MotionEvent) {
             if (mode != Mode.CELLS || axis != 0) return
+            if (layer?.hold(e.x, e.y) == true) { performHapticFeedback(HapticFeedbackConstants.LONG_PRESS); mode = Mode.OBJECT; parent?.requestDisallowInterceptTouchEvent(true); return }
             val hit = cellAt(e.x, e.y) ?: return
             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             mode = Mode.SELECT; selectMenu = true
@@ -701,6 +753,7 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (e.actionMasked == MotionEvent.ACTION_DOWN) pinched = false
+        if (mode == Mode.OBJECT && e.actionMasked == MotionEvent.ACTION_POINTER_DOWN && layer?.dragging == true) { layer?.up(true); mode = Mode.CELLS }   // dua jari = zoom, bukan menyeret
         if (mode == Mode.CELLS || mode == Mode.NONE) {
             scaler.onTouchEvent(e)
             if (pinched || e.pointerCount > 1) {
@@ -720,6 +773,7 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
             if (mode != Mode.CELLS) {
                 scroller.forceFinished(true)
                 parent?.requestDisallowInterceptTouchEvent(true)
+                if (mode == Mode.OBJECT) { scaler.onTouchEvent(e); return true }
                 if (mode == Mode.SELECT) src.select(KIND_CELLS, anchorR, anchorC, lastR, lastC, PHASE_START, true)
                 else startHeaderGesture(e)
                 if (mode != Mode.SELECT) headerMove(e)
@@ -743,6 +797,14 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
                 }
                 true
             }
+            Mode.OBJECT -> {
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_MOVE -> layer?.move(e.x, e.y)
+                    MotionEvent.ACTION_UP -> { layer?.up(false); endGesture() }
+                    MotionEvent.ACTION_CANCEL -> { layer?.up(true); endGesture() }
+                }
+                true
+            }
             Mode.NONE -> super.onTouchEvent(e)
             else -> { headerMove(e); true }
         }
@@ -756,6 +818,9 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
 
     private fun classifyDown(x: Float, y: Float): Mode {
         if (y > headH && x > headW) {
+            if (layer?.down(x, y) == true) return Mode.OBJECT
+            // objek menutupi bulatan seleksi di bawahnya
+            if (layer?.hits(x, y) == true) return Mode.CELLS
             // bulatan penarik seleksi
             val sel = src.selection()
             val grab = handleR * 3.2f
@@ -972,7 +1037,10 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
         var nx = offX; var ny = offY
         if (left < nx) nx = left else if (left + cw > nx + viewW) nx = left + cw - viewW
         if (top < ny) ny = top else if (top + rh > ny + viewH) ny = top + rh - viewH
-        nx = nx.coerceIn(0.0, maxX()); ny = ny.coerceIn(0.0, maxY())
+        glideTo(nx.coerceIn(0.0, maxX()), ny.coerceIn(0.0, maxY()), animate)
+    }
+
+    private fun glideTo(nx: Double, ny: Double, animate: Boolean) {
         if (nx == offX && ny == offY) return
         scroller.forceFinished(true)
         if (animate && Motion.on() && abs(nx - offX) + abs(ny - offY) < height * 4.0) {
@@ -1022,6 +1090,7 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
 
     private val a11y = object : ExploreByTouchHelper(this) {
         override fun getVirtualViewAt(x: Float, y: Float): Int {
+            layer?.let { l -> l.visible().lastOrNull { o -> l.boundsOf(o, rf); rf.contains(x, y) }?.let { return OBJECTS + sheet.objects.indexOf(it) } }
             val hit = cellAt(x, y) ?: return INVALID_ID
             val win = visibleWindow() ?: return INVALID_ID
             winR0 = win[0]; winC0 = win[2]
@@ -1034,9 +1103,19 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
             val win = visibleWindow() ?: return
             winR0 = win[0]; winC0 = win[2]
             for (r in win[0]..win[1]) for (c in win[2]..min(win[3], win[2] + STRIDE - 1)) ids.add((r - winR0) * STRIDE + (c - winC0))
+            layer?.visible()?.forEach { ids.add(OBJECTS + sheet.objects.indexOf(it)) }
         }
 
         override fun onPopulateNodeForVirtualView(id: Int, node: AccessibilityNodeInfoCompat) {
+            if (id >= OBJECTS) {
+                val l = layer; val o = sheet.objects.getOrNull(id - OBJECTS); val b = Rect(0, 0, 1, 1)
+                if (l != null && o != null) { l.boundsOf(o, rf); rf.roundOut(b); if (!b.intersect(headW.toInt(), headH.toInt(), width, height)) b.set(0, 0, 1, 1) }
+                node.contentDescription = if (l != null && o != null) l.describe(o) else ""
+                node.isSelected = o != null && l?.selected === o; node.isClickable = true
+                node.addAction(AccessibilityNodeInfoCompat.AccessibilityActionCompat(AccessibilityNodeInfoCompat.ACTION_CLICK, "Pilih dan buka menunya"))
+                @Suppress("DEPRECATION") node.setBoundsInParent(b)
+                return
+            }
             val r = winR0 + id / STRIDE; val c = winC0 + id % STRIDE
             if (r !in 0 until sheet.rows.size || c !in 0 until sheet.cols) {
                 node.contentDescription = ""
@@ -1046,7 +1125,7 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
             // Modul 13: koordinat, nilai, dan judul kolom (baris 1) agar sel bisa dipahami tanpa melihat layar
             val head = if (r > 0) src.text(0, c).trim().take(40) else ""
             node.contentDescription = "${CellRange.a1(r, c)}" + (if (head.isNotEmpty()) ", kolom $head" else "") +
-                ": ${src.text(r, c).ifBlank { "kosong" }}"
+                ": ${src.text(r, c).ifBlank { "kosong" }}" + (sheet.noteAt(r, c)?.let { ". Komentar${if (it.author.isEmpty()) "" else " dari ${it.author}"}: ${it.text.take(300)}" } ?: "")
             node.isSelected = src.selection().contains(r, c)
             node.addAction(AccessibilityNodeInfoCompat.AccessibilityActionCompat(AccessibilityNodeInfoCompat.ACTION_CLICK, "Pilih sel"))
             node.isClickable = true
@@ -1058,6 +1137,7 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
 
         override fun onPerformActionForVirtualView(id: Int, action: Int, args: Bundle?): Boolean {
             if (action != AccessibilityNodeInfoCompat.ACTION_CLICK) return false
+            if (id >= OBJECTS) { val o = sheet.objects.getOrNull(id - OBJECTS) ?: return false; layer?.pick(o, true); invalidateVirtualView(id); return true }
             val r = winR0 + id / STRIDE; val c = winC0 + id % STRIDE
             if (r !in 0 until sheet.rows.size || c !in 0 until sheet.cols) return false
             src.select(KIND_CELLS, r, c, r, c, PHASE_END, false)

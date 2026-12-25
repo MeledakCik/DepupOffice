@@ -31,7 +31,8 @@ object SheetPrint {
     }
 
     /** Alat gambar untuk satu dokumen (huruf & tata letak dihitung sekali). */
-    class Renderer(val title: String, val grids: List<SheetLayout.Grid>, val gridlines: Boolean = true) {
+    class Renderer internal constructor(val title: String, val grids: List<SheetLayout.Grid>, val gridlines: Boolean = true, private val figure: ((Canvas, Scene, android.graphics.RectF) -> Unit)? = null) {
+        private val spot = android.graphics.RectF()
         private val regular = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = SheetLayout.FONT; typeface = Typeface.DEFAULT; color = INK }
         private val bold = TextPaint(regular).apply { typeface = Typeface.DEFAULT_BOLD }
         val plan: SheetLayout.Plan = SheetLayout.plan(grids) { t, b -> (if (b) bold else regular).measureText(t) }
@@ -74,7 +75,7 @@ object SheetPrint {
                 c.drawText("Kolom ${if (a == b) a else "$a–$b"} · bagian ${pg.band + 1} dari ${pg.bands}", 0f, y + 10f, subPaint)
                 y += SheetLayout.BAND_H
             }
-            if (pg.rows.isEmpty()) c.drawText("Lembar ini kosong.", 0f, y + 12f, subPaint)
+            if (pg.rows.isEmpty() && pg.figures.isEmpty()) c.drawText("Lembar ini kosong.", 0f, y + 12f, subPaint)
             val colW = plan.colW[pg.grid]; val rowH = plan.rowH[pg.grid]; val lines = plan.lines[pg.grid]
             val header = plan.header[pg.grid]
             // posisi kolom & baris di halaman ini (untuk sel gabungan)
@@ -133,12 +134,13 @@ object SheetPrint {
                 // tanpa garis kisi: judul kolom tetap dipisah garis tipis
                 if (!gridlines && r == header) c.drawLine(0f, ry + h, tableW, ry + h, gridPaint)
             }
+            for (f in pg.figures) { spot.set(f.x, f.y, f.x + f.w, f.y + f.h); figure?.invoke(c, f.f.scene, spot) }
             c.restore()
         }
     }
 
-    fun pdf(title: String, grids: List<SheetLayout.Grid>, out: File, gridlines: Boolean = true) {
-        val rd = Renderer(title, grids, gridlines)
+    internal fun pdf(title: String, grids: List<SheetLayout.Grid>, out: File, gridlines: Boolean = true, figure: ((Canvas, Scene, android.graphics.RectF) -> Unit)? = null) {
+        val rd = Renderer(title, grids, gridlines, figure)
         val doc = PdfDocument()
         try {
             for (pi in 0 until rd.pageCount) {

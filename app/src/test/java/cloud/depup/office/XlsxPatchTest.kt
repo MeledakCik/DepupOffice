@@ -387,4 +387,25 @@ class XlsxPatchTest {
         for (bad in listOf("", "Q1/Q2", "a".repeat(32), "'kutip", "History", "data")) assertNotNull(bad, SheetOps.nameProblem(bad, listOf("Data")))
         assertEquals("Q1_Q2", SheetOps.nameFor("Q1/Q2", emptyList())); assertEquals("Data (2)", SheetOps.nameFor("Data", listOf("data")))
     }
+
+    /** Isi yang melayang di atas sel dan komentarnya: terbaca lengkap, dan tetap benar setelah barisnya bergeser. */
+    @Test
+    fun threadedCommentsAndObjectReach() {
+        val office = "http://schemas.microsoft.com/office/2017/10/relationships"
+        val w = open("rich.xlsx") { m ->
+            fun add(n: String, x: String) { m[n] = String(m[n]!!).replace("</Relationships>", "$x</Relationships>").toByteArray() }
+            add("xl/worksheets/_rels/sheet1.xml.rels", "<Relationship Id=\"rId9\" Type=\"$office/threadedComment\" Target=\"../threadedComments/threadedComment1.xml\"/>")
+            add("xl/_rels/workbook.xml.rels", "<Relationship Id=\"rId99\" Type=\"$office/person\" Target=\"persons/person.xml\"/>")
+            m["[Content_Types].xml"] = String(m["[Content_Types].xml"]!!).replace("</Types>", "<Override PartName=\"/xl/threadedComments/threadedComment1.xml\" ContentType=\"application/vnd.ms-excel.threadedcomments+xml\"/><Override PartName=\"/xl/persons/person.xml\" ContentType=\"application/vnd.ms-excel.person+xml\"/></Types>").toByteArray()
+            m["xl/persons/person.xml"] = "<personList xmlns=\"http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments\"><person displayName=\"Siti\" id=\"{P1}\"/><person displayName=\"Budi\" id=\"{P2}\"/></personList>".toByteArray()
+            m["xl/threadedComments/threadedComment1.xml"] = ("<ThreadedComments xmlns=\"http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments\"><threadedComment ref=\"B3\" personId=\"{P1}\" id=\"{T1}\"><text>Stoknya benar 8?</text></threadedComment>" +
+                "<threadedComment ref=\"B3\" personId=\"{P2}\" id=\"{T2}\" parentId=\"{T1}\"><text>Sudah saya cek &amp; benar</text></threadedComment></ThreadedComments>").toByteArray()
+        }
+        val s = w["Penjualan"]; val n = s.noteAt(2, 1)!!
+        assertEquals("Siti", n.author); assertEquals("Stoknya benar 8?", n.text); assertEquals(listOf("Budi: Sudah saya cek & benar"), n.replies.map { "${it.author}: ${it.text}" }); assertEquals("Kedua", s.noteAt(5, 3)!!.text)
+        for (o in s.objects) { assertTrue("kisi sampai ke ${o.name}", o.r1 < s.rows.size && o.c1 < s.cols) }
+        SheetOps.insertRows(w.sheets, s, 0, 4)
+        val r = w.save(); assertTrue(r["xl/threadedComments/threadedComment1.xml"].contains("ref=\"B7\"")); assertEquals("Siti", r.read().sheets[0].noteAt(6, 1)!!.author)
+        assertEquals("memperpanjang kisi tidak menulis baris kosong", -1, r["xl/worksheets/sheet1.xml"].indexOf("<row r=\"${s.rows.size}\"/>"))
+    }
 }

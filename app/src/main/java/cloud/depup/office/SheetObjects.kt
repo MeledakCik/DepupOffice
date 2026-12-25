@@ -25,6 +25,9 @@ data class SheetObject(
     /** Dihapus pengguna (dicatat, bukan dibuang dari daftar: yang tidak tercatat berarti tidak dikenal dan dibiarkan). */
     val gone: Boolean = false
 ) {
+    /** Pengenal tetap objek ini di berkas asalnya. */
+    val key: String = "$part#$index"
+
     /** Kotak objek pada satuan lembar ([SheetUnits], piksel Excel 100%): kiri, atas, kanan, bawah. */
     fun box(s: SheetData): DoubleArray {
         if (mode == ABSOLUTE) return doubleArrayOf(x / PX, y / PX, (x + w) / PX, (y + h) / PX)
