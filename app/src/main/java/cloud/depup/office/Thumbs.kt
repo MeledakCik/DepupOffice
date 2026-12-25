@@ -166,7 +166,7 @@ object Thumbs {
             mime == PDF || name.endsWith(".pdf") -> pdf(ctx, uri)
             mime.startsWith("image/") -> image(ctx, uri)
             name.endsWith(".docx") || mime.contains("wordprocessingml") -> docx(ctx, uri)
-            name.endsWith(".xlsx") || mime.contains("spreadsheetml") -> xlsx(ctx, uri)
+            name.endsWith(".xlsx") || name.endsWith(".xlsm") || mime.contains("spreadsheetml") -> xlsx(ctx, uri)
             else -> null
         }
     } catch (_: Throwable) { null }
@@ -226,7 +226,9 @@ object Thumbs {
 
     /** Potongan lembar pertama: kisi dengan baris pertama sebagai kepala tabel. */
     private fun xlsx(ctx: Context, uri: Uri): Bitmap? {
-        val sh = XlsxBookReader.read(ctx, uri)?.sheets?.firstOrNull() ?: return null
+        val book = XlsxBookReader.read(ctx, uri, limit = 1) ?: return null
+        val sh = book.sheets.firstOrNull() ?: return null
+        val en = BookEngine({ book.sheets }, names = { book.names }, date1904 = { book.date1904 })
         val rows = sh.rows.take(10)
         if (rows.none { r -> r.any { it.valStr.isNotBlank() } }) return null
         val h = coverH
@@ -245,7 +247,8 @@ object Thumbs {
             if (y > h) break
             tp.typeface = if (ri == 0) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
             for (ci in 0 until cols) {
-                val t = r.getOrNull(ci)?.valStr ?: continue
+                if (r.getOrNull(ci)?.valStr.isNullOrEmpty()) continue
+                val t = en.text(sh, ri, ci)      // hasil rumus & angka berformat, bukan "=B2*C2"
                 if (t.isEmpty()) continue
                 val s = TextUtilsCompat.ellipsize(t, tp, cw - 12f)
                 c.drawText(s, ci * cw + 6f, y + rh - 8f, tp)

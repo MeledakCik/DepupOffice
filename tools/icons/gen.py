@@ -889,6 +889,54 @@ def _():
     return gap(frame, pen)
 
 
+# ------------------------------------------------------------------ isi berkas Excel (daftar "ikut tersimpan", Des 2026)
+@icon("chart")
+def _():
+    # tiga batang solid, celah antar-batang sama dengan ikon lain
+    return unary_union([squircle(2.6, 11.4, 7.8, 21.4, 1.9), squircle(9.4, 2.6, 14.6, 21.4, 1.9), squircle(16.2, 7.0, 21.4, 21.4, 1.9)])
+
+
+@icon("link")
+def _():
+    # dua mata rantai terbuka + batang tengah, miring 45 derajat
+    left = line([(10.0, 7.5), (7.2, 7.5)] + arc(7.2, 12, 4.5, 270, 90) + [(10.0, 16.5)])
+    right = affinity.scale(left, -1, 1, origin=(12, 12))
+    return affinity.rotate(unary_union([left, right, line([(8.7, 12), (15.3, 12)])]), -45, origin=(12, 12))
+
+
+def eye_shape():
+    lens = circle(12, 16.9, 10.6).intersection(circle(12, 7.1, 10.6))
+    return knock(smooth(lens, 1.0), circle(12, 12, 2.9))
+
+
+@icon("eye")
+def _():
+    return eye_shape()
+
+
+@icon("eye_off")
+def _():
+    return gap(eye_shape(), line([(4.3, 4.3), (19.7, 19.7)]), GAP)
+
+
+@icon("shapes")
+def _():
+    return gap(circle(8.3, 8.3, 5.7), squircle(10.4, 10.4, 21.4, 21.4, TR), GAP)
+
+
+@icon("fx")
+def _():
+    def bez(a, b, c, n=24):
+        return [((1 - t) ** 2 * a[0] + 2 * t * (1 - t) * b[0] + t * t * c[0], (1 - t) ** 2 * a[1] + 2 * t * (1 - t) * b[1] + t * t * c[1]) for t in (i / n for i in range(n + 1))]
+    f = line(bez((13.2, 4.2), (10.0, 3.4), (9.3, 7.4)) + bez((7.6, 16.8), (6.9, 20.6), (3.9, 19.8)))
+    return unary_union([f, line([(5.6, 10.4), (12.2, 10.4)]), line([(14.2, 13.4), (20.4, 20.0)]), line([(20.4, 13.4), (14.2, 20.0)])])
+
+
+@icon("code")
+def _():
+    return unary_union([line([(7.6, 6.6), (3.0, 12), (7.6, 17.4)]), line([(16.4, 6.6), (21.0, 12), (16.4, 17.4)]), line([(13.5, 4.9), (10.5, 19.1)])])
+
+
 # ------------------------------------------------------------------ ikon gambar Ival (kurva asli, apa adanya)
 class RawPath(str):
     """Path SVG jadi (sudah mulus) — tidak dibulatkan / di-fit ulang."""

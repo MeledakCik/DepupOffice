@@ -244,12 +244,13 @@ object XlsxWriter {
                 val ref = "${columnName(c)}${r + 1}"
                 val xf = sh.styleOf?.let { f -> f(r, c)?.let { if (it.isDefault) 0 else styles.of(it, sh.currency) } ?: 0 } ?: (if (bold) 1 else 0)
                 val style = if (xf != 0) " s=\"$xf\"" else ""
-                val fx = formulas(r, c)
-                if (fx != null) {
+                val fx = formulas(r, c)?.let { (f, v) -> FxNames.toFile(f.trim().removePrefix("=")) to v }
+                // rumus salah tulis tidak boleh masuk berkas: Excel menolak seluruh buku kerja
+                if (fx != null && FxSyntax.valid(fx.first)) {
                     // rumus tetap rumus di Excel/Sheets; nilai tersimpan = hasil terakhir (presisi penuh)
                     val v = fx.second
                     val t = when (v) { is String -> " t=\"str\""; is Boolean -> " t=\"b\""; else -> "" }
-                    sb.append("<c r=\"$ref\"$style$t><f>").append(esc(excelFormula(fx.first))).append("</f>")
+                    sb.append("<c r=\"$ref\"$style$t><f>").append(esc(fx.first)).append("</f>")
                     when (v) {
                         is Double -> if (!v.isNaN() && !v.isInfinite()) sb.append("<v>").append(trimNumber(v)).append("</v>")
                         is String -> sb.append("<v>").append(esc(v)).append("</v>")
@@ -258,7 +259,7 @@ object XlsxWriter {
                     sb.append("</c>")
                     continue
                 }
-                val raw = row.getOrNull(c).orEmpty().trim()
+                val raw = if (fx != null) "=" + fx.first else row.getOrNull(c).orEmpty().trim()
                 if (raw.isEmpty()) { if (xf != 0) sb.append("<c r=\"$ref\"$style/>"); continue }
                 val numeric = parseNumber(raw)
                 if (numeric != null) {
@@ -278,46 +279,10 @@ object XlsxWriter {
         sb.append("</worksheet>")
     }
 
-    /** Angka dari teks bergaya Indonesia/internasional ("Rp 15.000", "1.234,5", "1,234.5"); null bila bukan angka. */
-    internal fun parseNumber(raw: String): Double? {
-        var s = raw.trim()
-        if (s.isEmpty()) return null
-        // Hanya buang simbol mata uang, JANGAN buang huruf lain (mis. "INV-001" harus tetap teks).
-        s = s.replace(Regex("(?i)\\bRp\\b|\\bIDR\\b"), "")
-            .replace("\$", "")
-            .replace("€", "")
-            .trim()
-        if (s.isEmpty() || s.none { it.isDigit() }) return null
-        // Hanya angka, tanda +/- , pemisah desimal/ribuan, dan spasi.
-        if (!s.matches(Regex("^[+\\-0-9.,\\s]+$"))) return null
-        val compact = s.replace(Regex("\\s+"), "")
-        // Nomor HP / kode berawalan nol tetap teks agar angka nol tidak hilang.
-        if (compact.length > 1 && compact.startsWith("0") &&
-            !compact.startsWith("0.") && !compact.startsWith("0,")
-        ) return null
-        return when {
-            compact.contains('.') && compact.contains(',') ->
-                compact.replace(".", "").replace(',', '.').toDoubleOrNull()
-            compact.count { it == ',' } == 1 && compact.substringAfter(',').length in 1..2 ->
-                compact.replace(',', '.').toDoubleOrNull()
-            compact.count { it == '.' } == 1 && compact.substringAfter('.').length in 1..2 ->
-                compact.toDoubleOrNull()
-            else -> compact.replace(".", "").replace(",", "").toDoubleOrNull()
-        }
-    }
+    /** Angka dari teks bergaya Indonesia/internasional ("Rp 15.000", "1.234,5", "0.075"); null bila bukan angka. */
+    internal fun parseNumber(raw: String): Double? = SheetNumber.parse(raw)
 
-    /**
-     * Rumus editor → sintaks berkas Excel: tanpa "=", nama fungsi huruf besar, AVG → AVERAGE (AVG bukan fungsi Excel).
-     * Pemisah argumen editor sudah koma (= format berkas).
-     */
-    private fun excelFormula(f: String): String {
-        val e = f.trim().removePrefix("=").trim()
-        if (e.contains('"')) return e
-        return e.uppercase().replace(Regex("\\bAVG\\("), "AVERAGE(")
-    }
-
-    private fun trimNumber(v: Double): String =
-        if (kotlin.math.abs(v - kotlin.math.round(v)) < 0.0000001) v.toLong().toString() else v.toString()
+    private fun trimNumber(v: Double): String = SheetNumber.file(v)
 
     fun columnName(index: Int): String {
         var n = index + 1

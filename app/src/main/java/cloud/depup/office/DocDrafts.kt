@@ -8,7 +8,24 @@ import java.io.File
 object DocDrafts : DraftStore("drafts", "docx")
 
 /** Draf editor Excel (JSON: semua sheet, isi mentah termasuk rumus, tebal & warna sel). */
-object SheetDrafts : DraftStore("sheet-drafts", "json")
+object SheetDrafts : DraftStore("sheet-drafts", "json") {
+    /**
+     * Salinan berkas asli yang sedang disunting [id]: bahan untuk menyimpan kembali tanpa menghilangkan grafik, gambar,
+     * dan isi lain ([XlsxPatch]). Umurnya mengikuti editor; tetap ada setelah ekspor (editor masih terbuka).
+     */
+    fun source(ctx: Context, id: String): File = File(dir(ctx), "$id.src")
+
+    override fun clear(ctx: Context, id: String) {
+        super.clear(ctx, id)
+        if (safeId(id) && !isLive(id)) source(ctx, id).delete()
+    }
+
+    override fun latestOrphan(ctx: Context): Draft? {
+        // salinan dari editor yang mati tanpa sempat menulis draf (tidak ada perubahan) tidak dibutuhkan lagi
+        dir(ctx).listFiles { f -> f.name.endsWith(".src") }.orEmpty().forEach { f -> val id = f.name.removeSuffix(".src"); if (!isLive(id) && get(ctx, id) == null) f.delete() }
+        return super.latestOrphan(ctx)
+    }
+}
 
 /**
  * Draf pemulihan editor (Word & Excel). Bila ada perubahan yang belum disimpan, editor menulis salinan lengkap dokumen
@@ -27,11 +44,12 @@ open class DraftStore(private val dirName: String, private val ext: String) {
     /** Draf milik editor yang sedang hidup di proses ini — tidak ditawarkan ulang oleh layar utama. */
     private val live = java.util.Collections.synchronizedSet(HashSet<String>())
 
-    private fun dir(ctx: Context) = File(ctx.filesDir, dirName).apply { mkdirs() }
+    protected fun dir(ctx: Context) = File(ctx.filesDir, dirName).apply { mkdirs() }
     private fun docx(ctx: Context, id: String) = File(dir(ctx), "$id.$ext")
     private fun meta(ctx: Context, id: String) = File(dir(ctx), "$id.meta")
-    private fun safeId(id: String) = id.all { it.isLetterOrDigit() || it == '-' }
+    protected fun safeId(id: String) = id.all { it.isLetterOrDigit() || it == '-' }
 
+    protected fun isLive(id: String) = id in live
     fun markLive(id: String, on: Boolean) { if (on) live.add(id) else live.remove(id) }
 
     /**
@@ -65,14 +83,14 @@ open class DraftStore(private val dirName: String, private val ext: String) {
         }
     }
 
-    fun clear(ctx: Context, id: String) {
+    open fun clear(ctx: Context, id: String) {
         if (!safeId(id)) return
         docx(ctx, id).delete(); meta(ctx, id).delete()
         File(dir(ctx), "$id.$ext.part").delete(); File(dir(ctx), "$id.meta.part").delete()
     }
 
     /** Draf terbaru yang tidak sedang dipakai editor yang hidup; draf kedaluwarsa/rusak dibersihkan. */
-    fun latestOrphan(ctx: Context): Draft? {
+    open fun latestOrphan(ctx: Context): Draft? {
         val now = System.currentTimeMillis()
         val all = dir(ctx).listFiles { f -> f.name.endsWith(".meta") }.orEmpty().mapNotNull { get(ctx, it.name.removeSuffix(".meta")) }
         all.filter { now - it.time > maxAgeMs }.forEach { clear(ctx, it.id) }

@@ -15,6 +15,9 @@ import kotlin.math.pow
  * teks rumus), lalu dievaluasi — IF/IFERROR hanya menghitung cabang yang dipakai, seperti Excel. Hasil per sel
  * disimpan sampai [clear] (isi berubah). Rujukan melingkar = #SIKLUS!; rantai rumus sangat panjang dihitung bertahap
  * dari atas, tidak menghabiskan stack.
+ *
+ * Rujukan ke lembar lain dihitung lewat mesin lembar itu ([Source.sheet]). Rumus Excel yang belum bisa dihitung di sini
+ * TIDAK dibuang: nilainya memakai hasil terakhir dari Excel ([Source.stored]), atau [LATER] bila belum pernah dihitung.
  */
 class FormulaEngine(private val src: Source) {
 
@@ -24,7 +27,17 @@ class FormulaEngine(private val src: Source) {
         fun colCount(): Int
         /** Angka dari teks sel bergaya lokal ("Rp 15.000", "1.234,5"); null bila bukan angka. */
         fun number(text: String): Double?
+        /** Hasil dari Excel untuk rumus yang belum didukung (juga teks yang kebetulan diawali "="); null = hitung sendiri. */
+        fun stored(r: Int, c: Int): Stored? = null
+        /** Mesin lembar lain bernama [name]; null = lembar itu tidak ada. */
+        fun sheet(name: String): FormulaEngine? = null
+        /** Selisih nomor seri tanggal buku kerja: 0, atau 1462 untuk berkas Excel Mac lama (hitungan mulai 1904). */
+        fun dateBase(): Int = 0
+        /** Nama rentang yang ada di buku kerja (belum dihitung di sini, tapi sah di Excel). */
+        fun hasName(name: String): Boolean = false
     }
+
+    class Stored(val value: Any?)
 
     class FErr(val code: String) { override fun toString() = code }
 
@@ -34,8 +47,11 @@ class FormulaEngine(private val src: Source) {
     companion object {
         val DIV0 = FErr("#DIV/0!"); val VALUE = FErr("#VALUE!"); val REF = FErr("#REF!"); val NAME = FErr("#NAME?")
         val NA = FErr("#N/A"); val NUM = FErr("#NUM!"); val CIRC = FErr("#SIKLUS!"); val ERROR = FErr("#ERROR!")
+        /** Rumus Excel yang sah tapi belum didukung dan belum punya nilai: dihitung saat berkas dibuka di Excel/Sheets. */
+        val LATER = FErr("ƒx")
         private val NULL = Any()
         private const val MAX_DEPTH = 1500
+        private val WHOLE = Regex("\\$?([A-Za-z]{1,3}|[0-9]{1,7}):\\$?((?<=[A-Za-z]:|[A-Za-z]:\\$)[A-Za-z]{1,3}|(?<=[0-9]:|[0-9]:\\$)[0-9]{1,7})")
 
         /** Fungsi yang dikenali (dipakai juga saat mengimpor: rumus dengan fungsi lain diimpor sebagai nilai). */
         val FUNCTIONS = setOf(
@@ -59,25 +75,20 @@ class FormulaEngine(private val src: Source) {
             return intArrayOf(base.get(Calendar.YEAR), base.get(Calendar.MONTH) + 1, base.get(Calendar.DAY_OF_MONTH))
         }
 
-        /** Rumus hanya memakai fungsi yang dikenali & rujukan dalam lembar ini. */
-        fun supported(formula: String): Boolean {
-            val f = formula.removePrefix("=")
-            if (f.contains('!') || f.contains('[') || f.contains('{')) return false
-            var inStr = false
-            var i = 0
-            while (i < f.length) {
-                val ch = f[i]
-                if (ch == '"') { inStr = !inStr; i++; continue }
-                if (!inStr && ch.isLetter()) {
-                    var j = i
-                    while (j < f.length && (f[j].isLetterOrDigit() || f[j] == '.' || f[j] == '_')) j++
-                    var k = j; while (k < f.length && f[k] == ' ') k++
-                    if (k < f.length && f[k] == '(' && f.substring(i, j).uppercase() !in FUNCTIONS) return false
-                    i = j; continue
-                }
-                i++
+        /** Bisa dihitung di sini: bentuknya sah, semua fungsinya dikenali, dan lembar yang dirujuk ada. */
+        fun supported(formula: String, hasSheet: (String) -> Boolean = { false }): Boolean {
+            val t = try { Parser(formula.removePrefix("=")).parseAll() } catch (_: Exception) { return false } catch (_: StackOverflowError) { return false }
+            fun ok(n: Node): Boolean = when (n) {
+                is Num, is Str, is Bool -> true
+                is ErrN -> n.e !== NAME
+                is NameN -> false
+                is RefN -> n.sheet == null || hasSheet(n.sheet)
+                is RangeN -> n.sheet == null || hasSheet(n.sheet)
+                is Un -> ok(n.a)
+                is Bin -> ok(n.a) && ok(n.b)
+                is Call -> n.name in FUNCTIONS && n.args.all { ok(it) }
             }
-            return !inStr
+            return try { ok(t) } catch (_: StackOverflowError) { false }
         }
     }
 
@@ -88,14 +99,19 @@ class FormulaEngine(private val src: Source) {
     private class Str(val v: String) : Node()
     private class Bool(val v: Boolean) : Node()
     private class ErrN(val e: FErr) : Node()
-    private class RefN(val r: Int, val c: Int) : Node()
-    private class RangeN(val r1: Int, val c1: Int, val r2: Int, val c2: Int) : Node()
+    private class NameN(val name: String) : Node()
+    private class RefN(val r: Int, val c: Int, val sheet: String? = null) : Node()
+    private class RangeN(val r1: Int, val c1: Int, val r2: Int, val c2: Int, val sheet: String? = null) : Node()
     private class Un(val op: Char, val a: Node) : Node()
     private class Bin(val op: String, val a: Node, val b: Node) : Node()
     private class Call(val name: String, val args: List<Node>) : Node()
 
-    /** Rentang sebagai nilai argumen fungsi. */
-    private class RangeV(val r1: Int, val c1: Int, val r2: Int, val c2: Int)
+    /** Rentang sebagai nilai argumen fungsi; [en] = mesin lembar tempat rentang itu berada. */
+    private class RangeV(val en: FormulaEngine, val r1: Int, val c1: Int, val r2: Int, val c2: Int) {
+        fun at(r: Int, c: Int): Any? = en.cellValue(r, c)
+        val lastRow get() = minOf(r2, en.src.rowCount() - 1)
+        val lastCol get() = minOf(c2, en.src.colCount() - 1)
+    }
 
     private val trees = HashMap<String, Node>()
     private val cache = HashMap<Long, Any>()
@@ -129,8 +145,9 @@ class FormulaEngine(private val src: Source) {
         val raw = src.raw(r, c)
         val v: Any? = when {
             raw.isNullOrEmpty() -> null
-            !raw.startsWith("=") || raw.length == 1 -> literal(raw)
+            !raw.startsWith("=") || raw.length == 1 -> src.stored(r, c)?.value ?: literal(raw)
             else -> {
+                src.stored(r, c)?.let { cache[k] = it.value ?: NULL; return it.value }
                 if (!visiting.add(k)) return CIRC
                 if (++depth > MAX_DEPTH) { depth--; visiting.remove(k); throw DeepEx() }
                 try { evalFormula(raw) } finally { depth--; visiting.remove(k) }
@@ -142,13 +159,15 @@ class FormulaEngine(private val src: Source) {
 
     private fun literal(raw: String): Any {
         src.number(raw)?.let { return it }
+        if (raw[0] == '#' && CellOut.isError(raw)) return FErr(raw)
         return when (raw.trim().uppercase()) { "TRUE" -> true; "FALSE" -> false; else -> raw }
     }
 
     /** Hitung teks rumus (tanpa sel asal) — mis. untuk pratinjau. */
     fun evalFormula(raw: String): Any? {
         val tree = trees.getOrPut(raw) {
-            try { Parser(raw.substring(1)).parseAll() } catch (_: Exception) { ErrN(ERROR) }
+            try { Parser(raw.substring(1)).parseAll() }
+            catch (_: Exception) { ErrN(if (FxSyntax.valid(FxNames.toFile(raw.substring(1)))) LATER else ERROR) }
         }
         return try {
             val v = eval(tree)
@@ -158,7 +177,7 @@ class FormulaEngine(private val src: Source) {
 
     // ---------- pengurai ----------
 
-    private inner class Parser(private val s: String) {
+    private class Parser(private val s: String) {
         private var p = 0
 
         fun parseAll(): Node {
@@ -239,6 +258,7 @@ class FormulaEngine(private val src: Source) {
                 }
                 throw IllegalArgumentException("kutip")
             }
+            if (ch.isDigit()) area(null)?.let { return it }   // 2:5 = baris utuh
             if (ch.isDigit() || ch == '.') {
                 val st = p
                 while (p < s.length && (s[p].isDigit() || s[p] == '.')) p++
@@ -253,16 +273,13 @@ class FormulaEngine(private val src: Source) {
                 p += code.length
                 return ErrN(FErr(code))
             }
-            if (ch == '$' || ch.isLetter()) {
+            if (ch == '\'' || ch.isDigit() || ch == '$' || ch == '_' || ch.isLetter()) sheetName()?.let { sh ->
+                return area(sh) ?: throw IllegalArgumentException("rujukan lembar")
+            }
+            if (ch == '$' || ch == '_' || ch.isLetter()) {
+                area(null)?.let { return it }
                 val st = p
-                ref()?.let { a ->
-                    if (eat(":")) {
-                        val b = ref() ?: throw IllegalArgumentException("rentang")
-                        return RangeN(a.first, a.second, b.first, b.second)
-                    }
-                    return RefN(a.first, a.second)
-                }
-                p = st
+                if (ch == '$') throw IllegalArgumentException("$")
                 while (p < s.length && (s[p].isLetterOrDigit() || s[p] == '.' || s[p] == '_')) p++
                 val name = s.substring(st, p).uppercase()
                 if (eat("(")) {
@@ -279,9 +296,47 @@ class FormulaEngine(private val src: Source) {
                     }
                     return Call(name, args)
                 }
-                return when (name) { "TRUE" -> Bool(true); "FALSE" -> Bool(false); else -> ErrN(NAME) }
+                return when (name) { "TRUE" -> Bool(true); "FALSE" -> Bool(false); else -> NameN(s.substring(st, p)) }
             }
             throw IllegalArgumentException("karakter $ch")
+        }
+
+        /** Awalan lembar ("Data!" / "'Data 1'!") pada posisi sekarang; null bila bukan (posisi tidak bergeser). */
+        private fun sheetName(): String? {
+            val st = p
+            val n = StringBuilder()
+            if (s[p] == '\'') {
+                p++
+                while (p < s.length) { if (s[p] == '\'') { if (p + 1 < s.length && s[p + 1] == '\'') { n.append('\''); p += 2; continue }; break }; n.append(s[p]); p++ }
+                p++
+            } else while (p < s.length && (s[p].isLetterOrDigit() || s[p] == '_' || s[p] == '.')) { n.append(s[p]); p++ }
+            if (n.isNotEmpty() && p < s.length && s[p] == '!' && n.none { it == '[' || it == ':' }) { p++; return n.toString() }
+            p = st
+            return null
+        }
+
+        /** Sel, rentang, kolom utuh (A:C), atau baris utuh (2:5) pada posisi sekarang; null bila bukan. */
+        private fun area(sheet: String?): Node? {
+            val st = p
+            ref()?.let { a ->
+                if (p < s.length && s[p] == ':') {
+                    p++
+                    val b = ref() ?: throw IllegalArgumentException("rentang")
+                    return RangeN(a.first, a.second, b.first, b.second, sheet)
+                }
+                return RefN(a.first, a.second, sheet)
+            }
+            p = st
+            val m = WHOLE.matchAt(s, p)
+            if (m != null && (m.range.last + 1 >= s.length || s[m.range.last + 1].let { !it.isLetterOrDigit() && it != '_' && it != '(' && it != '!' && it != '.' })) {
+                p = m.range.last + 1
+                val a = m.groupValues[1]; val b = m.groupValues[2]
+                return if (a[0].isLetter()) RangeN(0, FormulaRefs.colIndex(a), FormulaRefs.MAX_ROWS - 1, FormulaRefs.colIndex(b), sheet)
+                else RangeN(a.toInt() - 1, 0, b.toInt() - 1, FormulaRefs.MAX_COLS - 1, sheet)
+            }
+            if (sheet != null && s.startsWith("#REF!", p)) { p += 5; return ErrN(REF) }
+            p = st
+            return null
         }
 
         /** Rujukan sel A1 / $A$1 pada posisi sekarang; null bila bukan. */
@@ -312,12 +367,15 @@ class FormulaEngine(private val src: Source) {
         is Str -> n.v
         is Bool -> n.v
         is ErrN -> throw ErrEx(n.e)
-        is RefN -> { val v = cellValue(n.r, n.c); if (v is FErr) throw ErrEx(v); v }
-        is RangeN -> RangeV(minOf(n.r1, n.r2), minOf(n.c1, n.c2), maxOf(n.r1, n.r2), maxOf(n.c1, n.c2))
+        is NameN -> throw ErrEx(if (src.hasName(n.name)) LATER else NAME)
+        is RefN -> { val v = engine(n.sheet).cellValue(n.r, n.c); if (v is FErr) throw ErrEx(v); v }
+        is RangeN -> RangeV(engine(n.sheet), minOf(n.r1, n.r2), minOf(n.c1, n.c2), maxOf(n.r1, n.r2), maxOf(n.c1, n.c2))
         is Un -> if (n.op == '-') -num(eval(n.a)) else num(eval(n.a)) / 100.0
         is Bin -> bin(n)
         is Call -> call(n.name, n.args)
     }
+
+    private fun engine(sheet: String?): FormulaEngine = if (sheet == null) this else src.sheet(sheet) ?: throw ErrEx(REF)
 
     private fun bin(n: Bin): Any {
         val a = scalar(eval(n.a)); val b = scalar(eval(n.b))
@@ -350,7 +408,7 @@ class FormulaEngine(private val src: Source) {
     }
 
     private fun scalarOf(r: RangeV): Any? =
-        if (r.r1 == r.r2 && r.c1 == r.c2) cellValue(r.r1, r.c1).also { if (it is FErr) throw ErrEx(it) } else throw ErrEx(VALUE)
+        if (r.r1 == r.r2 && r.c1 == r.c2) r.at(r.r1, r.c1).also { if (it is FErr) throw ErrEx(it) } else throw ErrEx(VALUE)
 
     private fun scalar(v: Any?): Any? = if (v is RangeV) scalarOf(v) else v
 
@@ -387,15 +445,15 @@ class FormulaEngine(private val src: Source) {
 
     /** Rentang dipotong ke area yang berisi (A1:A1000000 tidak menelusuri sejuta sel kosong). */
     private inline fun forEachCell(r: RangeV, f: (Int, Int, Any?) -> Unit) {
-        val bottom = minOf(r.r2, src.rowCount() - 1); val right = minOf(r.c2, src.colCount() - 1)
-        for (rr in r.r1..bottom) for (cc in r.c1..right) f(rr, cc, cellValue(rr, cc))
+        val bottom = r.lastRow; val right = r.lastCol
+        for (rr in r.r1..bottom) for (cc in r.c1..right) f(rr, cc, r.at(rr, cc))
     }
 
     /** Angka dari argumen agregat: di dalam rentang hanya sel angka; argumen langsung dikonversi. */
     private fun numbers(args: List<Node>, out: ArrayList<Double> = ArrayList()): ArrayList<Double> {
         for (a in args) {
             // rujukan satu sel diperlakukan seperti rentang: teks di dalamnya diabaikan (SUM(A1) dengan A1 teks = 0)
-            if (a is RefN) { when (val x = cellValue(a.r, a.c)) { is Double -> out.add(x); is FErr -> throw ErrEx(x) }; continue }
+            if (a is RefN) { when (val x = engine(a.sheet).cellValue(a.r, a.c)) { is Double -> out.add(x); is FErr -> throw ErrEx(x) }; continue }
             when (val v = eval(a)) {
                 is RangeV -> forEachCell(v) { _, _, x -> when (x) { is Double -> out.add(x); is FErr -> throw ErrEx(x) } }
                 null -> {}
@@ -524,7 +582,7 @@ class FormulaEngine(private val src: Source) {
                 forEachCell(r) { rr, cc, v ->
                     if (test(v)) {
                         n++
-                        if (name != "COUNTIF") { val t = cellValue(sumR.r1 + (rr - r.r1), sumR.c1 + (cc - r.c1)); if (t is Double) total += t }
+                        if (name != "COUNTIF") { val t = sumR.at(sumR.r1 + (rr - r.r1), sumR.c1 + (cc - r.c1)); if (t is Double) total += t }
                     }
                 }
                 when (name) { "COUNTIF" -> n.toDouble(); "SUMIF" -> total; else -> if (n == 0) throw ErrEx(DIV0) else total / n }
@@ -551,32 +609,32 @@ class FormulaEngine(private val src: Source) {
                 val key = scalar(eval(a[0])); val t = range(a[1]); val idx = argNum(a, 2).toInt()
                 val approx = if (a.size > 3) bool(eval(a[3])) else true
                 val vert = name == "VLOOKUP"
-                val n = if (vert) minOf(t.r2, src.rowCount() - 1) - t.r1 + 1 else minOf(t.c2, src.colCount() - 1) - t.c1 + 1
+                val n = if (vert) t.lastRow - t.r1 + 1 else t.lastCol - t.c1 + 1
                 if (idx < 1 || idx > (if (vert) t.c2 - t.c1 + 1 else t.r2 - t.r1 + 1)) throw ErrEx(REF)
                 var hit = -1
                 for (i in 0 until n) {
-                    val v = if (vert) cellValue(t.r1 + i, t.c1) else cellValue(t.r1, t.c1 + i)
+                    val v = if (vert) t.at(t.r1 + i, t.c1) else t.at(t.r1, t.c1 + i)
                     val cmp = if (v == null) 1 else compareValues(v, key)
                     if (cmp == 0) { hit = i; break }
                     if (approx) { if (cmp < 0 && v != null) hit = i else if (cmp > 0 && v != null) break }
                 }
                 if (hit < 0) throw ErrEx(NA)
-                if (vert) cellValue(t.r1 + hit, t.c1 + idx - 1) else cellValue(t.r1 + idx - 1, t.c1 + hit)
+                if (vert) t.at(t.r1 + hit, t.c1 + idx - 1) else t.at(t.r1 + idx - 1, t.c1 + hit)
             }
             "INDEX" -> {
                 val t = range(a[0]); val r = argNum(a, 1).toInt(); val c = argNum(a, 2, 1.0).toInt()
                 val rr = if (t.r1 == t.r2 && a.size == 2) 1 else r
                 val cc = if (t.r1 == t.r2 && a.size == 2) r else c
                 if (rr < 1 || cc < 1 || t.r1 + rr - 1 > t.r2 || t.c1 + cc - 1 > t.c2) throw ErrEx(REF)
-                cellValue(t.r1 + rr - 1, t.c1 + cc - 1)
+                t.at(t.r1 + rr - 1, t.c1 + cc - 1)
             }
             "MATCH" -> {
                 val key = scalar(eval(a[0])); val t = range(a[1]); val type = argNum(a, 2, 1.0).toInt()
                 val vert = t.c1 == t.c2
-                val n = if (vert) minOf(t.r2, src.rowCount() - 1) - t.r1 + 1 else minOf(t.c2, src.colCount() - 1) - t.c1 + 1
+                val n = if (vert) t.lastRow - t.r1 + 1 else t.lastCol - t.c1 + 1
                 var hit = -1
                 for (i in 0 until n) {
-                    val v = if (vert) cellValue(t.r1 + i, t.c1) else cellValue(t.r1, t.c1 + i)
+                    val v = if (vert) t.at(t.r1 + i, t.c1) else t.at(t.r1, t.c1 + i)
                     if (v == null) continue
                     val cmp = compareValues(v, key)
                     when {
@@ -588,19 +646,19 @@ class FormulaEngine(private val src: Source) {
                 if (hit < 0) throw ErrEx(NA)
                 (hit + 1).toDouble()
             }
-            "TODAY" -> Calendar.getInstance().let { serial(it.get(Calendar.YEAR), it.get(Calendar.MONTH) + 1, it.get(Calendar.DAY_OF_MONTH)) }
+            "TODAY" -> Calendar.getInstance().let { serial(it.get(Calendar.YEAR), it.get(Calendar.MONTH) + 1, it.get(Calendar.DAY_OF_MONTH)) - src.dateBase() }
             "NOW" -> Calendar.getInstance().let {
-                serial(it.get(Calendar.YEAR), it.get(Calendar.MONTH) + 1, it.get(Calendar.DAY_OF_MONTH)) +
+                serial(it.get(Calendar.YEAR), it.get(Calendar.MONTH) + 1, it.get(Calendar.DAY_OF_MONTH)) - src.dateBase() +
                     (it.get(Calendar.HOUR_OF_DAY) * 3600 + it.get(Calendar.MINUTE) * 60 + it.get(Calendar.SECOND)) / 86400.0
             }
-            "DATE" -> serial(argNum(a, 0).toInt(), argNum(a, 1).toInt(), argNum(a, 2).toInt())
-            "YEAR" -> dateParts(argNum(a, 0))[0].toDouble()
-            "MONTH" -> dateParts(argNum(a, 0))[1].toDouble()
-            "DAY" -> dateParts(argNum(a, 0))[2].toDouble()
+            "DATE" -> serial(argNum(a, 0).toInt(), argNum(a, 1).toInt(), argNum(a, 2).toInt()) - src.dateBase()
+            "YEAR" -> dateParts(argNum(a, 0) + src.dateBase())[0].toDouble()
+            "MONTH" -> dateParts(argNum(a, 0) + src.dateBase())[1].toDouble()
+            "DAY" -> dateParts(argNum(a, 0) + src.dateBase())[2].toDouble()
             "ISBLANK" -> eval(a[0]).let { scalar(it) == null }
             "ISNUMBER" -> try { scalar(eval(a[0])) is Double } catch (_: ErrEx) { false }
             "ISTEXT" -> try { scalar(eval(a[0])) is String } catch (_: ErrEx) { false }
-            else -> throw ErrEx(NAME)
+            else -> throw ErrEx(if (FxNames.known(name)) LATER else NAME)
         }
     }
 }

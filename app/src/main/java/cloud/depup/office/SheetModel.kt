@@ -11,8 +11,8 @@ import kotlin.math.floor
  * - [SheetData]: satu lembar: baris (panjang tiap baris mengikuti isinya), jumlah kolom, ukuran kolom/baris khusus,
  *   sel gabungan.
  * - [Axis]: posisi & ukuran baris/kolom bervariasi tanpa batas jumlah (hanya ukuran yang diubah yang disimpan).
- * - [FormulaRefs]: menggeser rujukan rumus saat disalin/diurutkan dan saat baris/kolom disisipkan atau dihapus —
- *   seperti Excel ("=B2*C2" yang disalin satu baris ke bawah menjadi "=B3*C3").
+ * - [LineMap] & [FormulaRefs] (SheetRefs.kt): letak baris/kolom asal & penggeser rujukan rumus — seperti Excel
+ *   ("=B2*C2" yang disalin satu baris ke bawah menjadi "=B3*C3").
  */
 
 /** Format angka sel. */
@@ -67,6 +67,8 @@ object SheetUnits {
     /** Lebar Excel (karakter) → satuan; rumus yang sama dengan pratinjau: ⌊lebar × 7 + 5⌋. */
     fun ofChars(w: Float): Float = if (w <= 0f) 0f else floor(w * 7.0 + 5.0).toFloat()
     fun toChars(u: Float): Float = if (u <= 0f) 0f else (maxOf(0f, u - 5f) / 7f * 100f).let { kotlin.math.round(it) / 100f }
+    /** Lebar untuk ditulis ke berkas: dibaca kembali ([ofChars]) tepat sama. */
+    fun fileWidth(u: Float): Double = if (u <= 0f) 0.0 else kotlin.math.ceil((maxOf(0f, u - 5f) / 7.0) * 10000 - 1e-6) / 10000
 }
 
 data class CellStyle(
@@ -107,16 +109,46 @@ data class CellStyle(
     }
 }
 
+/**
+ * Rumus Excel yang belum bisa dihitung di Depup, atau teks yang mirip rumus/angka (kode "1001"): isi selnya tetap apa
+ * adanya, [value] = hasil terakhir dari Excel. Hanya berlaku selama isi sel masih [text] — begitu diketik ulang, gugur sendiri.
+ */
+class FxKeep(val text: String, val value: Any?, val kind: Int) {
+    companion object { const val FORMULA = 0; const val ARRAY = 1; const val TEXT = 2 }
+}
+
 class SheetCell(var valStr: String = "", style: CellStyle = CellStyle.DEFAULT) {
     var style: CellStyle = CellStyle.intern(style)
         set(v) { field = CellStyle.intern(v) }
+
+    /** Lihat [FxKeep]; dibaca lewat [kept]. */
+    var keep: FxKeep? = null
+    val kept: FxKeep? get() = keep?.takeIf { it.text == valStr }
+
+    /** Rumus ditulis ulang karena baris/kolom/lembar bergeser: hasil dari Excel tetap berlaku. */
+    fun rewrite(f: String) { keep = kept?.let { FxKeep(f, it.value, it.kind) }; valStr = f }
+
+    /** Isi, gaya, dan hasil simpanan [o] disalin ke sel ini (objek selnya tetap). null = kosongkan. */
+    fun take(o: SheetCell?) { valStr = o?.valStr ?: ""; style = o?.style ?: CellStyle.DEFAULT; keep = o?.keep }
+
+    /**
+     * Salinan [o] yang berpindah sejauh (dr, dc): rujukan relatif rumusnya ikut bergeser. [moved] = barisnya ikut pindah
+     * (diurutkan), jadi hasil terakhir dari Excel tetap berlaku; pada salinan biasa hasilnya belum tentu sama.
+     */
+    fun copyOf(o: SheetCell?, dr: Int, dc: Int, moved: Boolean = false) {
+        take(o)
+        if (valStr.length < 2 || valStr[0] != '=' || kept?.kind == FxKeep.TEXT) return
+        val f = FormulaRefs.shift(valStr, dr, dc)
+        if (f == valStr) return
+        if (moved) rewrite(f) else { valStr = f; keep = null }
+    }
 
     /** Kompatibel dengan kode lama (tebal / warna isi). */
     constructor(valStr: String, isBold: Boolean, bgColor: Int = 0) : this(valStr, CellStyle(bold = isBold, fill = bgColor))
 
     val isBold get() = style.bold
     val bgColor get() = style.fill
-    fun copy() = SheetCell(valStr, style)
+    fun copy() = SheetCell(valStr, style).also { it.keep = keep }
     val isBlank get() = valStr.isEmpty() && style.isDefault
 }
 
@@ -215,6 +247,51 @@ class Axis(var def: Float) {
     fun copyFrom(o: Axis) { def = o.def; sizes.clear(); sizes.putAll(o.sizes); dirty = true }
 }
 
+/** Lembar ke-[index] di workbook.xml berkas asal; [rows]×[cols] = ukuran isi saat dibuka. */
+class SheetOrigin(val index: Int, val name: String, val rows: Int, val cols: Int)
+
+/** Tabel Excel ("Format as Table"): [ref] rentang di berkas asal, [endless] = ditarik melewati isi terakhir. */
+class SheetTable(val name: String, val ref: CellRange, val endless: Boolean, val header: Int, val total: Int, val stripes: Boolean, val look: XlsxTableLook.Look?)
+
+class SheetNote(val author: String, val text: String)
+
+/**
+ * Format sel KOSONG yang tidak tampak (font, format angka, perataan) — mis. kolom harga yang sudah berformat "Rp" tapi
+ * belum diisi. Disimpan sebagai rentang per kolom: sejuta baris berformat sama = satu entri.
+ */
+class BlankStyles {
+    private class Run(val r0: Int, var r1: Int, val st: CellStyle)
+    private val cells = HashMap<Int, ArrayList<Run>>()
+    private val rows = TreeMap<Int, CellStyle>()
+    private val cols = ArrayList<Triple<Int, Int, CellStyle>>()
+    private var n = 0
+    val isEmpty get() = n == 0
+    /** Gaya bawaan buku kerja (indeks gaya 0). */
+    var base: CellStyle = CellStyle.DEFAULT
+
+    fun cell(r: Int, c: Int, st: CellStyle) {
+        val list = cells.getOrPut(c) { ArrayList(2) }
+        val l = list.lastOrNull()
+        if (l != null && l.r1 == r - 1 && l.st === st) { l.r1 = r; return }
+        if (n >= MAX) return
+        n++; list.add(Run(r, r, st))
+    }
+    fun row(r: Int, st: CellStyle) { if (n < MAX) { n++; rows[r] = st } }
+    fun col(c0: Int, c1: Int, st: CellStyle) { n++; cols.add(Triple(c0, c1, st)) }
+
+    /** Urutan Excel: format selnya sendiri → format baris → format kolom. */
+    fun at(r: Int, c: Int): CellStyle {
+        cells[c]?.let { l ->
+            var lo = 0; var hi = l.size - 1
+            while (lo <= hi) { val m = (lo + hi) ushr 1; val x = l[m]; if (r < x.r0) hi = m - 1 else if (r > x.r1) lo = m + 1 else return x.st }
+        }
+        rows[r]?.let { return it }
+        for (k in cols) if (c in k.first..k.second) return k.third
+        return base
+    }
+    private companion object { const val MAX = 100_000 }
+}
+
 /** Satu lembar kerja. */
 class SheetData(
     var name: String,
@@ -225,6 +302,104 @@ class SheetData(
     val colW = Axis(DEFAULT_COL_W)
     val rowH = Axis(DEFAULT_ROW_H)
     val merges = ArrayList<CellRange>()
+
+    // ---------- jejak ke berkas asal ([XlsxPatch] hanya menulis ulang yang berubah) ----------
+
+    /** Lembar ini berasal dari berkas yang dibuka; null = lembar baru. */
+    var origin: SheetOrigin? = null
+    /** Letak baris & kolom berkas asal sekarang. */
+    var rowMap: LineMap = LineMap.IDENTITY
+    var colMap: LineMap = LineMap.IDENTITY
+    /** Disembunyikan di Excel: tetap bisa dibuka di sini, tabnya redup. */
+    var hidden = false
+    /** Tabel Excel (koordinat berkas asal). */
+    var tables: List<SheetTable> = emptyList()
+    /** Format sel kosong yang tidak tampak (koordinat berkas asal). */
+    var blanks: BlankStyles? = null
+    /** Gambar, grafik, dan bentuk (koordinat sekarang). */
+    var objects: List<SheetObject> = emptyList()
+    /** Komentar sel: kunci [cellKey] dalam koordinat berkas asal. */
+    var notes: Map<Long, SheetNote> = emptyMap()
+    /** Isi berkas asal yang tidak tampil di editor (jumlah grafik, format bersyarat, …). */
+    var extra: XlsxInventory? = null
+    /** Rumus larik yang menempati beberapa sel (koordinat berkas asal). */
+    var arrays: List<CellRange> = emptyList()
+
+    /** Tabel dengan rentangnya sekarang. */
+    class LiveTable(val t: SheetTable, val at: CellRange)
+    private var liveR: LineMap? = null
+    private var liveC: LineMap? = null
+    private var liveOf: List<SheetTable>? = null
+    private var live: List<LiveTable> = emptyList()
+
+    fun liveTables(): List<LiveTable> {
+        if (tables.isEmpty()) return emptyList()
+        if (liveR !== rowMap || liveC !== colMap || liveOf !== tables) {
+            live = tables.mapNotNull { t ->
+                val a = rowMap.range(t.ref.top, t.ref.bottom, FormulaRefs.MAX_ROWS); val b = colMap.range(t.ref.left, t.ref.right, FormulaRefs.MAX_COLS)
+                if (a == null || b == null) null else LiveTable(t, CellRange(a[0], b[0], a[1], b[1]))
+            }
+            liveR = rowMap; liveC = colMap; liveOf = tables
+        }
+        return live
+    }
+
+    fun tableAt(r: Int, c: Int): LiveTable? {
+        val l = liveTables()
+        for (i in l.indices) { val t = l[i]; if (t.at.contains(r, c) && (!t.t.endless || r < rows.size)) return t }
+        return null
+    }
+
+    /**
+     * Gaya yang TAMPAK: gaya sel ditambah warna Tabel Excel di bawahnya. Warna tabel tidak pernah ditulis ke gaya sel —
+     * dulu mengurutkan/menyisipkan baris mengacak belangnya, dan tersimpan sebagai warna isi mati.
+     */
+    fun look(r: Int, c: Int): CellStyle {
+        val st = cell(r, c)?.style ?: CellStyle.DEFAULT
+        if (tables.isEmpty()) return st
+        val t = tableAt(r, c) ?: return st
+        val k = t.t.look ?: return st
+        val bottom = if (t.t.endless) rows.size - 1 else t.at.bottom
+        return XlsxTableLook.over(st, XlsxTableLook.partFor(k, r, t.at.top, bottom, t.t.header, if (t.t.endless) 0 else t.t.total, t.t.stripes))
+    }
+
+    /** Format yang sudah disiapkan di berkas untuk sel yang masih kosong; baris baru mengikuti baris di atasnya. */
+    fun hint(r: Int, c: Int): CellStyle {
+        val b = blanks ?: return CellStyle.DEFAULT
+        val co = colMap.toOld(c); if (co < 0) return b.base
+        var k = r; while (k >= 0 && rowMap.toOld(k) < 0) k--
+        return if (k < 0) b.base else b.at(rowMap.toOld(k), co)
+    }
+
+    /** Isi sel dari ketikan/tempel: sel kosong tanpa gaya memakai format yang disiapkan berkasnya. */
+    fun type(r: Int, c: Int, text: String): SheetCell {
+        val cell = ensure(r, c)
+        if (text.isNotEmpty() && cell.valStr.isEmpty() && cell.style.isDefault && blanks != null) cell.style = hint(r, c)
+        cell.valStr = text
+        return cell
+    }
+
+    fun noteAt(r: Int, c: Int): SheetNote? {
+        if (notes.isEmpty()) return null
+        val ro = rowMap.toOld(r); val co = colMap.toOld(c)
+        return if (ro < 0 || co < 0) null else notes[cellKey(ro, co)]
+    }
+
+    /** Rumus larik beberapa sel yang memuat sel ini; null = tidak ada. */
+    fun arrayAt(r: Int, c: Int): CellRange? {
+        for (a in arrays) {
+            val x = rowMap.range(a.top, a.bottom, FormulaRefs.MAX_ROWS) ?: continue; val y = colMap.range(a.left, a.right, FormulaRefs.MAX_COLS) ?: continue
+            if (r in x[0]..x[1] && c in y[0]..y[1]) return CellRange(x[0], y[0], x[1], y[1])
+        }
+        return null
+    }
+
+    /** Peta & objek ikut bergeser saat [n] baris/kolom disisipkan (n > 0) / dihapus di [at]. Dipanggil SEBELUM ukuran digeser. */
+    fun shiftOrigin(rowAxis: Boolean, at: Int, n: Int) {
+        if (objects.isNotEmpty()) objects = objects.map { it.shifted(this, rowAxis, at, n) }
+        if (rowAxis) rowMap = if (n > 0) rowMap.insert(at, n) else rowMap.delete(at, -n)
+        else colMap = if (n > 0) colMap.insert(at, n) else colMap.delete(at, -n)
+    }
 
     fun cell(r: Int, c: Int): SheetCell? = rows.getOrNull(r)?.getOrNull(c)
 
@@ -242,6 +417,8 @@ class SheetData(
     }
 
     companion object {
+        fun cellKey(r: Int, c: Int): Long = (r.toLong() shl 32) or (c.toLong() and 0xFFFFFFFFL)
+
         /** 8,43 karakter Excel ([SheetUnits]). */
         const val DEFAULT_COL_W = 64f
         /** 15 pt ([SheetUnits]). */
@@ -272,113 +449,4 @@ class UndoStack(private val limit: Int = 200) {
     fun undo(): Edit? = done.removeLastOrNull()?.also { it.undo(); undone.addLast(it); onChange?.invoke() }
     fun redo(): Edit? = undone.removeLastOrNull()?.also { it.redo(); done.addLast(it); onChange?.invoke() }
     fun clear() { done.clear(); undone.clear(); onChange?.invoke() }
-}
-
-/**
- * Rujukan sel di dalam rumus. Teks di antara tanda kutip tidak disentuh; nama fungsi (huruf+angka diikuti "(",
- * mis. LOG10) bukan rujukan. Rujukan yang hilang menjadi #REF! — sama seperti Excel.
- */
-object FormulaRefs {
-    private val REF = Regex("(\\$?)([A-Za-z]{1,3})(\\$?)([0-9]{1,7})")
-
-    private class Ref(var colAbs: Boolean, var col: Int, var rowAbs: Boolean, var row: Int) {
-        override fun toString() = (if (colAbs) "$" else "") + CellRange.colName(col) + (if (rowAbs) "$" else "") + (row + 1)
-    }
-
-    private fun colIndex(letters: String): Int {
-        var n = 0
-        for (ch in letters) n = n * 26 + (ch.uppercaseChar() - 'A' + 1)
-        return n - 1
-    }
-
-    /**
-     * Tulis ulang setiap rujukan / rentang dalam [f] lewat [map]. [map] menerima (awal, akhir) — akhir null untuk
-     * rujukan tunggal — dan mengembalikan teks pengganti.
-     */
-    private fun rewrite(f: String, map: (Ref, Ref?) -> String): String {
-        if (!f.startsWith("=")) return f
-        val sb = StringBuilder()
-        var i = 0
-        var inStr = false
-        while (i < f.length) {
-            val ch = f[i]
-            if (ch == '"') { inStr = !inStr; sb.append(ch); i++; continue }
-            if (inStr) { sb.append(ch); i++; continue }
-            val prev = if (i > 0) f[i - 1] else ' '
-            if ((ch == '$' || ch.isLetter()) && !(prev.isLetterOrDigit() || prev == '_' || prev == '.')) {
-                val m1 = REF.matchAt(f, i)
-                if (m1 != null && !followedByNameChar(f, m1.range.last + 1)) {
-                    val a = toRef(m1)
-                    var end = m1.range.last + 1
-                    var b: Ref? = null
-                    if (end < f.length && f[end] == ':') {
-                        val m2 = REF.matchAt(f, end + 1)
-                        if (m2 != null && !followedByNameChar(f, m2.range.last + 1)) { b = toRef(m2); end = m2.range.last + 1 }
-                    }
-                    if (a != null) { sb.append(map(a, b)); i = end; continue }
-                }
-                // nama fungsi / teks lain: salin utuh sampai bukan huruf/angka
-                var j = i
-                while (j < f.length && (f[j].isLetterOrDigit() || f[j] == '_' || f[j] == '.' || f[j] == '$')) j++
-                sb.append(f, i, j); i = j; continue
-            }
-            sb.append(ch); i++
-        }
-        return sb.toString()
-    }
-
-    private fun followedByNameChar(f: String, at: Int): Boolean =
-        at < f.length && (f[at] == '(' || f[at].isLetterOrDigit() || f[at] == '_' || f[at] == '!')
-
-    private fun toRef(m: MatchResult): Ref? {
-        val col = colIndex(m.groupValues[2]); val row = m.groupValues[4].toIntOrNull()?.minus(1) ?: return null
-        if (col < 0 || col > 16383 || row < 0) return null
-        return Ref(m.groupValues[1] == "$", col, m.groupValues[3] == "$", row)
-    }
-
-    /** Salin/pindah rumus sejauh (dr, dc): bagian relatif ikut bergeser, bagian $ tetap. */
-    fun shift(f: String, dr: Int, dc: Int): String {
-        if (dr == 0 && dc == 0) return f
-        return rewrite(f) { a, b ->
-            fun mv(x: Ref): Boolean {
-                if (!x.rowAbs) x.row += dr
-                if (!x.colAbs) x.col += dc
-                return x.row >= 0 && x.col >= 0
-            }
-            val ok = mv(a) and (b == null || mv(b))
-            if (!ok) "#REF!" else if (b == null) a.toString() else "$a:$b"
-        }
-    }
-
-    /**
-     * Baris ([rows] = true) atau kolom disisipkan ([n] > 0) / dihapus ([n] < 0) di [at]: semua rujukan (juga yang
-     * $) ke indeks ≥ [at] ikut bergeser; rentang menyusut/memanjang; rujukan ke bagian yang dihapus menjadi #REF!.
-     */
-    fun structural(f: String, rows: Boolean, at: Int, n: Int): String {
-        if (n == 0) return f
-        return rewrite(f) { a, b ->
-            fun get(x: Ref) = if (rows) x.row else x.col
-            fun put(x: Ref, v: Int) { if (rows) x.row = v else x.col = v }
-            if (n > 0) {
-                if (get(a) >= at) put(a, get(a) + n)
-                if (b != null && get(b) >= at) put(b, get(b) + n)
-                if (b == null) a.toString() else "$a:$b"
-            } else {
-                val delEnd = at - n - 1   // indeks terakhir yang dihapus
-                fun mapIdx(i: Int): Int = if (i > delEnd) i + n else i
-                if (b == null) {
-                    if (get(a) in at..delEnd) "#REF!" else { put(a, mapIdx(get(a))); a.toString() }
-                } else {
-                    val lo = minOf(get(a), get(b)); val hi = maxOf(get(a), get(b))
-                    if (lo >= at && hi <= delEnd) "#REF!"
-                    else {
-                        val nlo = if (lo in at..delEnd) at else mapIdx(lo)
-                        val nhi = if (hi in at..delEnd) at - 1 else mapIdx(hi)
-                        if (get(a) <= get(b)) { put(a, nlo); put(b, nhi) } else { put(b, nlo); put(a, nhi) }
-                        "$a:$b"
-                    }
-                }
-            }
-        }
-    }
 }
