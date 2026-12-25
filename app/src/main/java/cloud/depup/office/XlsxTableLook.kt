@@ -2,7 +2,7 @@ package cloud.depup.office
 
 /**
  * Perkiraan rupa gaya Tabel Excel bawaan ("Format as Table": TableStyleLight/Medium/Dark1–28) — kepala berwarna &
- * baris belang. Dipakai BERSAMA oleh pratinjau ([XlsxHtml], jadi CSS) dan editor ([XlsxBookReader], jadi gaya sel),
+ * baris belang. Dipakai BERSAMA oleh pratinjau ([XlsxHtml], jadi CSS) dan editor ([SheetData.look], jadi lapisan di atas gaya sel),
  * sehingga warna tabel di keduanya sama persis. Murni (tanpa Android), diuji di XlsxTableLookTest.
  */
 object XlsxTableLook {
@@ -32,7 +32,29 @@ object XlsxTableLook {
         )
     }
 
-    class Look(val header: Part, val band: Part?, val body: Part, val total: Part)
+    class Look(val header: Part, val band: Part?, val body: Part, val total: Part) {
+        val banded: Part = body.plus(band)
+    }
+
+    private val overs = java.util.IdentityHashMap<Part, HashMap<CellStyle, CellStyle>>()
+
+    /** Gaya sel [st] di atas bagian tabel [p]: format yang diatur langsung di sel tetap menang. Hasilnya dipakai ulang. */
+    @Synchronized fun over(st: CellStyle, p: Part): CellStyle {
+        if (overs.size > 256) overs.clear()
+        return overs.getOrPut(p) { HashMap() }.getOrPut(st) {
+            fun argb(rgb: Int?) = rgb?.let { (0xFF shl 24) or (it and 0xFFFFFF) } ?: 0
+            CellStyle.intern(st.copy(
+                fill = if (st.fill != 0) st.fill else argb(p.fill),
+                // warna teks tabel (mis. putih di kepala berwarna) berlaku bila sel tidak punya warna teks sendiri
+                color = if (st.color != 0) st.color else argb(p.color),
+                bold = st.bold || p.bold,
+                bL = if (st.bL != 0) st.bL else p.border,
+                bR = if (st.bR != 0) st.bR else p.border,
+                bT = if (st.bT != 0) st.bT else if (p.borderTop != 0) p.borderTop else p.border,
+                bB = if (st.bB != 0) st.bB else if (p.borderBottom != 0) p.borderBottom else p.border
+            ))
+        }
+    }
 
     private const val WHITE = 0xFFFFFF
     private const val BLACK = 0x000000
@@ -74,7 +96,7 @@ object XlsxTableLook {
     fun partFor(look: Look, r: Int, r0: Int, r1: Int, headerRows: Int, totalRows: Int, stripes: Boolean): Part = when {
         r < r0 + headerRows -> look.header
         totalRows > 0 && r > r1 - totalRows -> look.total
-        stripes && look.band != null && (r - r0 - headerRows) % 2 == 0 -> look.body.plus(look.band)
+        stripes && look.band != null && (r - r0 - headerRows) % 2 == 0 -> look.banded
         else -> look.body
     }
 }

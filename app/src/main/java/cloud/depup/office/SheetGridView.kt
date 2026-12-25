@@ -249,7 +249,7 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
                 for (c in c0..c1) {
                     val cw = colWpx(c); if (cw <= 0f) continue
                     if (covered(r, c)) continue
-                    val fill = sh.cell(r, c)?.style?.fill ?: 0
+                    val fill = sh.look(r, c).fill
                     if (fill != 0) { fillP.color = fill; val x = sx(colX(c)); canvas.drawRect(x, y, x + cw, y + rh, fillP) }
                 }
             }
@@ -264,7 +264,7 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
             // sel gabungan: satu kotak utuh (menutup garis kisi di dalamnya)
             for (m in mergesInView) {
                 mergeRect(m)
-                val fill = sh.cell(m.top, m.left)?.style?.fill ?: 0
+                val fill = sh.look(m.top, m.left).fill
                 fillP.color = if (fill != 0) fill else PAPER
                 canvas.drawRect(rf.left + 1, rf.top + 1, rf.right - 1, rf.bottom - 1, fillP)
                 if (src.gridlines()) { lineP.color = GRID; canvas.drawRect(rf, lineP) }
@@ -337,8 +337,9 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
             val rh = rowHpx(r); if (rh <= 0f) continue
             val row = sh.rows.getOrNull(r) ?: continue
             val y = sy(rowY(r))
-            for (c in c0..min(c1, row.size - 1)) {
-                val st = row[c].style
+            // garis Tabel Excel juga ada di sel yang belum pernah diisi
+            for (c in c0..(if (sh.tables.isEmpty()) min(c1, row.size - 1) else c1)) {
+                val st = sh.look(r, c)
                 if (!st.hasBorder) continue
                 val cw = colWpx(c); if (cw <= 0f) continue
                 val x = sx(colX(c))
@@ -370,7 +371,7 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
     private fun drawText(canvas: Canvas, r: Int, c: Int, x: Float, y: Float, cw: Float, rh: Float, lastVisibleCol: Int) {
         val text = src.text(r, c)
         if (text.isEmpty()) return
-        val st = sheet.cell(r, c)?.style ?: CellStyle.DEFAULT
+        val st = sheet.look(r, c)
         applyStyle(st)
         val align = src.align(r, c)
         val inner = cw - textPad * 2
@@ -493,7 +494,7 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
             // sel aktif di dalam seleksi tetap polos (warna isinya sendiri) — di posisi aslinya, bukan yang mengalir
             val tr = am?.top ?: ar; val tc = am?.left ?: ac
             rf.set(sx(goal[4]), sy(goal[5]), sx(goal[6]), sy(goal[7]))
-            val fill = sheet.cell(tr, tc)?.style?.fill ?: 0
+            val fill = sheet.look(tr, tc).fill
             // sel aktif = warna selnya sendiri / kertas putih (dulu C.SURFACE: hitam di tema gelap)
             fillP.color = if (fill != 0) fill else PAPER
             rf.inset(1f, 1f)
@@ -933,7 +934,7 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
         fun measure(r: Int) {
             val m = sheet.mergeAt(r, c); if (m != null) return
             val t = src.text(r, c); if (t.isEmpty()) return
-            val st = sheet.cell(r, c)?.style ?: CellStyle.DEFAULT
+            val st = sheet.look(r, c)
             if (st.wrap) return
             applyStyle(st)
             widest = max(widest, cellP.measureText(t))
@@ -948,7 +949,7 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
         var tallest = 0f
         for (c in 0 until sheet.cols) {
             val t = src.text(r, c); if (t.isEmpty()) continue
-            val st = sheet.cell(r, c)?.style ?: CellStyle.DEFAULT
+            val st = sheet.look(r, c)
             applyStyle(st)
             val h = if (st.wrap) {
                 val inner = (colWpx(c) - textPad * 2).toInt().coerceAtLeast(1)

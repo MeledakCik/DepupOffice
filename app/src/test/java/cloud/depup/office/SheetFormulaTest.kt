@@ -106,4 +106,60 @@ class SheetFormulaTest {
         assertTrue(!FormulaEngine.supported("=XLOOKUP(A1,B:B,C:C)"))
         assertTrue(!FormulaEngine.supported("=Sheet2!A1"))
     }
+
+    // ---------- antar lembar, kolom utuh, dan rumus yang belum didukung ----------
+
+    /** Buku kerja mini: nama lembar → sel. */
+    private fun book(cells: Map<String, Map<String, String>>, kept: Map<String, Any?> = emptyMap()): (String) -> FormulaEngine {
+        val made = HashMap<String, FormulaEngine>()
+        lateinit var get: (String) -> FormulaEngine?
+        get = { n -> cells.entries.firstOrNull { it.key.equals(n, true) }?.let { (name, m) ->
+            made.getOrPut(name) { FormulaEngine(object : FormulaEngine.Source {
+                override fun raw(r: Int, c: Int) = m[CellRange.a1(r, c)]
+                override fun rowCount() = 20
+                override fun colCount() = 6
+                override fun number(text: String) = SheetNumber.parse(text)
+                override fun stored(r: Int, c: Int) = kept["$name!${CellRange.a1(r, c)}"]?.let { FormulaEngine.Stored(it) }
+                override fun sheet(name: String) = get(name)
+                override fun hasName(name: String) = name == "TotalJual"
+            }) }
+        } }
+        return { get(it)!! }
+    }
+
+    @Test
+    fun crossSheetAndWholeColumn() {
+        val b = book(mapOf(
+            "Jan 24" to mapOf("A1" to "Kopi", "B1" to "10", "A2" to "Teh", "B2" to "0.075", "C1" to "=Rekap!A1"),
+            "Rekap" to mapOf("A1" to "=SUM('Jan 24'!B:B)", "A2" to "='jan 24'!B1*2", "A3" to "=VLOOKUP(\"Teh\",'Jan 24'!A:B,2,FALSE)", "A4" to "=SUM('Jan 24'!\$1:\$1)",
+                "A5" to "=Hilang!A1", "A6" to "=COUNTIF('Jan 24'!A:A,\"T*\")", "B1" to "='Jan 24'!C1", "C1" to "=C2", "C2" to "='Jan 24'!D1")
+        ))("Rekap")
+        assertEquals(10.075, b.value(0, 0)); assertEquals(20.0, b.value(1, 0)); assertEquals(0.075, b.value(2, 0))
+        assertEquals("#REF!", b.value(4, 0).toString()); assertEquals(1.0, b.value(5, 0)); assertEquals(10.075, b.value(0, 1))
+        // baris utuh: B1 + C1 (= A1 lembar ini)
+        assertEquals(20.075, b.value(3, 0) as Double, 1e-9)
+    }
+
+    @Test
+    fun crossSheetCycleIsReported() {
+        val b = book(mapOf("A" to mapOf("A1" to "=B!A1+1"), "B" to mapOf("A1" to "=A!A1+1")))("A")
+        assertEquals("#SIKLUS!", b.value(0, 0).toString())
+    }
+
+    @Test
+    fun unsupportedFormulasKeepExcelResult() {
+        val b = book(mapOf("S" to mapOf("A1" to "=SUMIFS(B1:B3,C1:C3,1)", "A2" to "=A1*2", "A3" to "=XLOOKUP(1,B1:B2,C1:C2)", "A4" to "=TotalJual+1", "A5" to "=NGAWUR(1)", "A6" to "=SUM(1",
+            "A7" to "=IFERROR(A3,\"ganti\")", "B5" to "== Judul ==")), mapOf("S!A1" to 41.0, "S!B5" to "== Judul =="))("S")
+        assertEquals(41.0, b.value(0, 0)); assertEquals(82.0, b.value(1, 0))
+        assertEquals(FormulaEngine.LATER, b.value(2, 0)); assertEquals(FormulaEngine.LATER, b.value(3, 0))
+        assertEquals("#NAME?", b.value(4, 0).toString()); assertEquals("#ERROR!", b.value(5, 0).toString()); assertEquals("== Judul ==", b.value(4, 1))
+    }
+
+    @Test
+    fun supportedNeedsRealSyntaxAndSheets() {
+        assertTrue(FormulaEngine.supported("=SUM(A:A)+'Data 1'!B2") { it == "Data 1" })
+        assertTrue(!FormulaEngine.supported("=SUM(A:A)+'Data 2'!B2") { it == "Data 1" })
+        assertTrue(!FormulaEngine.supported("=TotalJual*2")); assertTrue(!FormulaEngine.supported("=Stok[Masuk]")); assertTrue(!FormulaEngine.supported("=SUM(1"))
+        assertTrue(FormulaEngine.supported("=SUM(#REF!)")); assertTrue(!FormulaEngine.supported("=[1]Data!A1"))
+    }
 }

@@ -1415,9 +1415,9 @@ class SaveOption(val title: String, val desc: String, val tag: String? = null, v
 /** Modal "Simpan & Ekspor": nama berkas + (opsional) pilihan kualitas. */
 fun AppCompatActivity.saveSheet(
     title: String, sub: String, defaultName: String, options: List<SaveOption>?, defaultOpt: Int,
-    confirmLabel: String, ext: String = "pdf", onConfirm: (name: String, opt: Int) -> Unit
+    confirmLabel: String, ext: String = "pdf", iconRes: Int = R.drawable.ic_pdf, extra: View? = null, onConfirm: (name: String, opt: Int) -> Unit
 ) = sheet { body, dismiss ->
-    sheetHeader(body, R.drawable.ic_pdf, C.ACCENT, C.BLUE_BG, title, sub, dismiss)
+    sheetHeader(body, iconRes, C.ACCENT, C.BLUE_BG, title, sub, dismiss)
     val pad = vbox().apply { setPadding(dp(20), dp(16), dp(20), dp(16)) }
     pad.add(tv("Nama Berkas", 14f, C.TEXT, true))
     val nameRow = LinearLayout(this).apply {
@@ -1442,6 +1442,7 @@ fun AppCompatActivity.saveSheet(
     nameRow.add(et, w = 0, weight = 1f)
     nameRow.add(pill(".$ext", C.ACCENT, C.BLUE_BG, 12f), w = WRAP)
     pad.add(nameRow, top = 8)
+    extra?.let { pad.add(it, top = 12) }
 
     var sel = defaultOpt
     if (options != null) {
@@ -1511,9 +1512,9 @@ fun AppCompatActivity.saveSheet(
 
 class SheetAction(val iconRes: Int, val label: String, val tint: Int = C.ACCENT, val bg: Int = C.BLUE_BG, val run: () -> Unit)
 
-/** Sheet hasil: tombol utama + daftar aksi (simpan, brankas, WA, bagikan). */
+/** Sheet hasil: tombol utama + daftar aksi (simpan, brankas, WA, bagikan). [block] = kartu tambahan di atas tombol. */
 fun AppCompatActivity.resultSheet(
-    title: String, sub: String, extra: String, primary: String, onPrimary: () -> Unit, actions: List<SheetAction>
+    title: String, sub: String, extra: String, primary: String, onPrimary: () -> Unit, actions: List<SheetAction>, block: View? = null
 ) = sheet { body, dismiss ->
     sheetHeader(body, R.drawable.ic_check_ok, C.TEAL, C.TEAL_BG, title, sub, dismiss)
     val pad = vbox().apply { setPadding(dp(20), dp(16), dp(20), dp(8)) }
@@ -1521,7 +1522,8 @@ fun AppCompatActivity.resultSheet(
         background = shape(C.SURFACE2, 14)
         setPadding(dp(14), dp(10), dp(14), dp(10))
     })
-    pad.add(btn(primary, true, C.ACCENT, R.drawable.ic_doc) { dismiss(); onPrimary() }, top = if (extra.isBlank()) 0 else 12)
+    block?.let { pad.add(it, top = if (extra.isBlank()) 0 else 10) }
+    pad.add(btn(primary, true, C.ACCENT, R.drawable.ic_doc) { dismiss(); onPrimary() }, top = if (extra.isBlank() && block == null) 0 else 12)
     pad.add(tv("Simpan & Bagikan", 14f, C.TEXT, true), top = 18)
     actions.forEachIndexed { i, a ->
         pad.add(actionRow(a.iconRes, a.label, "", a.tint, a.bg) { dismiss(); a.run() }, top = 8)
@@ -1558,7 +1560,7 @@ fun AppCompatActivity.fail(t: Throwable, retry: (() -> Unit)? = null) {
  * "Sedang diproses": kartu DepUp kecil melayang di tengah (putaran biru + pesan), bukan dialog peringatan bawaan.
  * Tidak bisa ditutup pengguna; pemanggil menutupnya sendiri.
  */
-fun AppCompatActivity.busy(msg: String): Dialog {
+fun AppCompatActivity.busy(msg: String): BusyDialog {
     val d = BusyDialog(this)
     d.requestWindowFeature(Window.FEATURE_NO_TITLE)
     val card = LinearLayout(this).apply {
@@ -1571,7 +1573,9 @@ fun AppCompatActivity.busy(msg: String): Dialog {
         contentDescription = msg
     }
     card.add(ProgressBar(this).apply { indeterminateTintList = ColorStateList.valueOf(C.ACCENT) }, w = dp(26), h = dp(26))
-    card.add(tv(msg, 15f, C.TEXT, true).apply { setPadding(dp(14), 0, 0, 0); maxWidth = resources.displayMetrics.widthPixels - dp(150) }, w = WRAP)
+    val label = tv(msg, 15f, C.TEXT, true).apply { setPadding(dp(14), 0, 0, 0); maxWidth = resources.displayMetrics.widthPixels - dp(150) }
+    card.add(label, w = WRAP)
+    d.say = { t -> if (d.isShowing && label.text.toString() != t) { label.morphText(t); card.contentDescription = t } }
     // ruang di sekeliling kartu agar bayangannya tidak terpotong jendela
     val frame = FrameLayout(this).apply { setPadding(dp(20), dp(20), dp(20), dp(20)) }
     frame.addView(card, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.CENTER))
@@ -1600,7 +1604,6 @@ fun AppCompatActivity.busy(msg: String): Dialog {
         if (!d.isShowing) return@postDelayed
         val hint = tv("Masih diproses, mohon tunggu…", 13f, C.MUTED).apply { setPadding(dp(14), dp(2), 0, 0) }
         val col = vbox()
-        val label = card.getChildAt(1)
         card.removeView(label)
         col.add(label, w = WRAP); col.add(hint, w = WRAP)
         card.add(col, w = WRAP)
@@ -1612,6 +1615,8 @@ fun AppCompatActivity.busy(msg: String): Dialog {
 /** Dialog "sedang diproses" yang tidak berkedip: bila sudah tampil, ditutup paling cepat 400 ms setelah muncul. */
 class BusyDialog(ctx: Context) : Dialog(ctx) {
     var shownAt = 0L
+    /** Ganti pesannya di tengah jalan (tahap pekerjaan). Thread UI. */
+    var say: (String) -> Unit = {}
     override fun dismiss() {
         val left = if (shownAt == 0L) 0L else MIN_SHOW_MS - (android.os.SystemClock.uptimeMillis() - shownAt)
         if (left <= 0L || window?.decorView == null || ownerActivity?.isFinishing == true) { safe(); return }
@@ -1717,10 +1722,13 @@ private class SkeletonPage(ctx: Context, private val kind: Int) : View(ctx) {
 }
 
 /** Jalankan pekerjaan berat di thread terpisah dengan dialog "sedang diproses". */
-fun <T> AppCompatActivity.work(msg: String, job: () -> T, done: (Result<T>) -> Unit) {
+fun <T> AppCompatActivity.work(msg: String, job: () -> T, done: (Result<T>) -> Unit) = workSteps(msg, { job() }, done)
+
+/** [work] yang bertahap: `say` mengganti pesannya ("Menyimpan…" → "Memeriksa hasilnya…"). */
+fun <T> AppCompatActivity.workSteps(msg: String, job: (say: (String) -> Unit) -> T, done: (Result<T>) -> Unit) {
     val d = busy(msg)
     Thread {
-        val r = runCatching { Perf.traced("depup:work") { job() } }
+        val r = runCatching { Perf.traced("depup:work") { job { t -> runOnUiThread { d.say(t) } } } }
         runOnUiThread {
             try { d.dismiss() } catch (_: Exception) {}
             if (!isFinishing) done(r)

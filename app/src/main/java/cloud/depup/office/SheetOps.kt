@@ -1,0 +1,129 @@
+package cloud.depup.office
+
+/**
+ * Operasi struktur buku kerja (sisip/hapus baris & kolom, ganti nama/hapus lembar) — murni, diuji JVM. Rumus di SEMUA
+ * lembar ikut disesuaikan, dan jejak ke berkas asal ([SheetData.rowMap]) ikut bergeser supaya [XlsxPatch] tahu baris
+ * mana yang masih berasal dari berkas.
+ */
+object SheetOps {
+    /** Satu rumus yang ditulis ulang (untuk Urungkan/Ulangi). */
+    class FormulaChange(private val cell: SheetCell, private val old: String, private val oldKeep: FxKeep?) {
+        private val new = cell.valStr; private val newKeep = cell.keep
+        fun undo() { cell.valStr = old; cell.keep = oldKeep }
+        fun redo() { cell.valStr = new; cell.keep = newKeep }
+    }
+
+    fun insertRows(book: List<SheetData>, s: SheetData, at: Int, n: Int): List<FormulaChange> {
+        // baris baru mewarisi format baris di atasnya (seperti Excel)
+        val above = s.rows.getOrNull(at - 1)
+        s.rows.addAll(at, List(n) { above?.mapTo(ArrayList()) { SheetCell("", it.style) } ?: ArrayList() })
+        s.shiftOrigin(true, at, n); s.rowH.shift(at, n)
+        val ms = s.merges.map { m -> when { m.top >= at -> CellRange(m.top + n, m.left, m.bottom + n, m.right); m.bottom >= at -> CellRange(m.top, m.left, m.bottom + n, m.right); else -> m } }
+        s.merges.clear(); s.merges.addAll(ms)
+        return shifted(book, s, true, at, n)
+    }
+
+    fun deleteRows(book: List<SheetData>, s: SheetData, at: Int, n: Int): List<FormulaChange> {
+        s.rows.subList(at, minOf(at + n, s.rows.size)).clear()
+        s.shiftOrigin(true, at, -n); s.rowH.shift(at, -n)
+        val ms = s.merges.mapNotNull { m -> shrink(m.top, m.bottom, at, n)?.let { (t, b) -> CellRange(t, m.left, b, m.right) } }.filter { !it.isSingle }
+        s.merges.clear(); s.merges.addAll(ms)
+        return shifted(book, s, true, at, -n)
+    }
+
+    fun insertCols(book: List<SheetData>, s: SheetData, at: Int, n: Int): List<FormulaChange> {
+        for (row in s.rows) if (row.size > at) {
+            val left = row.getOrNull(at - 1)?.style ?: CellStyle.DEFAULT
+            row.addAll(at, List(n) { SheetCell("", left) })
+        }
+        s.cols += n
+        s.shiftOrigin(false, at, n); s.colW.shift(at, n)
+        val ms = s.merges.map { m -> when { m.left >= at -> CellRange(m.top, m.left + n, m.bottom, m.right + n); m.right >= at -> CellRange(m.top, m.left, m.bottom, m.right + n); else -> m } }
+        s.merges.clear(); s.merges.addAll(ms)
+        return shifted(book, s, false, at, n)
+    }
+
+    fun deleteCols(book: List<SheetData>, s: SheetData, at: Int, n: Int): List<FormulaChange> {
+        for (row in s.rows) if (row.size > at) row.subList(at, minOf(row.size, at + n)).clear()
+        s.cols = (s.cols - n).coerceAtLeast(1)
+        s.shiftOrigin(false, at, -n); s.colW.shift(at, -n)
+        val ms = s.merges.mapNotNull { m -> shrink(m.left, m.right, at, n)?.let { (l, r) -> CellRange(m.top, l, m.bottom, r) } }.filter { !it.isSingle }
+        s.merges.clear(); s.merges.addAll(ms)
+        return shifted(book, s, false, at, -n)
+    }
+
+    /** Lembar berganti nama: rujukan antar lembar ikut berganti. */
+    fun rename(book: List<SheetData>, s: SheetData, name: String): List<FormulaChange> {
+        val old = s.name; s.name = name
+        return rewrite(book) { _, f -> FormulaRefs.renamed(f, old, name) }
+    }
+
+    /** Lembar [name] sudah dikeluarkan dari [book]: rujukan ke sana menjadi #REF! seperti di Excel. */
+    fun dropped(book: List<SheetData>, name: String): List<FormulaChange> = rewrite(book) { _, f -> FormulaRefs.renamed(f, name, null) }
+
+    private fun shifted(book: List<SheetData>, s: SheetData, rows: Boolean, at: Int, n: Int): List<FormulaChange> {
+        // indeks yang sama untuk semua rumus: sekali hitung per teks rumus (kolom rumus yang disalin ke bawah tetap berbeda-beda)
+        return rewrite(book) { t, f -> if (t !== s && f.indexOf('!') < 0) f else FormulaRefs.structural(f, rows, at, n, s.name, t === s) }
+    }
+
+    private inline fun rewrite(book: List<SheetData>, f: (SheetData, String) -> String): List<FormulaChange> {
+        val out = ArrayList<FormulaChange>()
+        for (t in book) for (row in t.rows) for (cell in row) {
+            val v = cell.valStr
+            if (v.length < 2 || v[0] != '=' || cell.kept?.kind == FxKeep.TEXT) continue
+            val n = f(t, v)
+            if (n == v) continue
+            val keep = cell.keep
+            cell.rewrite(n)
+            // rujukannya hilang: hasil lama dari Excel tidak berlaku lagi
+            if (n.contains("#REF!") && !v.contains("#REF!")) cell.keep = cell.keep?.let { FxKeep(n, FormulaEngine.REF, it.kind) }
+            out.add(FormulaChange(cell, v, keep))
+        }
+        return out
+    }
+
+    /** Rentang [a, b] setelah [n] indeks mulai [at] dihapus; null bila habis. */
+    private fun shrink(a: Int, b: Int, at: Int, n: Int): Pair<Int, Int>? {
+        val end = at + n - 1
+        if (a >= at && b <= end) return null
+        val na = if (a > end) a - n else if (a >= at) at else a
+        val nb = if (b > end) b - n else if (b >= at) at - 1 else b
+        return if (nb < na) null else na to nb
+    }
+
+    /**
+     * Salinan yang berdiri sendiri, tanpa jejak ke berkas asal: warna Tabel Excel menjadi warna sel, rumus yang belum
+     * didukung menjadi hasil terakhirnya. Dipakai bila isi aslinya tidak bisa dipertahankan.
+     */
+    fun detached(s: SheetData): SheetData {
+        val t = SheetData(s.name, ArrayList(s.rows.size), s.cols)
+        for ((r, row) in s.rows.withIndex()) t.rows.add(row.mapIndexedTo(ArrayList(row.size)) { c, x ->
+            val k = x.kept; val v = k?.value
+            val text = if (k == null || k.kind == FxKeep.TEXT) x.valStr else when (v) { null -> ""; is Double -> SheetNumber.text(v.toString()); is Boolean -> if (v) "TRUE" else "FALSE"; else -> v.toString() }
+            SheetCell(text, s.look(r, c)).also { if (k != null && (k.kind == FxKeep.TEXT || v is String) && text.isNotEmpty()) it.keep = FxKeep(text, text, FxKeep.TEXT) }
+        })
+        t.colW.copyFrom(s.colW); t.rowH.copyFrom(s.rowH); t.merges.addAll(s.merges); t.hidden = s.hidden
+        return t
+    }
+
+    // ---------- nama lembar ----------
+
+    private const val BAD = "\\/*?[]:"
+    /** Kenapa [name] tidak bisa dipakai sebagai nama lembar Excel; null = bisa. */
+    fun nameProblem(name: String, taken: Collection<String>): String? = when {
+        name.isBlank() -> "Nama sheet tidak boleh kosong"
+        name.length > 31 -> "Nama sheet paling panjang 31 karakter"
+        name.any { it in BAD || it < ' ' } -> "Nama sheet tidak boleh berisi \\ / * ? [ ] :"
+        name.startsWith("'") || name.endsWith("'") -> "Nama sheet tidak boleh diawali atau diakhiri tanda petik"
+        name.equals("History", true) -> "Nama “History” dipakai sendiri oleh Excel"
+        taken.any { it.equals(name, true) } -> "Sudah ada sheet bernama “$name”"
+        else -> null
+    }
+    /** Nama yang sah dan belum terpakai, sedekat mungkin dengan [name]. */
+    fun nameFor(name: String, taken: Collection<String>): String {
+        val base = name.map { if (it in BAD || it < ' ') '_' else it }.joinToString("").trim().trim('\'').take(31).ifBlank { "Sheet1" }
+        var n = base; var k = 2
+        while (nameProblem(n, taken) != null) { val suf = " ($k)"; n = base.take(31 - suf.length).trimEnd() + suf; k++ }
+        return n
+    }
+}

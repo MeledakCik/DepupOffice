@@ -22,6 +22,8 @@ import java.util.Locale
 const val PDF = "application/pdf"
 const val DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 const val XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+/** Buku kerja Excel berisi makro. */
+const val XLSM = "application/vnd.ms-excel.sheet.macroEnabled.12"
 
 /** Hasil rename/salin: URI baru + nama akhir (bisa beda dari yang diketik bila MediaStore menambah akhiran). */
 class Renamed(val uri: Uri, val name: String)

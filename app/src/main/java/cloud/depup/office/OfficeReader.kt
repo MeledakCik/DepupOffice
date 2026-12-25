@@ -179,7 +179,8 @@ object OfficeReader {
                         "is" -> inIs = false
                         "c" -> if (row in 0 until maxRows && col in 0 until maxCols && v.isNotEmpty()) {
                             if (type == "s") { val k = v.toString().trim().toIntOrNull(); if (k != null) { sIdx.getOrPut(row) { HashMap() }[col] = k; if (k > maxS) maxS = k } }
-                            else raw.getOrPut(row) { HashMap() }[col] = v.toString()
+                            // angka: bentuk yang dibaca kembali persis sama ("1.234" = satu koma dua, bukan seribu lebih)
+                            else raw.getOrPut(row) { HashMap() }[col] = if (type.isEmpty() || type == "n") SheetNumber.text(v.toString()) else v.toString()
                             if (row > maxRow) maxRow = row
                             if (col > maxCol) maxCol = col
                         }
