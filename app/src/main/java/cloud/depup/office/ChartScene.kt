@@ -376,6 +376,8 @@ internal class ChartScene private constructor(
             else if (!xa.gone && xa.labels != "none") {
                 cat = catText(xa, n, if (flat) b.h else b.w, flat, if (flat) box.w * 0.4 else box.h * 0.42)
                 if (flat) { if (xa.pos == 'r') b.r -= cat!!.need else b.l += cat!!.need } else if (xa.pos == 't') b.t += cat!!.need else b.b -= cat!!.need
+                // label miring menjulur ke kiri: jangan sampai terpotong tepi grafik
+                if (!flat && cat!!.turn < 0) { val k = cos(cat!!.turn * PI / 180); val bw = b.w / n; var out = 0.0; for (i in 0 until min(n, 6) step cat!!.every) out = max(out, wide(cat!!.lines[i][0], xa.font) * k - bw * (i + 0.5) - (b.l - box.l)); b.l += min(out, box.w * 0.25) }
             } else cat = null
             if (b.w < 12) { b.l = box.l; b.r = box.r }; if (b.h < 12) { b.t = box.t; b.b = box.b }
             plot.l = b.l; plot.t = b.t; plot.r = max(b.r, b.l + 1); plot.b = max(b.b, b.t + 1)

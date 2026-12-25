@@ -50,6 +50,13 @@ class SheetChartTest {
 
     @Test fun batasBuatanPenggunaDipakai() { val t = texts(scene(bar(listOf(listOf(1, 2, 3, 4)), bulan, ax = axes("<c:max val=\"8\"/><c:min val=\"2\"/>")))); assertTrue("8" in t && "2" in t); assertFalse("0" in t || "10" in t) }
 
+    /** openpyxl menulis axPos="l" untuk semua sumbu; Excel menentukan sisinya dari titik silang. */
+    @Test fun sisiSumbuDariTitikSilang() {
+        fun ax(cross: String, rev: String) = "<c:catAx><c:axId val=\"1\"/><c:scaling><c:orientation val=\"$rev\"/></c:scaling><c:axPos val=\"l\"/><c:crossAx val=\"2\"/></c:catAx><c:valAx><c:axId val=\"2\"/><c:axPos val=\"l\"/><c:crossAx val=\"1\"/><c:crosses val=\"$cross\"/></c:valAx>"
+        fun pos(cross: String, rev: String) = bar(listOf(listOf(1, 2)), bulan.take(2), ax = ax(cross, rev)).axes.let { "${it["1"]!!.pos}${it["2"]!!.pos}" }
+        assertEquals("bl", pos("autoZero", "minMax")); assertEquals("br", pos("max", "minMax")); assertEquals("br", pos("autoZero", "maxMin")); assertEquals("bl", pos("max", "maxMin"))
+    }
+
     // ---------- semua jenis tergambar ----------
 
     @Test fun semuaJenisTergambarDanAman() {

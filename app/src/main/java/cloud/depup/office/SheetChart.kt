@@ -33,7 +33,7 @@ internal class ChartGroup(
     val hole: Double, val from: Double, val marks: Boolean, val radarFill: Boolean, val hiLow: Pen?, val upBar: Pair<Ink, Pen?>?, val downBar: Pair<Ink, Pen?>?, val bubble: Double
 )
 
-internal class ChartAxis(
+internal data class ChartAxis(
     val id: String, val kind: Int, val pos: Char, val min: Double?, val max: Double?, val major: Double?, val log: Double?, val reverse: Boolean, val gone: Boolean, val fmt: String?, val linked: Boolean,
     val labels: String, val grid: Pen?, val minor: Pen?, val line: Pen?, val font: ChartFont, val turn: Double?, val title: ChartTitle?, val cross: String?, val crosses: String, val crossAt: Double?,
     val between: Boolean, val skip: Int, val tick: String, val unit: Double, val unitName: String?
@@ -79,7 +79,7 @@ internal class ChartSpec(
                 groups.add(group(g, n, type, base, th))
             }
             if (groups.none { it.series.isNotEmpty() }) return null
-            val axes = plot.els.filter { it.local == "catAx" || it.local == "valAx" || it.local == "dateAx" || it.local == "serAx" }.map { axis(it, base, th) }.associateBy { it.id }
+            val axes = plot.els.filter { it.local == "catAx" || it.local == "valAx" || it.local == "dateAx" || it.local == "serAx" }.map { axis(it, base, th) }.associateBy { it.id }.let { sides(it, groups) }
             val lg = ch.child("legend")
             val legend = lg?.let { l -> ChartLegend(l.child("legendPos")?.get("val") ?: "r", l.child("overlay")?.on("val") == true, place(l), ChartFont.of(ChartFont.body(l.child("txPr")), base, th),
                 l.els.filter { it.local == "legendEntry" && it.child("delete")?.on("val") == true }.mapNotNullTo(HashSet()) { it.child("idx")?.int("val") }) }
@@ -88,6 +88,21 @@ internal class ChartSpec(
             return ChartSpec(groups, axes, ch.child("title")?.let { title(it, base, th, 1.8, true) }, ch.child("autoTitleDeleted")?.on("val") != true, legend,
                 Dml.ink(sp, th), Dml.pen(sp?.child("ln"), th), root.child("roundedCorners")?.let { it["val"] == null || it.on("val") } == true, Dml.ink(pp, th), Dml.pen(pp?.child("ln"), th), lay,
                 mod?.child("layoutTarget")?.get("val") == "inner", base, ch.child("plotVisOnly")?.let { it["val"] != "0" && it["val"] != "false" } != false, ch.child("dispBlanksAs")?.get("val") ?: "zero", th, solid)
+        }
+
+        /**
+         * Sisi tiap sumbu ditentukan titik silangnya, bukan `axPos` — sama seperti Excel. Pembuat berkas lain (openpyxl)
+         * menulis `axPos="l"` untuk semua sumbu; dulu judul kedua sumbunya saling menimpa di kiri.
+         */
+        private fun sides(axes: Map<String, ChartAxis>, groups: List<ChartGroup>): Map<String, ChartAxis> {
+            val out = LinkedHashMap(axes)
+            for (g in groups) {
+                if (g.type == PIE || g.type == RADAR) continue
+                val ax = g.axes.mapNotNull { axes[it] }; val v = (if (g.type == SCATTER || g.type == BUBBLE) ax.lastOrNull { it.kind == VAL } else ax.firstOrNull { it.kind == VAL }) ?: continue; val c = ax.firstOrNull { it !== v } ?: continue
+                val far = (v.crosses == "max") != c.reverse; val top = (c.crosses == "max") != v.reverse
+                out[v.id] = v.copy(pos = if (g.flat) (if (far) 't' else 'b') else if (far) 'r' else 'l'); out[c.id] = c.copy(pos = if (g.flat) (if (top) 'r' else 'l') else if (top) 't' else 'b')
+            }
+            return out
         }
 
         /** Letak buatan pengguna: x, y, lebar, tinggi sebagai pecahan bidang grafik (NaN = tidak disebut). */
