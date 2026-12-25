@@ -32,8 +32,15 @@ object SheetLayout {
         val hiddenRows: Set<Int> = emptySet(),
         val merges: List<CellRange> = emptyList()
     ) {
+        /** Gambar & grafik lembar ini, urut dari atas: disusun di bawah tabelnya. */
+        internal var figures: List<Figure> = emptyList()
         fun mergeAt(r: Int, c: Int): CellRange? { for (m in merges) if (m.contains(r, c)) return m; return null }
     }
+
+    /** Gambar/grafik selebar [w] × [h] pt pada skala 100%. */
+    internal class Figure(val w: Float, val h: Float, val alt: String, val scene: Scene)
+    /** Letaknya di halaman (satuan halaman sebelum diskalakan, dari tepi dalam margin). */
+    internal class Spot(val f: Figure, val x: Float, val y: Float, val w: Float, val h: Float)
 
     fun interface Measure { fun width(text: String, bold: Boolean): Float }
 
@@ -51,12 +58,14 @@ object SheetLayout {
     const val A4_W = 595f
     const val A4_H = 842f
     const val MIN_SCALE = 0.75f
+    /** Jarak antar gambar & dari tabel di atasnya. */
+    const val FIG_GAP = 14f
 
     /** Satu halaman: lembar ke-[grid], kolom [cols] (indeks asli), baris [rows] (judul kolom ulangan ada di depan). */
     class Page(
         val grid: Int, val landscape: Boolean, val scale: Float, val cols: List<Int>, val rows: List<Int>,
         val title: Boolean, val band: Int, val bands: Int
-    )
+    ) { internal var figures: List<Spot> = emptyList() }
 
     /** Hasil tata letak: halaman + ukuran kolom/baris & teks terbungkus per lembar. */
     class Plan(
@@ -188,13 +197,16 @@ object SheetLayout {
             if (cur.isNotEmpty() || bands.isEmpty()) bands.add(cur)
 
             if (firstRow < 0) {   // lembar kosong: satu halaman berjudul
-                pages.add(Page(gi, land, scale, emptyList(), emptyList(), true, 0, 1))
+                if (g.figures.isEmpty()) pages.add(Page(gi, land, scale, emptyList(), emptyList(), true, 0, 1))
+                else place(g.figures, gi, land, scale, width, height, height - TITLE_H, true, pages)
                 return@forEachIndexed
             }
+            var left = 0f      // sisa tinggi halaman terakhir lembar ini
             bands.forEachIndexed { bi, cols ->
                 var rows = ArrayList<Int>(); var y = 0f; var first = true
                 fun avail(firstOfGrid: Boolean) = height - (if (firstOfGrid) TITLE_H else 0f) - (if (bands.size > 1) BAND_H else 0f)
                 fun close() {
+                    left = avail(first && bi == 0) - y
                     pages.add(Page(gi, land, scale, cols, rows, first && bi == 0, bi, bands.size))
                     first = false; rows = ArrayList(); y = 0f
                 }
@@ -211,7 +223,37 @@ object SheetLayout {
                 }
                 if (rows.isNotEmpty()) close()
             }
+            if (g.figures.isNotEmpty()) place(g.figures, gi, land, scale, width, height, left - FIG_GAP, false, pages)
         }
         return Plan(pages, colWs, rowHs, linesAll, headers)
+    }
+
+    /**
+     * Gambar & grafik di bawah tabel: yang bersebelahan muat → satu baris; yang terlalu lebar/tinggi diperkecil. Baris
+     * pertama memakai sisa halaman terakhir tabel ([room]) bila cukup, sisanya halaman baru.
+     */
+    private fun place(figs: List<Figure>, gi: Int, land: Boolean, scale: Float, width: Float, height: Float, room: Float, fresh: Boolean, pages: MutableList<Page>) {
+        class Item(val f: Figure, val x: Float, val w: Float, val h: Float)
+        val rows = ArrayList<List<Item>>(); var cur = ArrayList<Item>(); var x = 0f
+        for (f in figs) {
+            val k = min(1f, min(width / f.w.coerceAtLeast(1f), height * 0.92f / f.h.coerceAtLeast(1f))); val w = f.w * k; val h = f.h * k
+            if (cur.isNotEmpty() && x + w > width + 0.01f) { rows.add(cur); cur = ArrayList(); x = 0f }
+            cur.add(Item(f, x, w, h)); x += w + FIG_GAP
+        }
+        if (cur.isNotEmpty()) rows.add(cur)
+        var spots = ArrayList<Spot>(); var y = 0f; var most = room; var join = !fresh; var title = fresh
+        fun close() {
+            if (spots.isEmpty() && !title) return
+            if (join) { val p = pages.removeAt(pages.size - 1); val top = height - room; pages.add(Page(p.grid, p.landscape, p.scale, p.cols, p.rows, p.title, p.band, p.bands).also { q -> q.figures = spots.map { Spot(it.f, it.x, it.y + top, it.w, it.h) } }) }
+            else pages.add(Page(gi, land, scale, emptyList(), emptyList(), title, 0, 1).also { q -> val dy = if (title) TITLE_H else 0f; q.figures = spots.map { Spot(it.f, it.x, it.y + dy, it.w, it.h) } })
+            title = false
+        }
+        for (r in rows) {
+            val h = r.maxOf { it.h }
+            if (y + h > most + 0.01f && (spots.isNotEmpty() || join)) { if (spots.isNotEmpty()) close(); join = false; spots = ArrayList(); y = 0f; most = height }
+            for (i in r) spots.add(Spot(i.f, i.x, y, i.w, i.h))
+            y += h + FIG_GAP
+        }
+        close()
     }
 }

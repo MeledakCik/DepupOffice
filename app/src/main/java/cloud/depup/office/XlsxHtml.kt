@@ -32,6 +32,8 @@ object XlsxHtml {
         val shared = ArrayList<String>(); val sharedRich = ArrayList<String?>()
         var date1904 = false
         val res = DocRes(pkg)
+        /** Nomor gambar vektor (id gradasi & penutup harus unik di satu halaman). */
+        var arts = 0
         /**
          * Gaya sel → kelas CSS bersama. Dulu tiap sel membawa gaya inline sendiri (±200 karakter): lembar besar jadi
          * HTML puluhan MB dan WebView menghitung gaya tiap sel satu per satu (gaya inline tidak bisa dibagi).
@@ -75,7 +77,13 @@ object XlsxHtml {
             try {
                 val part = pkg.sheet(path, MAX_ROWS)
                 if (part == null) body.append("<div class=\"empty\">Lembar ini tidak dapat dibaca.</div>")
-                else if (part.root.child("chartsheet") != null) body.append("<div class=\"empty\">Lembar grafik tidak dapat ditampilkan.</div>")
+                else if (part.root.child("chartsheet") != null) {
+                    // lembar yang seluruhnya satu grafik
+                    val rel = part.root.first("drawing")?.attr("id")?.let { pkg.rels(path)[it] }
+                    val art = rel?.let { anchorsOf(c, it.target) }?.firstNotNullOfOrNull { a -> a.svg?.invoke(900.0, 560.0, "o${++c.arts}_") }
+                    if (art == null) body.append("<div class=\"empty\">Lembar grafik ini tampil utuh di Excel.</div>")
+                    else body.append("<div class=\"whole\">").append(art).append("</div>")
+                }
                 else sheet(c, path, part, body)
             } catch (e: Throwable) { body.append("<div class=\"empty\">Lembar ini tidak dapat dibaca.</div>") }
             body.append("</div>")
@@ -328,7 +336,7 @@ object XlsxHtml {
         // gambar (drawing) memperluas area
         val drawingRel = ws.child("drawing")?.attr("id")?.let { rels[it] }
         val pics = ArrayList<DoubleArray>(); val picSrc = ArrayList<String>()
-        val anchors = drawingRel?.let { d -> c.pkg.xml(d.target)?.let { dx -> anchorsOf(c, dx, d.target) } } ?: emptyList()
+        val anchors = drawingRel?.let { d -> anchorsOf(c, d.target) } ?: emptyList()
         for (a in anchors) { maxR = max(maxR, a.r1); maxC = max(maxC, a.c1) }
         if (maxR < 0 && anchors.isEmpty()) { out.append("<div class=\"empty\">Lembar kosong.</div>"); return }
         val nRows = min(max(maxR + 1, 1) + 3, MAX_ROWS); val nCols = min(max(maxC + 1, 1) + 1, MAX_COLS + 1)
@@ -431,10 +439,13 @@ object XlsxHtml {
                 val x0 = 40 + colX[a.c0.coerceIn(0, nCols)] + a.dx0; val y0 = 20 + rowY[a.r0.coerceIn(0, nRows)] + a.dy0
                 val w = if (a.wPx > 0) a.wPx else (40 + colX[a.c1.coerceIn(0, nCols)] + a.dx1) - x0
                 val h = if (a.hPx > 0) a.hPx else (20 + rowY[a.r1.coerceIn(0, nRows)] + a.dy1) - y0
-                if (w <= 1 || h <= 1) continue
+                if (w <= 1 && h <= 1) continue
+                val art = a.svg?.let { f -> try { f(max(w, 1.0), max(h, 1.0), "o${++c.arts}_") } catch (_: Exception) { null } }
+                if (art != null) { out.append("<div class=\"pic art\"").append(if (a.label.isBlank()) " aria-hidden=\"true\"" else " role=\"img\" aria-label=\"${OxUtil.esc(a.label.replace('\n', ' ')).replace("\"", "&quot;")}\"").append(" style=\"left:${x0}px;top:${y0}px;width:${max(w, 1.0)}px;height:${max(h, 1.0)}px\">").append(art).append("</div>"); continue }
+                if (w <= 1 || h <= 1 || (a.part == null && a.label.isBlank())) continue
                 out.append("<div class=\"pic\" style=\"left:${x0}px;top:${y0}px;width:${w}px;height:${h}px\">")
                 val src = a.part?.let { c.res.url(it, w, h) }
-                if (src != null) out.append("<img src=\"").append(src).append("\" style=\"width:100%;height:100%\">")
+                if (src != null) out.append("<img alt=\"").append(OxUtil.esc(a.label).replace("\"", "&quot;")).append("\" src=\"").append(src).append("\" style=\"width:100%;height:100%\">")
                 else out.append("<div class=\"ph\">").append(OxUtil.esc(a.label.ifEmpty { "Gambar" })).append("</div>")
                 out.append("</div>")
             }
@@ -443,36 +454,46 @@ object XlsxHtml {
         if (part.more || maxR + 1 >= MAX_ROWS) out.append("<div class=\"note\">Menampilkan $MAX_ROWS baris pertama.</div>")
     }
 
-    private class Anchor(val c0: Int, val r0: Int, val dx0: Double, val dy0: Double, val c1: Int, val r1: Int, val dx1: Double, val dy1: Double,
-                         val wPx: Double, val hPx: Double, val part: String?, val label: String)
+    /**
+     * Isi yang melayang di atas sel. Grafik & bentuk digambar oleh mesin yang sama dengan editor ([ChartScene],
+     * [SheetShape]) menjadi SVG — dulu hanya kotak bertulisan "Grafik".
+     */
+    private class Anchor(val o: SheetObject, val part: String?, val label: String, val svg: ((Double, Double, String) -> String?)?) {
+        val c0 get() = o.c0; val r0 get() = o.r0; val dx0 get() = o.dx0 / 9525.0; val dy0 get() = o.dy0 / 9525.0
+        /** Tanpa jangkar kedua ukurannya disebut langsung. */
+        val fixed get() = o.mode != SheetObject.TWO_CELL && (o.w > 0 || o.h > 0)
+        val c1 get() = if (fixed) o.c0 else o.c1; val r1 get() = if (fixed) o.r0 else o.r1; val dx1 get() = o.dx1 / 9525.0; val dy1 get() = o.dy1 / 9525.0
+        val wPx get() = if (fixed) o.w / 9525.0 else 0.0; val hPx get() = if (fixed) o.h / 9525.0 else 0.0
+    }
 
-    private fun anchorsOf(c: Ctx, dx: XNode, path: String): List<Anchor> {
-        val rels = c.pkg.rels(path)
-        val out = ArrayList<Anchor>()
-        val root = dx.kids.firstOrNull() ?: return out
-        for (a in root.kids) {
-            if (a.name != "twoCellAnchor" && a.name != "oneCellAnchor" && a.name != "absoluteAnchor") continue
-            fun pos(n: XNode?): IntArray? = n?.let { intArrayOf(it.child("col")?.text?.trim()?.toIntOrNull() ?: 0, it.child("row")?.text?.trim()?.toIntOrNull() ?: 0) }
-            fun off(n: XNode?, k: String): Double = (n?.child(k)?.text?.trim()?.toLongOrNull() ?: 0L) / 9525.0
-            val f = a.child("from"); val t = a.child("to")
-            val fp = pos(f) ?: intArrayOf(0, 0); val tp = pos(t)
-            val ext = a.child("ext")
-            val wPx = ext?.attr("cx")?.toLongOrNull()?.let { it / 9525.0 } ?: 0.0; val hPx = ext?.attr("cy")?.toLongOrNull()?.let { it / 9525.0 } ?: 0.0
-            var src: String? = null; var label = ""
-            val blip = a.first("blip")
-            if (blip != null) {
-                val rel = (blip.attr("embed") ?: blip.attr("link"))?.let { rels[it] }
-                if (rel != null && !rel.external && c.pkg.has(rel.target)) src = rel.target
-                if (src == null) label = "Gambar"
-            } else if (a.first("chart") != null) label = "Grafik"
-            else if (a.first("sp") != null) {
-                label = a.first("txBody")?.all("t")?.joinToString(" ") { it.text } ?: ""
-                if (label.isBlank()) continue
-            } else continue
-            out.add(Anchor(fp[0], fp[1], off(f, "colOff"), off(f, "rowOff"), tp?.get(0) ?: fp[0], tp?.get(1) ?: fp[1], off(t, "colOff"), off(t, "rowOff"),
-                if (t == null) wPx else 0.0, if (t == null) hPx else 0.0, src, label))
+    private fun tree(c: Ctx, path: String): XmlEl? = c.pkg.files[path]?.let { try { XmlEl.doc(RawXml.reader(it.inputStream()).readText()).root } catch (_: Exception) { null } }
+    private fun colors(c: Ctx): IntArray = if (c.theme.size >= 12) c.theme.toIntArray() else StyleBook.theme(null)
+
+    private fun chart(c: Ctx, o: SheetObject): Anchor {
+        val spec = o.media?.let { tree(c, it) }?.let { ChartSpec.read(it, colors(c)) } ?: return Anchor(o, null, "Grafik ini tampil utuh di Excel", null)
+        val data = ChartData.of(spec) { null }
+        return Anchor(o, null, spec.kindName + (data.title?.let { ": $it" } ?: "")) { w, h, id -> ChartScene.build(spec, data, w, h, FontWidths).svg(id) }
+    }
+
+    private fun anchorsOf(c: Ctx, path: String): List<Anchor> {
+        val root = tree(c, path) ?: return emptyList(); val rels = c.pkg.rels(path)
+        fun rel(id: String) = rels[id]?.takeIf { !it.external && c.pkg.has(it.target) }?.target
+        val els = SheetObject.anchors(root); val th = colors(c)
+        return SheetObject.read(path, root, ::rel).mapIndexedNotNull { i, o ->
+            try {
+                when (o.kind) {
+                    SheetObject.CHART -> chart(c, o)
+                    else -> {
+                        val e = els[i].second
+                        // gambar polos tetap <img>; yang dipotong, diputar, atau berbingkai lewat gambar vektor
+                        val pic = e.child("pic"); val plain = pic != null && o.media != null && pic.child("blipFill")?.child("srcRect")?.attrs.isNullOrEmpty() && pic.child("spPr").let { p -> p?.child("xfrm").let { x -> x?.get("rot") == null && x?.get("flipH") == null && x?.get("flipV") == null } && p?.child("prstGeom")?.get("prst").let { it == null || it == "rect" } && p?.child("ln")?.els?.any { it.local.endsWith("Fill") && it.local != "noFill" } != true }
+                        if (plain) Anchor(o, o.media, o.alt.ifEmpty { "Gambar" }, null)
+                        else { val svg: (Double, Double, String) -> String? = { w, h, id -> SheetShape.scene(e, w, h, th, FontWidths, ::rel)?.svg(id) { p -> c.res.url(p.media, p.r - p.l, p.b - p.t) } }
+                            if (SheetShape.scene(e, 100.0, 60.0, th, FontWidths, ::rel) == null) (if (o.kind == SheetObject.IMAGE) Anchor(o, null, "Gambar", null) else null) else Anchor(o, null, o.alt.ifEmpty { o.text }, svg) }
+                    }
+                }
+            } catch (_: Exception) { Anchor(o, null, o.name, null) }
         }
-        return out
     }
 
     private fun bcss(p: Pair<String, Int?>): String {
@@ -517,6 +538,8 @@ th.rh{left:0;text-align:center;width:40px}
 th.corner{top:0;left:0;z-index:3}
 thead th{position:sticky;top:0}
 .pic{position:absolute;z-index:4}
+.art svg{display:block;overflow:visible}
+.whole{width:min(900px,96vw);aspect-ratio:900/560;margin:12px auto}.whole svg{display:block;width:100%;height:100%}
 img.ci{display:block;object-fit:contain;max-width:none;margin:1px auto}
 .pic .ph{width:100%;height:100%;box-sizing:border-box;border:1px dashed #9aa0a6;background:rgba(241,243,246,.85);display:flex;align-items:center;justify-content:center;font:12px sans-serif;color:#5f6368}
 #tabs{position:fixed;left:0;right:0;bottom:0;background:#f3f4f6;border-top:1px solid #d5d8dc;white-space:nowrap;overflow-x:auto;padding:4px;z-index:10}

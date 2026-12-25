@@ -17,7 +17,8 @@ object SheetDocx {
     private const val XML = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
     private const val MARGIN_TW = 720   // 36 pt, sama dengan PDF
 
-    fun write(out: File, title: String, grids: List<SheetLayout.Grid>, gridlines: Boolean) {
+    /** [picture] = berkas gambar (akhiran, isi) untuk sebuah gambar/grafik lembar; null = dilewati. */
+    internal fun write(out: File, title: String, grids: List<SheetLayout.Grid>, gridlines: Boolean, picture: (SheetLayout.Figure) -> Pair<String, ByteArray>? = { null }) {
         val rd = SheetPrint.Renderer(title, grids, gridlines)
         val plan = rd.plan
         ZipOutputStream(FileOutputStream(out).buffered()).use { zip ->
@@ -26,6 +27,7 @@ object SheetDocx {
                 "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">" +
                 "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>" +
                 "<Default Extension=\"xml\" ContentType=\"application/xml\"/>" +
+                "<Default Extension=\"png\" ContentType=\"image/png\"/><Default Extension=\"jpg\" ContentType=\"image/jpeg\"/><Default Extension=\"jpeg\" ContentType=\"image/jpeg\"/><Default Extension=\"gif\" ContentType=\"image/gif\"/>" +
                 "<Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>" +
                 "<Override PartName=\"/word/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/>" +
                 "</Types>")
@@ -33,9 +35,17 @@ object SheetDocx {
                 "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">" +
                 "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/>" +
                 "</Relationships>")
+            // gambar & grafik ditulis lebih dulu supaya relasinya sudah lengkap
+            val media = HashMap<SheetLayout.Figure, String>()
+            for (f in grids.flatMap { it.figures }) {
+                val (ext, bytes) = picture(f) ?: continue
+                val name = "image${media.size + 1}.$ext"; media[f] = name
+                zip.putNextEntry(ZipEntry("word/media/$name")); zip.write(bytes); zip.closeEntry()
+            }
             put("word/_rels/document.xml.rels", XML +
                 "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">" +
                 "<Relationship Id=\"rIdStyles\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>" +
+                media.values.joinToString("") { "<Relationship Id=\"${it.substringBefore('.')}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"media/$it\"/>" } +
                 "</Relationships>")
             put("word/styles.xml", XML +
                 "<w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">" +
@@ -54,10 +64,12 @@ object SheetDocx {
             zip.putNextEntry(ZipEntry("word/document.xml"))
             val w = BufferedWriter(OutputStreamWriter(zip, Charsets.UTF_8), 64 * 1024)
             w.append(XML).append("<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" ")
-                .append("xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><w:body>")
+                .append("xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" ")
+                .append("xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><w:body>")
             para(w, "Title", title)
             val date = java.text.SimpleDateFormat("d MMMM yyyy", java.util.Locale("id", "ID")).format(java.util.Date())
             para(w, "Sub", date)
+            var pics = 0
             grids.forEachIndexed { gi, g ->
                 val pages = plan.pages.filter { it.grid == gi }
                 val land = pages.firstOrNull()?.landscape == true
@@ -65,7 +77,7 @@ object SheetDocx {
                 val textW = pageWtw - 2 * MARGIN_TW
                 if (grids.size > 1) para(w, "Heading1", g.name)
                 val bands = pages.map { it.band }.distinct()
-                if (pages.all { it.rows.isEmpty() }) para(w, "Sub", "Lembar ini kosong.")
+                if (pages.all { it.rows.isEmpty() }) { if (g.figures.isEmpty()) para(w, "Sub", "Lembar ini kosong.") }
                 else for (b in bands) {
                     val bp = pages.filter { it.band == b }
                     val cols = bp.first().cols
@@ -75,6 +87,17 @@ object SheetDocx {
                         para(w, "Sub", "Kolom ${if (a == z) a else "$a–$z"} · bagian ${b + 1} dari ${bands.size}")
                     }
                     table(w, g, plan, gi, cols, rows, textW, gridlines)
+                }
+                // gambar yang sebaris di halaman PDF juga sebaris di sini
+                for (row in pages.flatMap { p -> p.figures.groupBy { it.y }.values }) {
+                    val got = row.filter { media[it.f] != null }; if (got.isEmpty()) continue
+                    val k = pages.first().scale
+                    w.append("<w:p><w:pPr><w:spacing w:before=\"120\" w:after=\"120\"/></w:pPr>")
+                    for ((i, s) in got.withIndex()) {
+                        if (i > 0) w.append("<w:r><w:t xml:space=\"preserve\">  </w:t></w:r>")
+                        drawing(w, media[s.f]!!, s.f.alt, (s.w * k * 0.985f * 12700).toLong(), (s.h * k * 0.985f * 12700).toLong(), ++pics)
+                    }
+                    w.append("</w:p>")
                 }
                 // satu bagian (section) per lembar: orientasi kertas mengikuti lembarnya
                 val sect = sectPr(land)
@@ -86,6 +109,13 @@ object SheetDocx {
             w.flush()
             zip.closeEntry()
         }
+    }
+
+    private fun drawing(w: Appendable, name: String, alt: String, cx: Long, cy: Long, id: Int) {
+        w.append("<w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"$cx\" cy=\"$cy\"/><wp:docPr id=\"$id\" name=\"Gambar $id\" descr=\"").append(esc(alt)).append("\"/>")
+            .append("<a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic><pic:nvPicPr><pic:cNvPr id=\"$id\" name=\"").append(name).append("\"/><pic:cNvPicPr/></pic:nvPicPr>")
+            .append("<pic:blipFill><a:blip r:embed=\"").append(name.substringBefore('.')).append("\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>")
+            .append("<pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"$cx\" cy=\"$cy\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>")
     }
 
     private fun sectPr(land: Boolean): String {

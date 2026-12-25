@@ -253,7 +253,8 @@ class SheetOrigin(val index: Int, val name: String, val rows: Int, val cols: Int
 /** Tabel Excel ("Format as Table"): [ref] rentang di berkas asal, [endless] = ditarik melewati isi terakhir. */
 class SheetTable(val name: String, val ref: CellRange, val endless: Boolean, val header: Int, val total: Int, val stripes: Boolean, val look: XlsxTableLook.Look?)
 
-class SheetNote(val author: String, val text: String)
+/** Komentar sel; [replies] = balasan di utas percakapan. */
+class SheetNote(val author: String, val text: String, val replies: List<SheetNote> = emptyList())
 
 /**
  * Format sel KOSONG yang tidak tampak (font, format angka, perataan) — mis. kolom harga yang sudah berformat "Rp" tapi

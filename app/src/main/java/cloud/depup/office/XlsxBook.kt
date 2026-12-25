@@ -82,6 +82,8 @@ internal class XlsxPackage(file: File) : Closeable {
     }
     /** Nama rentang buatan pengguna. */
     val names: Set<String> by lazy { book.root.child("definedNames")?.els.orEmpty().mapNotNull { d -> d["name"]?.takeIf { !it.startsWith("_xlnm.") }?.lowercase() }.toHashSet() }
+    /** Isi nama rentang seluruh buku kerja (nama huruf kecil → rumus asli). */
+    val defs: Map<String, String> by lazy { book.root.child("definedNames")?.els.orEmpty().filter { it["localSheetId"] == null && it["name"]?.startsWith("_xlnm.") == false }.associate { it["name"]!!.lowercase() to it.text } }
 
     override fun close() { try { zip.close() } catch (_: Exception) {} }
 
@@ -466,7 +468,7 @@ object XlsxBook {
      * tersembunyi) — tidak boleh dipakai lembar lain; [macro] = berisi makro (disimpan sebagai .xlsm); [active] = lembar
      * yang terbuka saat berkasnya terakhir disimpan.
      */
-    class Book(val sheets: List<SheetData>, private val whole: XlsxInventory, val names: Set<String>, val reserved: List<String>, val macro: Boolean, val date1904: Boolean = false, val active: Int = 0) {
+    class Book(val sheets: List<SheetData>, private val whole: XlsxInventory, val names: Set<String>, val reserved: List<String>, val macro: Boolean, val date1904: Boolean = false, val active: Int = 0, val defs: Map<String, String> = emptyMap()) {
         /** Isi asli yang masih ada setelah [now] (keadaan editor): sheet yang dihapus membawa serta grafik & komentarnya. */
         fun kept(now: List<SheetData> = sheets): XlsxInventory = XlsxInventory().also { t ->
             t.add(whole); t.hiddenSheets += now.count { it.hidden }
@@ -521,7 +523,7 @@ object XlsxBook {
         package1(pk, inv); inv.hiddenSheets = pk.sheets.count { !it.loaded && it.state != "visible" }
         val tab = pk.book.root.child("bookViews")?.els?.firstOrNull()?.int("activeTab") ?: 0
         val active = loaded.indexOfFirst { it.index == tab && it.state == "visible" }.let { if (it >= 0) it else loaded.indexOfFirst { m -> m.state == "visible" } }
-        return Book(out, inv, pk.names, pk.sheets.filter { !it.loaded }.map { it.name }, pk.macro, pk.date1904, active.coerceIn(0, out.size - 1))
+        return Book(out, inv, pk.names, pk.sheets.filter { !it.loaded }.map { it.name }, pk.macro, pk.date1904, active.coerceIn(0, out.size - 1), pk.defs)
     }
 
     /** Isi di luar lembar yang dimuat. */
@@ -624,6 +626,14 @@ internal class SheetReader(
         if (count == 0) count = 1
         val near = count + 200
         for (g in sheet.merges) if (g.top in count until near) count = maxOf(count, minOf(g.bottom, near) + 1)
+        // kisi sampai ke gambar & grafik yang letaknya di luar isi, supaya bisa digulir ke sana
+        val rels = pk.rels(m.path)
+        val art = drawing?.let { rels[it] }?.target?.let { p -> try { pk.doc(p)?.root } catch (_: java.io.IOException) { null } }
+        if (art != null) for ((_, a) in SheetObject.anchors(art)) {
+            val e = a.child("to") ?: a.child("from") ?: continue
+            e.child("row")?.text?.trim()?.toIntOrNull()?.let { if (it in count until count + ART_ROWS) count = it + 1 }
+            e.child("col")?.text?.trim()?.toIntOrNull()?.let { if (it in sheet.cols until sheet.cols + ART_COLS) sheet.cols = it + 1 }
+        }
         if (!light) while (rows.size < count) rows.add(ArrayList())
         commitPending(count - 1)
         for ((r, h) in rowH) if (r < count) sheet.rowH.set(r, h)
@@ -631,12 +641,11 @@ internal class SheetReader(
         blanks.base = styles.at(0)   // sel baru mengikuti font bawaan buku kerja (mis. Arial 10), seperti di Excel
         if (!blanks.isEmpty || !blanks.base.isDefault) sheet.blanks = blanks
         sheet.arrays = arrays
-        val rels = pk.rels(m.path)
         if (tableIds.isNotEmpty()) sheet.tables = tableIds.mapNotNull { id -> rels[id]?.let { table(it.target, count) } }
         for (t in sheet.tables) if (t.ref.right + 1 > sheet.cols) sheet.cols = t.ref.right + 1
         for ((c, w) in colW) if (c < sheet.cols + SPARE_COLS) sheet.colW.set(c, w)
         sheet.origin = SheetOrigin(m.index, m.name, count, sheet.cols)
-        drawing?.let { rels[it] }?.let { r -> try { objects(r.target, sheet) } catch (_: Exception) {} }
+        if (art != null) try { objects(rels[drawing!!]!!.target, art, sheet) } catch (_: Exception) {}
         rels.values.firstOrNull { it.isA("comments") }?.let { r -> try { notes(r.target, sheet) } catch (_: Exception) {} }
     }
 
@@ -649,8 +658,7 @@ internal class SheetReader(
             si?.get("showRowStripes").let { it == null || it == "1" || it == "true" }, if (si == null) null else XlsxTableLook.of(si["name"]) { theme.getOrNull(it) })
     }
 
-    private fun objects(path: String, sheet: SheetData) {
-        val root = pk.doc(path)?.root ?: return
+    private fun objects(path: String, root: XmlEl, sheet: SheetData) {
         val rels = pk.rels(path)
         val list = SheetObject.read(path, root) { id -> rels[id]?.takeIf { !it.external && pk.has(it.target) }?.target }.map { SheetObject.measured(it, sheet) }
         for (o in list) when (o.kind) { SheetObject.IMAGE -> inv.images++; SheetObject.CHART -> inv.charts++; SheetObject.SHAPE -> inv.shapes++; else -> inv.others++ }
@@ -663,15 +671,33 @@ internal class SheetReader(
         val out = HashMap<Long, SheetNote>()
         for (c in root.child("commentList")?.els.orEmpty()) {
             val at = c["ref"]?.let { CellRec.range(it) } ?: continue
-            out[SheetData.cellKey(at.top, at.left)] = SheetNote(who.getOrNull(c.int("authorId") ?: 0).orEmpty(), XlsxText.decode(c.child("text")?.all("t")?.joinToString("") { it.text }.orEmpty()))
+            val by = who.getOrNull(c.int("authorId") ?: 0).orEmpty(); val text = XlsxText.decode(c.child("text")?.all("t")?.joinToString("") { it.text }.orEmpty())
+            // Excel menulis ulang nama penulisnya di baris pertama catatan
+            out[SheetData.cellKey(at.top, at.left)] = SheetNote(by.takeUnless { it.startsWith("tc={") }.orEmpty(), (if (by.isNotEmpty() && text.startsWith("$by:")) text.substring(by.length + 1) else text).trim())
         }
+        try { threads(sheet, out) } catch (_: Exception) {}
         inv.notes += out.size
         sheet.notes = out
+    }
+
+    /** Komentar berutas (Excel 365): isi aslinya ada di bagian tersendiri; yang di daftar lama hanya teks pengganti. */
+    private fun threads(sheet: SheetData, out: MutableMap<Long, SheetNote>) {
+        val part = pk.rels(m.path).values.firstOrNull { it.isA("threadedComment") }?.target ?: return
+        val who = pk.rels(pk.main).values.firstOrNull { it.isA("person") }?.target?.let { pk.doc(it)?.root }?.els.orEmpty().associate { it["id"].orEmpty() to it["displayName"].orEmpty() }
+        val first = HashMap<String, Pair<Long, SheetNote>>(); val more = HashMap<String, ArrayList<SheetNote>>()
+        for (c in pk.doc(part)?.root?.els.orEmpty()) {
+            val n = SheetNote(who[c["personId"].orEmpty()].orEmpty(), c.child("text")?.text.orEmpty().trim()); val up = c["parentId"]
+            if (up != null) more.getOrPut(up) { ArrayList() }.add(n) else CellRec.range(c["ref"] ?: continue)?.let { first[c["id"].orEmpty()] = SheetData.cellKey(it.top, it.left) to n }
+        }
+        for ((id, p) in first) out[p.first] = SheetNote(p.second.author, p.second.text, more[id].orEmpty())
     }
 
     companion object {
         /** Lebar kolom dimuat sampai sekian kolom melewati isi. */
         const val SPARE_COLS = 64
+        /** Sejauh ini di luar isi, kisi masih diperpanjang sampai ke gambar/grafiknya. */
+        const val ART_ROWS = 20_000
+        const val ART_COLS = 256
 
         /** Tinggi baris khusus (satuan lembar); 0 = disembunyikan, -1 = bawaan. */
         fun height(x: RawXml, def: Float): Float {

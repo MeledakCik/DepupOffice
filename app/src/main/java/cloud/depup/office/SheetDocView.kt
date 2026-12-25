@@ -52,6 +52,8 @@ class SheetDocView(ctx: Context) : View(ctx) {
     }
 
     private fun scale() = fit() * zoom
+    /** Piksel layar per satuan gambar yang diskalakan [k] di halaman (untuk memilih resolusi gambarnya). */
+    fun pxPerUnit(k: Float) = scale() * k
 
     private fun contentH(): Float {
         val rd = renderer ?: return 0f

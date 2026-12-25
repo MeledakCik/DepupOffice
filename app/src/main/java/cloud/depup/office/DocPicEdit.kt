@@ -30,20 +30,21 @@ class PicMedia(
 )
 
 /** Titik pegangan seragam: cakram putih + titik aksen (tanpa cincin). */
-private class Knob(ctx: Context) {
+internal class Knob(ctx: Context, accent: Int = C.ACCENT) {
     private val white = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
-    private val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = C.ACCENT }
+    private val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent }
     val r = ctx.dp(8).toFloat()
-    fun draw(c: Canvas, x: Float, y: Float) { c.drawCircle(x, y, r, white); c.drawCircle(x, y, r * 0.66f, dot) }
+    /** [k] = besar relatif (muncul/hilang). */
+    fun draw(c: Canvas, x: Float, y: Float, k: Float = 1f) { if (k <= 0.01f) return; c.drawCircle(x, y, r * k, white); c.drawCircle(x, y, r * 0.66f * k, dot) }
 }
 
 /** Titik ke-0..7 di tepi kotak: sudut lalu tengah sisi, dengan sisi yang digerakkannya. */
-private val HANDLES = intArrayOf(
+internal val HANDLES = intArrayOf(
     CropDrag.L or CropDrag.T, CropDrag.R or CropDrag.T, CropDrag.R or CropDrag.B, CropDrag.L or CropDrag.B,
     CropDrag.T, CropDrag.R, CropDrag.B, CropDrag.L
 )
-private fun hx(h: Int, l: Float, r: Float) = if (h and CropDrag.L != 0) l else if (h and CropDrag.R != 0) r else (l + r) / 2f
-private fun hy(h: Int, t: Float, b: Float) = if (h and CropDrag.T != 0) t else if (h and CropDrag.B != 0) b else (t + b) / 2f
+internal fun hx(h: Int, l: Float, r: Float) = if (h and CropDrag.L != 0) l else if (h and CropDrag.R != 0) r else (l + r) / 2f
+internal fun hy(h: Int, t: Float, b: Float) = if (h and CropDrag.T != 0) t else if (h and CropDrag.B != 0) b else (t + b) / 2f
 
 /** Lukis gambar dengan bingkainya. Dipakai sama di halaman, pratinjau, dan saat ditarik. */
 private class PicPainter {
