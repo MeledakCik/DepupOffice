@@ -263,6 +263,14 @@ class Axis(var def: Float) {
         return k + 1 + floor((p - start - sz) / def).toInt()
     }
 
+    /** Potret letak & ukuran saat ini (berbagi larik, tidak menyalin): titik berangkat animasi baris/kolom yang bergeser. */
+    inner class View { private val k = keys; private val v = vals; private val c = cum; private val d = def
+        private fun at(i: Int): Int { val j = java.util.Arrays.binarySearch(k, i); return if (j >= 0) j else -1 - j }
+        fun size(i: Int): Float { val j = java.util.Arrays.binarySearch(k, i); return if (j >= 0) v[j] else d }
+        fun pos(i: Int): Double = i.toDouble() * d + c[at(i)]
+    }
+    fun view(): View { rebuild(); return View() }
+
     /** Geser ukuran khusus saat [n] indeks disisipkan di [at] (n < 0 = dihapus). */
     fun shift(at: Int, n: Int) {
         if (n == 0) return

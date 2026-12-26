@@ -69,7 +69,22 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
         fun doubleTap(r: Int, c: Int)
         /** Ukuran kolom/baris berubah (dp). [done] = jari diangkat (catat untuk Urungkan). */
         fun resized(col: Boolean, index: Int, from: Float, sizeDp: Float, done: Boolean)
+        /** Tombol saring di judul tabel; daftar yang sama selama tidak berubah. */
+        fun filters(): List<Heads> = emptyList()
+        /** Tombol saring di sel judul (r, c) diketuk. */
+        fun filterTap(r: Int, c: Int) {}
+        /** Keterangan tombol saring untuk pembaca layar. */
+        fun filterHint(r: Int, c: Int): String = "Saring"
+        /** Rentang yang dirujuk rumus yang sedang diketik, dengan warnanya. */
+        fun refs(): List<RefMark> = emptyList()
     }
+
+    /** Baris judul sebuah saringan: tombol di kolom [left]… menurut [marks], datanya sampai baris [bottom]. */
+    class Heads(val row: Int, val left: Int, val bottom: Int, val marks: IntArray, val active: Boolean) {
+        companion object { const val NONE = 0; const val IDLE = 1; const val ACTIVE = 2; const val UP = 4; const val DOWN = 8 }
+        fun at(r: Int, c: Int): Int = if (r == row) marks.getOrElse(c - left) { NONE } else NONE
+    }
+    class RefMark(val at: CellRange, val color: Int)
 
     companion object {
         const val KIND_CELLS = 0; const val KIND_ROWS = 1; const val KIND_COLS = 2; const val KIND_ALL = 3
@@ -83,8 +98,21 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
         private const val GRID = 0xFFE1E3E6.toInt()   // = garis kisi pratinjau (XlsxHtml)
         private const val INK = 0xFF000000.toInt()
         private const val NOTE = 0xFFD93025.toInt()
+        /** Tombol saring selalu di atas kertas putih, jadi warnanya tetap di tema apa pun. */
+        private const val BUTTON = 0xFFECEEF1.toInt()
+        private const val BUTTON_ICON = 0xFF5F6368.toInt()
+        /** Bagian layar paling besar yang boleh ditempati baris/kolom beku. */
+        private const val ICE = 0.62f
         /** Nomor simpul pembaca layar untuk objek (di atas semua nomor sel). */
         private const val OBJECTS = 1 shl 28
+        /** Nomor simpul pembaca layar untuk tombol saring. */
+        private const val BUTTONS = 1 shl 27
+
+        /** Tombol semua saringan di lembar [s]. */
+        fun heads(s: SheetData): List<Heads> = s.filters.mapNotNull { f ->
+            val g = SheetFilters.range(s, f) ?: return@mapNotNull null
+            Heads(g.top, g.left, g.bottom, IntArray(g.cols) { k -> if (k in f.plain) Heads.NONE else (if (k in f.rules) Heads.ACTIVE else Heads.IDLE) or (f.sort?.takeIf { it.first == k }?.let { if (it.second) Heads.DOWN else Heads.UP } ?: 0) }, f.active)
+        }
 
         /** Font pengganti metrik-sama (sama dengan pratinjau), dibaca sekali per berkas. */
         private val faces = HashMap<String, Typeface>()
@@ -160,11 +188,14 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
         val nz = z.coerceIn(MIN_ZOOM, MAX_ZOOM)
         if (abs(nz - zoom) < 0.0005f) return
         if (width == 0) { zoom = nz; onZoom?.invoke(zoom); return }   // belum diukur: tanpa titik tumpu
-        val cx = (offX + (fx - headW)) / unit
-        val cy = (offY + (fy - headH)) / unit
-        zoom = nz
-        offX = cx * unit - (fx - headW)
-        offY = cy * unit - (fy - headH)
+        endMorph(); metrics()
+        // titik tumpu di bagian beku: yang dijaga tetap di tempat adalah tepi bagian yang bisa digulir
+        val px0 = max(fx, headW + bandW); val py0 = max(fy, headH + bandH)
+        val cx = (homeX + offX + (px0 - headW)) / unit
+        val cy = (homeY + offY + (py0 - headH)) / unit
+        zoom = nz; metrics()
+        offX = cx * unit - homeX - (max(fx, headW + bandW) - headW)
+        offY = cy * unit - homeY - (max(fy, headH + bandH) - headH)
         scroller.forceFinished(true)
         clamp(); snapSel = true
         wrapCache.evictAll()
@@ -177,25 +208,191 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
 
     // ---------- geometri (piksel; ukuran disimpan dalam satuan SheetUnits) ----------
 
-    private fun colX(c: Int): Double = sheet.colW.pos(c) * unit
-    private fun rowY(r: Int): Double = sheet.rowH.pos(r) * unit
-    private fun colWpx(c: Int): Float = sheet.colW.size(c) * unit
-    private fun rowHpx(r: Int): Float = sheet.rowH.size(r) * unit
+    private fun colX(c: Int): Double = morphX?.pos(c) ?: (sheet.colW.pos(c) * unit)
+    private fun rowY(r: Int): Double = morphY?.pos(r) ?: (sheet.rowH.pos(r) * unit)
+    private fun colWpx(c: Int): Float = morphX?.size(c) ?: (sheet.colW.size(c) * unit)
+    private fun rowHpx(r: Int): Float = morphY?.size(r) ?: (sheet.rowH.size(r) * unit)
+    /** Letak sel menurut nomornya: diam saat isinya sedang berpindah (diurutkan, disisipkan). Untuk seleksi dan warna rujukan. */
+    private fun slotX(c: Int): Double = if (morphX?.moved == true) sheet.colW.pos(c) * unit else colX(c)
+    private fun slotY(r: Int): Double = if (morphY?.moved == true) sheet.rowH.pos(r) * unit else rowY(r)
     private fun colAt(x: Double): Int = sheet.colW.indexAt(x / unit)
     private fun rowAt(y: Double): Int = sheet.rowH.indexAt(y / unit)
 
+    // ---------- baris & kolom beku ----------
+
+    /** Bekuan yang sedang tampil; saat dilepas ia tetap digambar sampai animasinya selesai. */
+    private var ice = Freeze.NONE
+    private var iceOf: SheetData? = null
+    /** 0 = belum terpasang (bagian beku berada di letak gulirnya), 1 = terpasang. */
+    private var iceT = 1f
+    private var iceAnim: ValueAnimator? = null
+    /** Baris/kolom pertama yang bisa digulir. Di layar sempit lebih sedikit daripada yang dibekukan. */
+    private var iceRow = 0; private var iceCol = 0
+    /** Awal isi (piksel): bukan 0 hanya bila lembarnya dibekukan saat sudah tergulir. */
+    private var homeX = 0.0; private var homeY = 0.0
+    /** Ukuran bagian beku (piksel). */
+    private var bandW = 0f; private var bandH = 0f
+
+    /** Geseran isi untuk bagian yang sedang digambar/disentuh. */
+    private var panX = 0.0; private var panY = 0.0
+    /** Bagian beku yang masih meluncur masuk ditarik sejauh ini dari tempatnya. */
+    private val slideX get() = if (iceT >= 1f) 0.0 else (1 - iceT) * min(offX, bandW.toDouble())
+    private val slideY get() = if (iceT >= 1f) 0.0 else (1 - iceT) * min(offY, bandH.toDouble())
+    private val edgeX get() = headW + bandW - slideX.toFloat()
+    private val edgeY get() = headH + bandH - slideY.toFloat()
+
     private fun metrics() {
-        headW = max(px(40f), headP.measureText(sheet.rows.size.coerceAtLeast(1).toString()) + px(16f))
+        val s = sheet
+        headW = max(px(40f), headP.measureText(s.rows.size.coerceAtLeast(1).toString()) + px(16f))
+        if (iceOf !== s) { iceOf = s; iceAnim?.cancel(); iceT = 1f; ice = s.freeze } else if (iceAnim == null && ice != s.freeze) ice = s.freeze
+        val f = ice
+        if (f.none) { iceRow = 0; iceCol = 0; homeX = 0.0; homeY = 0.0; bandW = 0f; bandH = 0f; return }
+        homeX = if (f.cols > 0) s.colW.pos(f.left) * unit else 0.0; homeY = if (f.rows > 0) s.rowH.pos(f.top) * unit else 0.0
+        // yang tidak muat di layar ini tetap tersimpan, hanya tidak ditahan di tempat
+        fun fit(ax: Axis, from: Int, to: Int, home: Double, room: Float): Int { if (to <= from || room <= 0) return from; return if (ax.pos(to) * unit - home <= room) to else ax.indexAt((home + room) / unit).coerceIn(from, to) }
+        iceRow = if (f.rows > 0) fit(s.rowH, f.top, min(f.row, s.rows.size), homeY, (height - headH) * ICE) else 0
+        iceCol = if (f.cols > 0) fit(s.colW, f.left, min(f.col, s.cols), homeX, (width - headW) * ICE) else 0
+        bandH = if (f.rows > 0) (s.rowH.pos(iceRow) * unit - homeY).toFloat() else 0f
+        bandW = if (f.cols > 0) (s.colW.pos(iceCol) * unit - homeX).toFloat() else 0f
     }
 
-    private fun contentW(): Double = colX(sheet.cols.coerceAtLeast(1))
-    private fun contentH(): Double = rowY(sheet.rows.size)
+    /** Baris/kolom yang benar-benar tertahan di layar ini (bisa lebih sedikit daripada yang dibekukan). */
+    fun heldRows(): Int = if (ice.rows == 0) 0 else iceRow - ice.top
+    fun heldCols(): Int = if (ice.cols == 0) 0 else iceCol - ice.left
+
+    /** Bekuan lembar baru saja diubah: garisnya tergambar dan bagian beku meluncur ke tempatnya (dilepas = kebalikannya). */
+    fun freezeChanged() {
+        iceAnim?.cancel(); iceAnim = null
+        val now = sheet.freeze; val was = ice; iceOf = sheet
+        if (now == was) { invalidate(); return }
+        val off = now.none
+        if (!Motion.on() || width == 0) { ice = now; iceT = 1f; metrics(); clamp(); snapSel = true; requestLayout(); invalidate(); return }
+        if (!off) { ice = now; iceT = 0f; metrics(); clamp() }
+        iceAnim = ValueAnimator.ofFloat(if (off) iceT else 0f, if (off) 0f else 1f).apply {
+            duration = if (off) Motion.MED else Motion.SLOW; interpolator = if (off) Motion.STANDARD else Motion.ENTER
+            addUpdateListener { iceT = it.animatedValue as Float; invalidate() }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(a: android.animation.Animator) { iceAnim = null; ice = sheet.freeze; iceT = 1f; metrics(); clamp(); snapSel = true; invalidate(); a11y.invalidateRoot() }
+            })
+            start()
+        }
+    }
+
+    /** Pilih geseran menurut titik sentuh: bagian beku tidak ikut tergulir. */
+    private fun aim(x: Float, y: Float) { panX = homeX + if (x < edgeX && bandW > 0f) slideX else offX; panY = homeY + if (y < edgeY && bandH > 0f) slideY else offY }
+    private fun aimMain() { panX = homeX + offX; panY = homeY + offY }
+    /** Tepi kiri kolom / tepi atas baris di layar, di bagian mana pun letaknya. */
+    private fun xOf(c: Int): Float = (headW + colX(c) - homeX - (if (c < iceCol) slideX else offX)).toFloat()
+    private fun yOf(r: Int): Float = (headH + rowY(r) - homeY - (if (r < iceRow) slideY else offY)).toFloat()
+    private fun colUnder(x: Float): Int = colAt(homeX + (if (x < edgeX && bandW > 0f) slideX else offX) + (x - headW).coerceAtLeast(0f))
+    private fun rowUnder(y: Float): Int = rowAt(homeY + (if (y < edgeY && bandH > 0f) slideY else offY) + (y - headH).coerceAtLeast(0f))
+
+    private fun contentW(): Double = sheet.colW.pos(sheet.cols.coerceAtLeast(1)) * unit - homeX
+    private fun contentH(): Double = sheet.rowH.pos(sheet.rows.size) * unit - homeY
     private fun maxX(): Double = max(0.0, headW + contentW() + px(24f) - width)
     private fun maxY(): Double = max(0.0, headH + contentH() + px(24f) - height)
 
     private fun clamp() {
         offX = offX.coerceIn(0.0, maxX())
         offY = offY.coerceIn(0.0, maxY())
+    }
+
+    // ---------- baris & kolom yang bergeser ----------
+
+    /**
+     * Baris/kolom mengalir dari letak lamanya ke letak barunya. Hanya yang tampak sebelum atau sesudahnya yang dihitung, jadi
+     * seratus ribu baris pun ringan.
+     *
+     * Disaring, disisipkan, disembunyikan: semuanya tetap berurutan rapat; yang berasal dari jauh berbaris di tepi layar.
+     * Diurutkan ([strips]): yang tetap tampak meluncur ke tempat barunya melewati yang lain, yang datang dari jauh muncul
+     * sambil bergeser sedikit dari arahnya, yang pergi memudar di tempat.
+     */
+    private inner class Morph(val axis: Axis, was: Axis.View, val lines: IntArray, source: ((Int) -> Int)?, shift: Double, private val strips: Boolean, low: Double, high: Double, private val ice: Int) {
+        /** Isinya berpindah nomor: nomor baris, seleksi, dan warna rujukan tetap diam di tempatnya. */
+        val moved = source != null
+        val sorting get() = strips
+        var t = 0f
+        private val n = lines.size
+        private val s0 = FloatArray(n); private val s1 = FloatArray(n)
+        private val p0 = DoubleArray(n); private val p1 = DoubleArray(n)
+        private val kind = IntArray(if (strips) n else 0)
+        private val late = FloatArray(if (strips) n else 0)
+        /** Urutan menggambar: yang pergi di bawah, yang datang, lalu yang meluncur di atas. */
+        val order: IntArray
+        init {
+            val from = IntArray(n) { source?.invoke(lines[it]) ?: lines[it] }
+            for (k in 0 until n) { val f = from[k]; s0[k] = if (f < 0) 0f else was.size(f) * unit; p0[k] = was.pos(if (f < 0) -1 - f else f) * unit + shift; s1[k] = axis.size(lines[k]) * unit; p1[k] = axis.pos(lines[k]) * unit }
+            if (strips) {
+                val reach = min(px(64f).toDouble(), (high - low) / 4)
+                for (k in 0 until n) {
+                    val a = p0[k] + s0[k] > low && p0[k] < high; val b = p1[k] + s1[k] > low && p1[k] < high
+                    kind[k] = if (a && b) 2 else if (b) 1 else if (a) 0 else -1
+                    if (kind[k] == 1) { p0[k] = p1[k] + if (p0[k] > p1[k]) reach else -reach; s0[k] = s1[k] } else if (kind[k] == 0) { p1[k] = p0[k]; s1[k] = s0[k] }
+                    late[k] = if (kind[k] < 1) 0f else (0.3 * (p1[k] - low) / (high - low)).toFloat().coerceIn(0f, 0.3f)
+                }
+                order = (0 until n).filter { kind[it] >= 0 }.sortedBy { kind[it] }.toIntArray()
+            } else {
+                val old = if (source == null) null else (0 until n).sortedBy { val f = from[it]; if (f < 0) (-1 - f) * 2L else f * 2L + 1 }.toIntArray()
+                queue(p0, s0, old, low, high); queue(p1, s1, null, low, high)
+                order = IntArray(n) { it }
+            }
+        }
+        /** Yang di luar layar dirapatkan ke tepinya, berurutan. */
+        private fun queue(p: DoubleArray, s: FloatArray, order: IntArray?, low: Double, high: Double) {
+            var end = high; var k = 0
+            while (k < n) { val i = order?.get(k) ?: k; if (p[i] + s[i] > low) { if (p[i] >= high) { p[i] = end; end += s[i] } else end = max(end, p[i] + s[i]) }; k++ }
+            var top = low; k = n - 1
+            while (k >= 0) { val i = order?.get(k) ?: k; if (p[i] + s[i] <= low) { top -= s[i]; p[i] = top } else top = min(top, p[i]); k-- }
+        }
+        private fun step(k: Int): Float = if (!strips) t else Motion.STANDARD.getInterpolation(((t - late[k]) / 0.7f).coerceIn(0f, 1f))
+        fun at(k: Int): Double = p0[k] + (p1[k] - p0[k]) * step(k)
+        fun sizeAt(k: Int): Float = s0[k] + (s1[k] - s0[k]) * step(k)
+        fun inkAt(k: Int): Float = if (strips) (when (kind[k]) { 0 -> 1f - t * 2.4f; 1 -> step(k) * 1.25f; else -> 1f }).coerceIn(0f, 1f) else inkOf(sizeAt(k), (if (axis === sheet.rowH) axis.natural(lines[k]) else max(s0[k], s1[k]) / unit) * unit)
+        fun pos(i: Int): Double {
+            if (i < ice || n == 0 || strips) return axis.pos(i) * unit
+            val k = java.util.Arrays.binarySearch(lines, i); if (k >= 0) return at(k)
+            val j = -1 - k      // tidak digambar: letaknya menurut tetangga terdekat yang digambar
+            return if (j == 0) at(0) - (axis.pos(lines[0]) - axis.pos(i)) * unit else at(j - 1) + sizeAt(j - 1) + (if (j == n) (axis.pos(i) - axis.pos(lines[j - 1] + 1)) * unit else 0.0)
+        }
+        fun size(i: Int): Float { if (i < ice || strips) return axis.size(i) * unit; val k = java.util.Arrays.binarySearch(lines, i); return if (k >= 0) sizeAt(k) else axis.size(i) * unit }
+    }
+    private fun inkOf(h: Float, full: Float): Float = if (full <= 0f) 1f else ((h / full - 0.25f) / 0.55f).coerceIn(0f, 1f)
+    private var morphX: Morph? = null; private var morphY: Morph? = null
+    private var morphAnim: ValueAnimator? = null
+    private fun endMorph() { if (morphX == null && morphY == null) return; morphX = null; morphY = null; morphAnim?.cancel(); snapSel = true }
+
+    /**
+     * Jalankan [change] (mengubah ukuran/urutan baris bila [rows], kolom bila tidak), lalu alirkan ke keadaan barunya.
+     * [source] = indeks baru → indeks lamanya; negatif = baru disisipkan di indeks lama -1 - n. [strips] = urutannya
+     * berubah: baris-baris saling menyusul.
+     */
+    fun flow(rows: Boolean = true, source: ((Int) -> Int)? = null, strips: Boolean = false, change: () -> Unit) {
+        endMorph()
+        if (!Motion.on() || width == 0 || height == 0 || !isShown) { change(); structureChanged(); return }
+        metrics(); val s0 = sheet
+        val ax = if (rows) s0.rowH else s0.colW
+        val room = if (rows) (height - headH).toDouble() else (width - headW).toDouble()
+        fun home() = if (rows) homeY + offY else homeX + offX
+        fun seen(): IntArray { val top = home() + if (rows) bandH else bandW; val l = Lines(); fill(l, ax, if (rows) rowAt(top) else colAt(top), if (rows) sheet.rows.size else sheet.cols, home() + room); return l.i.copyOf(l.n) }
+        val was = ax.view(); val from = home(); val before = seen()
+        change()
+        if (sheet !== s0) { structureChanged(); return }
+        structureChanged()
+        val count = if (rows) sheet.rows.size else sheet.cols; val held = if (rows) iceRow else iceCol
+        val set = java.util.TreeSet<Int>()
+        for (k in seen()) set.add(k)
+        if (source == null) { for (k in before) if (k < count) set.add(k) }
+        else { val old = before.toHashSet(); val end = min(count, max(4000, (before.lastOrNull() ?: 0) + 64)); for (k in 0 until end) if (source(k) in old) set.add(k) }
+        val list = set.tailSet(held).toIntArray(); if (list.isEmpty()) return
+        val m = Morph(ax, was, list, source, home() - from, strips, home() + if (rows) bandH else bandW, home() + room, held)
+        if (rows) morphY = m else morphX = m
+        morphAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = if (strips) 520L else Motion.SLOW; interpolator = if (strips) null else Motion.STANDARD
+            addUpdateListener { m.t = it.animatedValue as Float; snapSel = true; invalidate() }
+            addListener(object : android.animation.AnimatorListenerAdapter() { override fun onAnimationEnd(a: android.animation.Animator) { if (morphY === m) morphY = null; if (morphX === m) morphX = null; snapSel = true; invalidate(); a11y.invalidateRoot() } })
+            start()
+        }
+        invalidate()
     }
 
     /** Tabel pendek tidak mengisi seluruh layar: tinggi mengikuti isi, paling tinggi sebesar ruang yang ada. */
@@ -205,10 +402,11 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
         setMeasuredDimension(w, resolveSize(want, heightMeasureSpec))
     }
 
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) { metrics(); clamp() }
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) { endMorph(); metrics(); clamp() }
 
     /** Struktur berubah (baris/kolom/ukuran/sheet): ukur ulang & gambar ulang. */
     fun structureChanged() {
+        endMorph()
         snapSel = true
         metrics(); clamp()
         requestLayout(); invalidate()
@@ -229,7 +427,11 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
     internal val scrollXPx get() = offX
     internal val scrollYPx get() = offY
     /** Kotak dalam satuan lembar → koordinat tampilan. */
-    internal fun sheetRect(l: Double, t: Double, r: Double, b: Double, out: RectF) = out.set(sx(l * unit), sy(t * unit), sx(r * unit), sy(b * unit))
+    internal fun sheetRect(l: Double, t: Double, r: Double, b: Double, out: RectF) { val y0 = flowed(t); val y1 = y0 + (b - t) * unit; out.set(sx(l * unit), sy(y0), sx(r * unit), sy(y1)) }
+    /** Letak tegak (satuan lembar) → piksel, ikut baris yang sedang bergeser. */
+    private fun flowed(t: Double): Double { if (morphY.let { it == null || it.sorting }) return t * unit; val r = rowAt(t * unit); return rowY(r) + (t - sheet.rowH.pos(r)) * unit }
+    /** Kotak rentang di layar, juga bila sebagian atau seluruhnya di bagian beku. */
+    internal fun screenRect(r: CellRange, out: RectF) = out.set(xOf(r.left), yOf(r.top), xOf(r.right) + colWpx(r.right), yOf(r.bottom) + rowHpx(r.bottom))
     internal fun cellsRect(r: CellRange, out: RectF) = out.set(sx(colX(r.left)), sy(rowY(r.top)), sx(colX(r.right + 1)), sy(rowY(r.bottom + 1)))
     /** Geser lembar; false = sudah di ujung. */
     internal fun pan(dx: Float, dy: Float): Boolean { val x = offX; val y = offY; offX += dx; offY += dy; clamp(); if (x == offX && y == offY) return false; invalidate(); return true }
@@ -240,12 +442,39 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
     internal fun reveal(l: Double, t: Double, r: Double, b: Double) {
         if (width == 0 || height == 0) { post { reveal(l, t, r, b) }; return }
         metrics()
-        val vw = (width - headW).toDouble(); val vh = (height - headH).toDouble(); val m = px(16f)
+        val vw = (width - headW - bandW).toDouble(); val vh = (height - headH - bandH).toDouble(); val m = px(16f)
         fun to(off: Double, a: Double, z: Double, v: Double) = if (a - m < off || z - a + 2 * m > v) a - m else if (z + m > off + v) z + m - v else off
-        glideTo(to(offX, l * unit, r * unit, vw).coerceIn(0.0, maxX()), to(offY, t * unit, b * unit, vh).coerceIn(0.0, maxY()), true)
+        val x0 = homeX + bandW; val y0 = homeY + bandH
+        glideTo(to(offX, l * unit - x0, r * unit - x0, vw).coerceIn(0.0, maxX()), to(offY, t * unit - y0, b * unit - y0, vh).coerceIn(0.0, maxY()), true)
     }
 
     // ---------- gambar ----------
+
+    /** Baris atau kolom yang tampak di satu bagian layar: nomor, letak (piksel isi), ukuran. Dipakai ulang tiap frame. */
+    private class Lines {
+        var i = IntArray(64); var p = DoubleArray(64); var s = FloatArray(64); var a = FloatArray(64); var n = 0
+        var first = 0; var last = 0
+        fun add(k: Int, pos: Double, size: Float, ink: Float = 1f) {
+            if (n == i.size) { i = i.copyOf(n * 2); p = p.copyOf(n * 2); s = s.copyOf(n * 2); a = a.copyOf(n * 2) }
+            if (n == 0) { first = k; last = k } else { if (k < first) first = k; if (k > last) last = k }
+            i[n] = k; p[n] = pos; s[n] = size; a[n] = ink; n++
+        }
+        val end get() = p[n - 1] + s[n - 1]
+    }
+    private val rowsMain = Lines(); private val rowsIce = Lines(); private val colsMain = Lines(); private val colsIce = Lines(); private val oneRow = Lines()
+    /** Nomor baris / huruf kolom yang tampak: sama dengan isinya, kecuali saat isi berpindah sementara nomornya diam. */
+    private val rowsHead = Lines(); private val colsHead = Lines()
+
+    /** Baris/kolom tampak mulai [from] sampai letak [end]; ribuan yang tersembunyi dilompati sekaligus. */
+    private fun fill(out: Lines, ax: Axis, from: Int, limit: Int, end: Double) {
+        out.n = 0
+        var k = ax.next(from.coerceAtLeast(0), limit)
+        while (k < limit) { val p = ax.pos(k) * unit; if (p >= end) return; out.add(k, p, ax.size(k) * unit); k = ax.next(k + 1, limit) }
+    }
+    private fun fill(out: Lines, m: Morph, from: Double, end: Double) {
+        out.n = 0
+        for (k in m.order) { val h = m.sizeAt(k); if (h < 0.4f) continue; val p = m.at(k); if (p + h > from && p < end) out.add(m.lines[k], p, h, m.inkAt(k)) }
+    }
 
     private val mergesInView = ArrayList<CellRange>()
 
@@ -254,83 +483,137 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
 
     override fun onDraw(canvas: Canvas) {
         metrics()
-        val sh = sheet
-        val rows = sh.rows.size; val cols = sh.cols
+        val rows = sheet.rows.size; val cols = sheet.cols
         val w = width.toFloat(); val h = height.toFloat()
         canvas.drawColor(C.SURFACE)
         if (cols <= 0) return
+        val ex = edgeX; val ey = edgeY
+        val top = homeY + offY + (ey - headH); val left = homeX + offX + (ex - headW)
+        morphY.let { if (it != null) fill(rowsMain, it, top, top + h - ey) else fill(rowsMain, sheet.rowH, max(iceRow, rowAt(top)), rows, top + h - ey) }
+        morphX.let { if (it != null) fill(colsMain, it, left, left + w - ex) else fill(colsMain, sheet.colW, max(iceCol, colAt(left)), cols, left + w - ex) }
+        if (morphY?.moved == true) fill(rowsHead, sheet.rowH, max(iceRow, rowAt(top)), rows, top + h - ey)
+        if (morphX?.moved == true) fill(colsHead, sheet.colW, max(iceCol, colAt(left)), cols, left + w - ex)
+        rowsIce.n = 0; colsIce.n = 0
+        if (bandH > 0f) fill(rowsIce, sheet.rowH, ice.top, iceRow, homeY + bandH)
+        if (bandW > 0f) fill(colsIce, sheet.colW, ice.left, iceCol, homeX + bandW)
+        prepareSelection()
+        heads = src.filters(); marks = src.refs()
+        handleTL.set(-9999f, -9999f); handleBR.set(-9999f, -9999f)
 
-        val r0 = if (rows > 0) rowAt(offY).coerceIn(0, rows - 1) else 0
-        val r1 = if (rows > 0) rowAt(offY + h - headH).coerceIn(0, rows - 1) else -1
-        val c0 = colAt(offX).coerceIn(0, cols - 1)
-        val c1 = colAt(offX + w - headW).coerceIn(0, cols - 1)
+        pane(canvas, rowsMain, colsMain, ex, ey, w, h, offX, offY)
+        if (bandH > 0f) pane(canvas, rowsIce, colsMain, ex, headH, w, ey, offX, slideY)
+        if (bandW > 0f) pane(canvas, rowsMain, colsIce, headW, ey, ex, h, slideX, offY)
+        if (bandH > 0f && bandW > 0f) pane(canvas, rowsIce, colsIce, headW, headH, ex, ey, slideX, slideY)
+        aimMain()
+        drawHeaders(canvas, w, h)
+        drawIce(canvas, w, h)
+        drawKnobs(canvas, w, h)
+    }
 
-        mergesInView.clear()
-        // tanpa objek baru per frame (lint DrawAllocation)
-        if (r1 >= r0) for (m in sh.merges) if (m.bottom >= r0 && m.top <= r1 && m.right >= c0 && m.left <= c1) mergesInView.add(m)
-
+    /** Satu bagian lembar (yang digulir, atau salah satu bagian beku), dipotong tepat di kotaknya. */
+    private fun pane(canvas: Canvas, rows: Lines, cols: Lines, l: Float, t: Float, r: Float, b: Float, x: Double, y: Double) {
+        if (r - l < 1f || b - t < 1f) return
+        panX = homeX + x; panY = homeY + y; paneBox.set(l, t, r, b)
         canvas.save()
-        canvas.clipRect(headW, headH, w, h)
+        canvas.clipRect(l, t, r, b)
         canvas.drawColor(PAPER)
-        if (r1 >= r0) {
-            // 1) warna isi sel
-            for (r in r0..r1) {
-                val rh = rowHpx(r); if (rh <= 0f) continue
-                val y = sy(rowY(r))
-                for (c in c0..c1) {
-                    val cw = colWpx(c); if (cw <= 0f) continue
-                    if (covered(r, c)) continue
-                    val fill = sh.look(r, c).fill
-                    if (fill != 0) { fillP.color = fill; val x = sx(colX(c)); canvas.drawRect(x, y, x + cw, y + rh, fillP) }
+        if (rows.n > 0 && cols.n > 0) {
+            mergesInView.clear()
+            // tanpa objek baru per frame (lint DrawAllocation)
+            for (m in sheet.merges) if (m.bottom >= rows.first && m.top <= rows.last && m.right >= cols.first && m.left <= cols.last) mergesInView.add(m)
+            val m = morphY
+            if (m != null && rows === rowsMain) {
+                // tiap baris lembaran sendiri: menyempit/melebar tanpa isinya keluar, dan bisa meluncur melewati yang lain
+                for (k in 0 until rows.n) {
+                    oneRow.n = 0; oneRow.add(rows.i[k], rows.p[k], rows.s[k]); val yy = sy(rows.p[k]); ink = rows.a[k]
+                    canvas.save(); canvas.clipRect(l, yy, r, yy + rows.s[k])
+                    if (m.sorting) { fillP.color = inked(PAPER); canvas.drawRect(l, yy, r, yy + rows.s[k], fillP) }
+                    drawCells(canvas, oneRow, cols); canvas.restore()
                 }
-            }
-            // 2) garis kisi
-            if (src.gridlines()) {
-                lineP.color = GRID
-                val bottom = min(h, sy(rowY(r1 + 1)))
-                val right = min(w, sx(colX(c1 + 1)))
-                for (c in c0..c1 + 1) { val x = sx(colX(c)); canvas.drawLine(x, headH, x, bottom, lineP) }
-                for (r in r0..r1 + 1) { val y = sy(rowY(r)); canvas.drawLine(headW, y, right, y, lineP) }
-            }
-            // sel gabungan: satu kotak utuh (menutup garis kisi di dalamnya)
-            for (m in mergesInView) {
-                mergeRect(m)
-                val fill = sh.look(m.top, m.left).fill
-                fillP.color = if (fill != 0) fill else PAPER
-                canvas.drawRect(rf.left + 1, rf.top + 1, rf.right - 1, rf.bottom - 1, fillP)
-                if (src.gridlines()) { lineP.color = GRID; canvas.drawRect(rf, lineP) }
-            }
-            // garis tepi sel (format sel & gaya Tabel Excel)
-            drawBorders(canvas, r0, r1, c0, c1)
-            // 3) teks
-            for (r in r0..r1) {
-                val rh = rowHpx(r); if (rh <= 0f) continue
-                val y = sy(rowY(r))
-                for (c in c0..c1) {
-                    val cw = colWpx(c); if (cw <= 0f) continue
-                    if (covered(r, c)) continue
-                    drawText(canvas, r, c, sx(colX(c)), y, cw, rh, c1)
-                }
-            }
-            for (m in mergesInView) {
-                mergeRect(m)
-                val x = rf.left; val y = rf.top; val ww = rf.width(); val hh = rf.height()
-                drawText(canvas, m.top, m.left, x, y, ww, hh, m.left)
-            }
-            if (sh.notes.isNotEmpty()) drawNotes(canvas, r0, r1, c0, c1)
+                ink = 1f
+            } else drawCells(canvas, rows, cols)
+            if (sheet.notes.isNotEmpty()) drawNotes(canvas, rows, cols)
             layer?.drawMarks(canvas)
-            // 4) seleksi & sel aktif
-            drawSelection(canvas)
-            // 5) gambar, grafik, bentuk — di atas sel, seperti di Excel
+            drawRefs(canvas)
+            // seleksi & sel aktif
+            drawSelection(canvas, rows, cols)
+            // gambar, grafik, bentuk — di atas sel, seperti di Excel
             layer?.draw(canvas, !rolling)
         }
         canvas.restore()
-
-        drawHeaders(canvas, r0, r1, c0, c1, w, h)
     }
 
-    private fun sx(x: Double) = (headW + x - offX).toFloat()
-    private fun sy(y: Double) = (headH + y - offY).toFloat()
+    private fun inked(c: Int): Int = if (ink >= 1f) c else (c and 0xFFFFFF) or (((c ushr 24) * ink).toInt() shl 24)
+
+    private fun drawCells(canvas: Canvas, rows: Lines, cols: Lines) {
+        val sh = sheet
+        // 1) warna isi sel
+        for (a in 0 until rows.n) {
+            val r = rows.i[a]; val y = sy(rows.p[a]); val rh = rows.s[a]
+            for (b in 0 until cols.n) {
+                val c = cols.i[b]
+                if (covered(r, c)) continue
+                val fill = sh.look(r, c).fill
+                if (fill != 0) { fillP.color = if (morphY?.sorting == true) inked(fill) else fill; val x = sx(cols.p[b]); canvas.drawRect(x, y, x + cols.s[b], y + rh, fillP) }
+            }
+        }
+        // 2) garis kisi
+        if (src.gridlines()) {
+            lineP.color = GRID
+            val x0 = sx(cols.p[0]); val x1 = sx(cols.end); val y0 = sy(rows.p[0]); val y1 = sy(rows.end)
+            canvas.drawLine(x0, y0, x0, y1, lineP); if (ink > 0.05f) canvas.drawLine(x0, y0, x1, y0, lineP)
+            for (b in 0 until cols.n) { val x = sx(cols.p[b] + cols.s[b]); canvas.drawLine(x, y0, x, y1, lineP) }
+            if (ink > 0.05f) for (a in 0 until rows.n) { val y = sy(rows.p[a] + rows.s[a]); canvas.drawLine(x0, y, x1, y, lineP) }
+        }
+        // sel gabungan: satu kotak utuh (menutup garis kisi di dalamnya)
+        for (m in mergesInView) {
+            if (m.bottom < rows.first || m.top > rows.last) continue
+            mergeRect(m)
+            val fill = sh.look(m.top, m.left).fill
+            fillP.color = if (fill != 0) fill else PAPER
+            canvas.drawRect(rf.left + 1, rf.top + 1, rf.right - 1, rf.bottom - 1, fillP)
+            if (src.gridlines()) { lineP.color = GRID; canvas.drawRect(rf, lineP) }
+        }
+        // garis tepi sel (format sel & gaya Tabel Excel)
+        drawBorders(canvas, rows, cols)
+        // 3) teks
+        for (a in 0 until rows.n) {
+            val r = rows.i[a]; val y = sy(rows.p[a]); val rh = rows.s[a]
+            drawIncoming(canvas, r, y, rh, cols)
+            for (b in 0 until cols.n) {
+                val c = cols.i[b]
+                if (covered(r, c)) continue
+                val button = headAt(r, c)
+                val room = if (button == Heads.NONE) 0f else buttonSize(cols.s[b], rh) + 4f * unit
+                drawText(canvas, r, c, sx(cols.p[b]), y, cols.s[b], rh, if (room > 0f) c - 1 else cols.last, if (cols.s[b] > room * 1.6f) room else 0f)
+            }
+        }
+        for (m in mergesInView) {
+            if (m.bottom < rows.first || m.top > rows.last) continue
+            mergeRect(m)
+            val x = rf.left; val y = rf.top; val ww = rf.width(); val hh = rf.height()
+            drawText(canvas, m.top, m.left, x, y, ww, hh, m.left)
+        }
+        if (heads.isNotEmpty()) for (a in 0 until rows.n) for (b in 0 until cols.n) {
+            val k = headAt(rows.i[a], cols.i[b]); if (k == Heads.NONE) continue
+            drawButton(canvas, rows.i[a], cols.i[b], k, sx(cols.p[b]), sy(rows.p[a]), cols.s[b], rows.s[a])
+        }
+    }
+
+    /** Teks panjang dari sel di kiri yang sudah lewat dari layar tetap menyambung ke sel kosong yang tampak. */
+    private fun drawIncoming(canvas: Canvas, r: Int, y: Float, rh: Float, cols: Lines) {
+        val c0 = cols.first; if (c0 == 0 || src.text(r, c0).isNotEmpty() || covered(r, c0)) return
+        var c = c0 - 1; var x = sx(cols.p[0]); var left = 24
+        while (c >= 0 && left-- > 0) {
+            val cw = colWpx(c); x -= cw
+            if (sheet.mergeAt(r, c) != null) return
+            if (src.text(r, c).isNotEmpty()) { if (cw > 0f && !src.numeric(r, c) && src.align(r, c) == HAlign.LEFT && !sheet.look(r, c).wrap) drawText(canvas, r, c, x, y, cw, rh, cols.last); return }
+            c--
+        }
+    }
+
+    private fun sx(x: Double) = (headW + x - panX).toFloat()
+    private fun sy(y: Double) = (headH + y - panY).toFloat()
 
     private fun mergeRect(m: CellRange) {
         rf.set(sx(colX(m.left)), sy(rowY(m.top)), sx(colX(m.right + 1)), sy(rowY(m.bottom + 1)))
@@ -344,17 +627,94 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
 
     private val noteP = Path()
     /** Segitiga merah kecil di sudut kanan atas sel yang berkomentar. */
-    private fun drawNotes(canvas: Canvas, r0: Int, r1: Int, c0: Int, c1: Int) {
+    private fun drawNotes(canvas: Canvas, rows: Lines, cols: Lines) {
         val k = 7f * unit
         dotP.color = NOTE
-        for (r in r0..r1) for (c in c0..c1) {
+        for (a in 0 until rows.n) for (b in 0 until cols.n) {
+            val r = rows.i[a]; val c = cols.i[b]
             if (sheet.noteAt(r, c) == null) continue
             val m = sheet.mergeAt(r, c); if (m != null && (m.top != r || m.left != c)) continue
-            if (m != null) mergeRect(m) else rf.set(sx(colX(c)), sy(rowY(r)), sx(colX(c + 1)), sy(rowY(r + 1)))
+            if (m != null) mergeRect(m) else { val x = sx(cols.p[b]); val y = sy(rows.p[a]); rf.set(x, y, x + cols.s[b], y + rows.s[a]) }
             val q = min(k, min(rf.width(), rf.height())); if (q <= 0f) continue
             noteP.reset(); noteP.moveTo(rf.right - q, rf.top); noteP.lineTo(rf.right, rf.top); noteP.lineTo(rf.right, rf.top + q); noteP.close()
             canvas.drawPath(noteP, dotP)
         }
+    }
+
+    // ---------- rujukan rumus yang sedang diketik ----------
+
+    private var marks: List<RefMark> = emptyList()
+    private var marksWas: List<RefMark> = emptyList(); private var marksAt = 0L
+
+    /** Sel yang dirujuk rumus diwarnai lembut, senada dengan warna rujukannya di bilah rumus. */
+    private fun drawRefs(canvas: Canvas) {
+        if (marks !== marksWas) { if (marks.size != marksWas.size) marksAt = SystemClock.uptimeMillis(); marksWas = marks }
+        if (marks.isEmpty()) return
+        val t = if (Motion.on()) ((SystemClock.uptimeMillis() - marksAt) / 180f).coerceIn(0f, 1f) else 1f
+        fillP.isAntiAlias = true
+        for (m in marks) {
+            val top = m.at.top.coerceIn(0, sheet.rows.size); val left = m.at.left.coerceIn(0, sheet.cols); val bottom = min(m.at.bottom, sheet.rows.size - 1); val right = min(m.at.right, sheet.cols - 1)
+            if (bottom < top || right < left) continue
+            rf.set(sx(slotX(left)), sy(slotY(top)), sx(slotX(right + 1)), sy(slotY(bottom + 1))); rf.inset(px(1f), px(1f))
+            if (rf.width() <= 0f || rf.height() <= 0f || rf.right < 0f || rf.bottom < 0f || rf.left > width || rf.top > height) continue
+            fillP.color = (m.color and 0xFFFFFF) or ((0x38 * t).toInt() shl 24); roundBox(canvas, rf, px(6f), fillP)
+        }
+        fillP.isAntiAlias = false
+        if (t < 1f) postInvalidateOnAnimation()
+    }
+
+    // ---------- tombol saring ----------
+
+    private var heads: List<Heads> = emptyList()
+    private val funnel = Path()
+    /** Tombol yang baru ditekan / baru berganti keadaan memantul sebentar: kunci sel → waktu mulai. */
+    private val bumps = HashMap<Long, Long>()
+    private val states = HashMap<Long, Int>()
+
+    private fun headAt(r: Int, c: Int): Int { for (h in heads) { val k = h.at(r, c); if (k != Heads.NONE) return k }; return Heads.NONE }
+    private fun buttonSize(cw: Float, rh: Float): Float = min(min(18f * unit, max(px(15f), 15f * unit)), min(rh - 2f * unit, cw - 2f * unit)).coerceAtLeast(0f)
+    private fun buttonBox(x: Float, y: Float, cw: Float, rh: Float, out: RectF) { val q = buttonSize(cw, rh); val g = 1.5f * unit; out.set(x + cw - g - q, y + rh - g - q, x + cw - g, y + rh - g) }
+
+    /** Kotak kecil membulat di kanan bawah sel judul: segitiga = belum menyaring, corong berwarna = sedang menyaring. */
+    private fun drawButton(canvas: Canvas, r: Int, c: Int, state: Int, x: Float, y: Float, cw: Float, rh: Float) {
+        buttonBox(x, y, cw, rh, rf); if (rf.width() < px(6f)) return
+        val key = SheetData.cellKey(r, c); val now = SystemClock.uptimeMillis()
+        val was = states.put(key, state); if (was != null && was != state) bumps[key] = now
+        var z = 1f
+        bumps[key]?.let { at -> val t = (now - at) / Motion.SPRING_MS.toFloat(); if (t >= 1f || !Motion.on()) bumps.remove(key) else { z = 0.72f + 0.28f * Motion.SPRING.getInterpolation(t); postInvalidateOnAnimation() } }
+        val on = state and Heads.ACTIVE != 0
+        canvas.save(); if (z != 1f) canvas.scale(z, z, rf.centerX(), rf.centerY())
+        dotP.color = if (on) C.TEAL else BUTTON
+        val q = rf.width()
+        canvas.drawContinuousRect(rf, q * 0.28f, dotP)
+        dotP.color = if (on) C.ON_TEAL else BUTTON_ICON
+        val cx = rf.centerX(); val cy = rf.centerY(); val k = q / 18f; val sorted = state and (Heads.UP or Heads.DOWN) != 0
+        val ox = if (sorted) -2.4f * k else 0f
+        funnel.reset()
+        if (on) {
+            funnel.moveTo(cx + ox - 4.8f * k, cy - 4.4f * k); funnel.lineTo(cx + ox + 4.8f * k, cy - 4.4f * k); funnel.lineTo(cx + ox + 1.3f * k, cy + 0.2f * k); funnel.lineTo(cx + ox + 1.3f * k, cy + 3.4f * k); funnel.lineTo(cx + ox - 1.3f * k, cy + 4.8f * k); funnel.lineTo(cx + ox - 1.3f * k, cy + 0.2f * k)
+        } else { funnel.moveTo(cx + ox - 4.2f * k, cy - 1.9f * k); funnel.lineTo(cx + ox + 4.2f * k, cy - 1.9f * k); funnel.lineTo(cx + ox, cy + 2.8f * k) }
+        funnel.close(); dotP.pathEffect = cornerFx; canvas.drawPath(funnel, dotP); dotP.pathEffect = null
+        if (sorted) {
+            // panah tipis: arah urutan kolom ini
+            val ax = cx + 5.2f * k; val up = state and Heads.UP != 0; val d = if (up) -1f else 1f
+            canvas.drawRect(ax - 0.6f * k, cy - 4.2f * k, ax + 0.6f * k, cy + 4.2f * k, dotP)
+            funnel.reset(); funnel.moveTo(ax - 2.1f * k, cy + d * 2.1f * k); funnel.lineTo(ax + 2.1f * k, cy + d * 2.1f * k); funnel.lineTo(ax, cy + d * 4.9f * k); funnel.close(); canvas.drawPath(funnel, dotP)
+        }
+        canvas.restore()
+    }
+
+    /** Sel judul yang tombol saringnya tersentuh di (x, y); area sentuhnya lebih lebar daripada gambarnya. */
+    private fun buttonUnder(x: Float, y: Float): Pair<Int, Int>? {
+        if (heads.isEmpty() || x < headW || y < headH) return null
+        val c = colUnder(x); val r = rowUnder(y)
+        for (rr in intArrayOf(r, r - 1)) {     // jari sering mendarat sedikit di bawah tombolnya
+            if (rr < 0 || headAt(rr, c) == Heads.NONE) continue
+            val l = xOf(c); val t = yOf(rr); buttonBox(l, t, colWpx(c), rowHpx(rr), rf)
+            val reach = max(px(20f), rf.width()); val cx = rf.centerX(); val cy = rf.centerY()
+            if (rf.width() >= px(6f) && x >= max(cx - reach, l + colWpx(c) * 0.35f) && x <= l + colWpx(c) && y >= t && y <= max(t + rowHpx(rr), cy + px(16f))) return rr to c
+        }
+        return null
     }
 
     private val borderP = Paint().apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.SQUARE }
@@ -381,18 +741,19 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
     }
 
     /** Garis tepi semua sel tampak; sisi di DALAM sel gabungan tidak digambar (Excel juga tidak). */
-    private fun drawBorders(canvas: Canvas, r0: Int, r1: Int, c0: Int, c1: Int) {
+    private fun drawBorders(canvas: Canvas, rows: Lines, cols: Lines) {
         val sh = sheet
-        for (r in r0..r1) {
-            val rh = rowHpx(r); if (rh <= 0f) continue
+        for (a in 0 until rows.n) {
+            val r = rows.i[a]; val rh = rows.s[a]
             val row = sh.rows.getOrNull(r) ?: continue
-            val y = sy(rowY(r))
-            // garis Tabel Excel juga ada di sel yang belum pernah diisi
-            for (c in c0..(if (sh.tables.isEmpty()) min(c1, row.size - 1) else c1)) {
+            val y = sy(rows.p[a])
+            for (b in 0 until cols.n) {
+                val c = cols.i[b]
+                // garis Tabel Excel juga ada di sel yang belum pernah diisi
+                if (c >= row.size && sh.tables.isEmpty()) break
                 val st = sh.look(r, c)
                 if (!st.hasBorder) continue
-                val cw = colWpx(c); if (cw <= 0f) continue
-                val x = sx(colX(c))
+                val cw = cols.s[b]; val x = sx(cols.p[b])
                 var m: CellRange? = null
                 for (mm in mergesInView) if (mm.contains(r, c)) { m = mm; break }
                 if (m == null || c == m.left) edge(canvas, st.bL, x, y, x, y + rh)
@@ -418,12 +779,18 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
         cellP.color = if (st.color != 0) st.color else INK
     }
 
-    private fun drawText(canvas: Canvas, r: Int, c: Int, x: Float, y: Float, cw: Float, rh: Float, lastVisibleCol: Int) {
+    /** Kepekatan teks: baris yang sedang menyempit/melebar isinya ikut memudar. */
+    private var ink = 1f
+
+    /** [cut] = tempat tombol saring di kanan sel; angka yang tidak muat lagi boleh berada di baliknya daripada menjadi ###. */
+    private fun drawText(canvas: Canvas, r: Int, c: Int, x: Float, y: Float, full: Float, rh: Float, lastVisibleCol: Int, cut: Float = 0f) {
         val text = src.text(r, c)
         if (text.isEmpty()) return
         val st = sheet.look(r, c)
         applyStyle(st)
+        if (ink < 1f) { if (ink <= 0.02f) return; cellP.alpha = (cellP.alpha * ink).toInt() }
         val align = src.align(r, c)
+        val cw = if (cut > 0f && src.numeric(r, c) && cellP.measureText(text) > full - cut - textPad * 2) full else full - cut
         val inner = cw - textPad * 2
         if (inner <= 0f) return
         canvas.save()
@@ -519,38 +886,55 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
         canvas.drawContinuousRect(r, rr, p)
     }
 
-    private fun drawSelection(canvas: Canvas) {
-        val sel = src.selection()
-        val ar = src.activeRow(); val ac = src.activeCol()
-        val rows = sheet.rows.size; val cols = sheet.cols
-        if (rows == 0 || cols == 0) return
-        val top = sel.top.coerceIn(0, rows - 1); val bottom = sel.bottom.coerceIn(0, rows - 1)
-        val left = sel.left.coerceIn(0, cols - 1); val right = sel.right.coerceIn(0, cols - 1)
-        val am = sheet.mergeAt(ar, ac)
-        goal[0] = colX(left); goal[1] = rowY(top); goal[2] = colX(right + 1); goal[3] = rowY(bottom + 1)
-        if (am != null) { goal[4] = colX(am.left); goal[5] = rowY(am.top); goal[6] = colX(am.right + 1); goal[7] = rowY(am.bottom + 1) }
-        else { goal[4] = colX(ac); goal[5] = rowY(ar); goal[6] = colX(ac + 1); goal[7] = rowY(ar + 1) }
-        if (settle()) postInvalidateOnAnimation()
+    /** Seleksi yang dipotong ke isi lembar, dihitung sekali per frame sebelum semua bagian layar digambar. */
+    private var selTop = 0; private var selLeft = 0; private var selBottom = -1; private var selRight = -1
+    private var selMulti = false; private var selActive: CellRange? = null
 
-        val one = sheet.mergeAt(top, left)
-        val multi = !(top == bottom && left == right) &&
-            !(one != null && one.top == top && one.left == left && one.bottom == bottom && one.right == right)
+    private fun prepareSelection() {
+        val rows = sheet.rows.size; val cols = sheet.cols
+        if (rows == 0 || cols == 0) { selBottom = -1; return }
+        val sel = src.selection(); val ar = src.activeRow(); val ac = src.activeCol()
+        selTop = sel.top.coerceIn(0, rows - 1); selBottom = sel.bottom.coerceIn(0, rows - 1)
+        selLeft = sel.left.coerceIn(0, cols - 1); selRight = sel.right.coerceIn(0, cols - 1)
+        val am = sheet.mergeAt(ar, ac); selActive = am
+        goal[0] = slotX(selLeft); goal[1] = slotY(selTop); goal[2] = slotX(selRight + 1); goal[3] = slotY(selBottom + 1)
+        val al = am?.left ?: ac; val at = am?.top ?: ar
+        goal[4] = slotX(al); goal[5] = slotY(at); goal[6] = slotX((am?.right ?: ac) + 1); goal[7] = slotY((am?.bottom ?: ar) + 1)
+        if (settle()) postInvalidateOnAnimation()
+        val one = sheet.mergeAt(selTop, selLeft)
+        selMulti = !(selTop == selBottom && selLeft == selRight) &&
+            !(one != null && one.top == selTop && one.left == selLeft && one.bottom == selBottom && one.right == selRight)
+    }
+
+    /** Baris/kolom [k] berada di bagian layar yang sama dengan daftar [l] (beku atau yang digulir). */
+    private fun holds(l: Lines, k: Int, row: Boolean): Boolean = (l === (if (row) rowsIce else colsIce)) == (k < (if (row) iceRow else iceCol))
+    /** Rentang [a]..[b] menyentuh bagian layar itu. */
+    private fun meets(l: Lines, a: Int, b: Int, row: Boolean): Boolean { val z = if (row) iceRow else iceCol; return if (l === (if (row) rowsIce else colsIce)) a < z else b >= z }
+
+    private fun drawSelection(canvas: Canvas, rows: Lines, cols: Lines) {
+        if (selBottom < 0 || !meets(rows, selTop, selBottom, true) || !meets(cols, selLeft, selRight, false)) return
+        // seluruh seleksi tersaring / tersembunyi: tidak ada yang ditandai
+        if (goal[3] - goal[1] <= 0.5 || goal[2] - goal[0] <= 0.5) return
+        val ar = src.activeRow(); val ac = src.activeCol(); val am = selActive; val multi = selMulti
         val rad = px(6f)
         selRect.set(sx(shown[0]), sy(shown[1]), sx(shown[2]), sy(shown[3]))
+        val activeShown = goal[7] - goal[5] > 0.5 && goal[6] - goal[4] > 0.5
         if (multi) {
             fillP.color = (C.TEAL and 0x00FFFFFF) or 0x26000000
             fillP.isAntiAlias = true
             roundBox(canvas, selRect, rad, fillP)
-            // sel aktif di dalam seleksi tetap polos (warna isinya sendiri) — di posisi aslinya, bukan yang mengalir
-            val tr = am?.top ?: ar; val tc = am?.left ?: ac
-            rf.set(sx(goal[4]), sy(goal[5]), sx(goal[6]), sy(goal[7]))
-            val fill = sheet.look(tr, tc).fill
-            // sel aktif = warna selnya sendiri / kertas putih (dulu C.SURFACE: hitam di tema gelap)
-            fillP.color = if (fill != 0) fill else PAPER
-            rf.inset(1f, 1f)
-            roundBox(canvas, rf, px(4f), fillP)
-            rf.inset(-1f, -1f)
-            drawText(canvas, tr, tc, rf.left, rf.top, rf.width(), rf.height(), tc)
+            if (activeShown) {
+                // sel aktif di dalam seleksi tetap polos (warna isinya sendiri) — di posisi aslinya, bukan yang mengalir
+                val tr = am?.top ?: ar; val tc = am?.left ?: ac
+                rf.set(sx(goal[4]), sy(goal[5]), sx(goal[6]), sy(goal[7]))
+                val fill = sheet.look(tr, tc).fill
+                // sel aktif = warna selnya sendiri / kertas putih (dulu C.SURFACE: hitam di tema gelap)
+                fillP.color = if (fill != 0) fill else PAPER
+                rf.inset(1f, 1f)
+                roundBox(canvas, rf, px(4f), fillP)
+                rf.inset(-1f, -1f)
+                drawText(canvas, tr, tc, rf.left, rf.top, rf.width(), rf.height(), tc)
+            }
             fillP.isAntiAlias = false
         }
         rf.set(sx(shown[4]), sy(shown[5]), sx(shown[6]), sy(shown[7]))
@@ -562,75 +946,50 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
         selP.color = C.TEAL
         selP.strokeWidth = px(2f)
         roundBox(canvas, box, rad, selP)
-        if (multi) {
+        if (multi && activeShown) {
             selP.strokeWidth = px(1.25f)
             rf.inset(px(1f), px(1f))
             roundBox(canvas, rf, px(4f), selP)
         }
-        // bulatan penarik di sudut kiri-atas & kanan-bawah seleksi
-        dotP.color = C.TEAL
-        canvas.drawCircle(box.left, box.top, handleR, dotP)
-        canvas.drawCircle(box.right, box.bottom, handleR, dotP)
-        dotP.color = C.SURFACE
-        canvas.drawCircle(box.left, box.top, handleR * 0.45f, dotP)
-        canvas.drawCircle(box.right, box.bottom, handleR * 0.45f, dotP)
-        handleTL.set(box.left, box.top); handleBR.set(box.right, box.bottom)
+        // bulatan penarik di sudut kiri-atas & kanan-bawah seleksi, hanya di bagian layar tempat sudut itu berada
+        if (holds(rows, selTop, true) && holds(cols, selLeft, false) && inPane(box.left, box.top)) handleTL.set(box.left, box.top)
+        if (holds(rows, selBottom, true) && holds(cols, selRight, false) && inPane(box.right, box.bottom)) handleBR.set(box.right, box.bottom)
+    }
+    private val paneBox = RectF()
+    private fun inPane(x: Float, y: Float): Boolean { val e = px(1.5f); return x >= paneBox.left - e && x <= paneBox.right + e && y >= paneBox.top - e && y <= paneBox.bottom + e }
+    private fun drawKnobs(canvas: Canvas, w: Float, h: Float) {
+        if (handleTL.x < -9000f && handleBR.x < -9000f) return
+        canvas.save(); canvas.clipRect(headW, headH, w, h)
+        if (handleTL.x > -9000f) knob(canvas, handleTL.x, handleTL.y)
+        if (handleBR.x > -9000f) knob(canvas, handleBR.x, handleBR.y)
+        canvas.restore()
+    }
+    private fun knob(canvas: Canvas, x: Float, y: Float) {
+        dotP.color = C.TEAL; canvas.drawCircle(x, y, handleR, dotP)
+        dotP.color = C.SURFACE; canvas.drawCircle(x, y, handleR * 0.45f, dotP)
     }
 
     private val handleTL = PointF(-9999f, -9999f)
     private val handleBR = PointF(-9999f, -9999f)
 
-    private fun drawHeaders(canvas: Canvas, r0: Int, r1: Int, c0: Int, c1: Int, w: Float, h: Float) {
+    private fun drawHeaders(canvas: Canvas, w: Float, h: Float) {
         val sel = src.selection()
         val rows = sheet.rows.size
         val fullCols = rows > 0 && sel.top <= 0 && sel.bottom >= rows - 1
         val fullRows = sel.left <= 0 && sel.right >= sheet.cols - 1
+        val ex = edgeX; val ey = edgeY
         // kolom nomor baris
         fillP.color = C.SURFACE2
         canvas.drawRect(0f, headH, headW, h, fillP)
-        canvas.save()
-        canvas.clipRect(0f, headH, headW, h)
-        lineP.color = C.LINE
-        // penanda seleksi di judul = satu pil membulat yang ikut mengalir bersama kotak seleksi
-        if (r1 >= r0 && shownInit) {
-            fillP.color = if (fullRows) C.TEAL else C.TEAL_SOFT; fillP.isAntiAlias = true
-            rf.set(px(4f), sy(shown[1]) + px(2f), headW - px(4f), sy(shown[3]) - px(2f))
-            if (rf.height() > 0f) roundBox(canvas, rf, px(8f), fillP)
-            fillP.isAntiAlias = false
-        }
-        // nomor baris mengecil bila baris sangat pendek (zoom jauh) supaya tidak saling menumpuk
-        headP.textSize = min(sp(11f), max(px(7f), sheet.rowH.def * unit * 0.72f))
-        if (r1 >= r0) for (r in r0..r1) {
-            val rh = rowHpx(r); if (rh <= 0f) continue
-            val y = sy(rowY(r))
-            val inSel = r in sel.top..sel.bottom
-            headP.color = if (inSel) (if (fullRows) C.ON_TEAL else C.TEAL) else C.MUTED
-            canvas.drawText((r + 1).toString(), headW / 2f, y + rh / 2f - (headP.descent() + headP.ascent()) / 2f, headP)
-        }
-        canvas.restore()
-        headP.textSize = sp(11f)
+        val rh = if (morphY?.moved == true) rowsHead else rowsMain; val ch = if (morphX?.moved == true) colsHead else colsMain
+        if (rh.n > 0) { panY = homeY + offY; rowHeads(canvas, rh, ey, h, sel, fullRows) }
+        if (rowsIce.n > 0) { panY = homeY + slideY; rowHeads(canvas, rowsIce, headH, ey, sel, fullRows) }
         // baris judul kolom
         fillP.color = C.SURFACE2
         canvas.drawRect(0f, 0f, w, headH, fillP)
-        canvas.save()
-        canvas.clipRect(headW, 0f, w, headH)
-        if (shownInit) {
-            fillP.color = if (fullCols) C.TEAL else C.TEAL_SOFT; fillP.isAntiAlias = true
-            rf.set(sx(shown[0]) + px(2f), px(4f), sx(shown[2]) - px(2f), headH - px(4f))
-            if (rf.width() > 0f) roundBox(canvas, rf, px(8f), fillP)
-            fillP.isAntiAlias = false
-        }
-        for (c in c0..c1) {
-            val cw = colWpx(c); if (cw <= 0f) continue
-            val x = sx(colX(c))
-            val inSel = c in sel.left..sel.right
-            headP.color = if (inSel) (if (fullCols) C.ON_TEAL else C.TEAL) else C.MUTED
-            canvas.drawText(CellRange.colName(c), x + cw / 2f, headH / 2f - (headP.descent() + headP.ascent()) / 2f, headP)
-            // batas kolom: garis pendek membulat di tengah (tetap jelas tempat menarik lebar kolom)
-            lineP.color = C.LINE
-            canvas.drawLine(x + cw, headH * 0.3f, x + cw, headH * 0.7f, lineP)
-        }
-        canvas.restore()
+        if (ch.n > 0) { panX = homeX + offX; colHeads(canvas, ch, ex, w, sel, fullCols) }
+        if (colsIce.n > 0) { panX = homeX + slideX; colHeads(canvas, colsIce, headW, ex, sel, fullCols) }
+        aimMain()
         // sudut kiri-atas: pilih semua
         fillP.color = C.SURFACE2
         canvas.drawRect(0f, 0f, headW, headH, fillP)
@@ -640,8 +999,87 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
         corner.moveTo(headW - px(6f), headH - px(16f)); corner.lineTo(headW - px(6f), headH - px(6f)); corner.lineTo(headW - px(16f), headH - px(6f)); corner.close()
         canvas.drawPath(corner, dotP)
         dotP.pathEffect = null
+        lineP.color = C.LINE
         canvas.drawLine(0f, headH, w, headH, lineP)
         canvas.drawLine(headW, 0f, headW, h, lineP)
+    }
+
+    private fun rowHeads(canvas: Canvas, rows: Lines, t: Float, b: Float, sel: CellRange, full: Boolean) {
+        if (b - t < 1f) return
+        canvas.save()
+        canvas.clipRect(0f, t, headW, b)
+        // penanda seleksi di judul = satu pil membulat yang ikut mengalir bersama kotak seleksi
+        if (shownInit && selBottom >= 0 && meets(rows, selTop, selBottom, true) && goal[3] - goal[1] > 0.5) {
+            fillP.color = if (full) C.TEAL else C.TEAL_SOFT; fillP.isAntiAlias = true
+            rf.set(px(4f), sy(shown[1]) + px(2f), headW - px(4f), sy(shown[3]) - px(2f))
+            if (rf.height() > 0f) roundBox(canvas, rf, px(8f), fillP)
+            fillP.isAntiAlias = false
+        }
+        // nomor baris mengecil bila baris sangat pendek (zoom jauh) supaya tidak saling menumpuk
+        headP.textSize = min(sp(11f), max(px(7f), sheet.rowH.def * unit * 0.72f))
+        val base = (headP.descent() + headP.ascent()) / 2f
+        for (k in 0 until rows.n) {
+            val r = rows.i[k]; val y = sy(rows.p[k]); val rh = rows.s[k]
+            // nomor biru = barisnya sedang disaring, seperti di Excel
+            headP.color = if (r in sel.top..sel.bottom) (if (full) C.ON_TEAL else C.TEAL) else if (filtered(r)) C.ACCENT else C.MUTED
+            if (rows.a[k] < 1f) headP.alpha = (255 * rows.a[k]).toInt()
+            canvas.drawText((r + 1).toString(), headW / 2f, y + rh / 2f - base, headP)
+            // ada baris yang disembunyikan sendiri tepat di atasnya: dua garis pendek
+            if (r > 0 && (if (k > 0) rows.i[k - 1] != r - 1 else r > (if (rows === rowsIce) ice.top else iceRow)) && sheet.rowState(r - 1) == 1) gap(canvas, headW / 2f - px(9f), y, true)
+        }
+        canvas.restore()
+        headP.textSize = sp(11f)
+    }
+
+    private fun colHeads(canvas: Canvas, cols: Lines, l: Float, r: Float, sel: CellRange, full: Boolean) {
+        if (r - l < 1f) return
+        canvas.save()
+        canvas.clipRect(l, 0f, r, headH)
+        if (shownInit && selBottom >= 0 && meets(cols, selLeft, selRight, false) && goal[2] - goal[0] > 0.5) {
+            fillP.color = if (full) C.TEAL else C.TEAL_SOFT; fillP.isAntiAlias = true
+            rf.set(sx(shown[0]) + px(2f), px(4f), sx(shown[2]) - px(2f), headH - px(4f))
+            if (rf.width() > 0f) roundBox(canvas, rf, px(8f), fillP)
+            fillP.isAntiAlias = false
+        }
+        val base = headH / 2f - (headP.descent() + headP.ascent()) / 2f
+        for (k in 0 until cols.n) {
+            val c = cols.i[k]; val x = sx(cols.p[k]); val cw = cols.s[k]
+            headP.color = if (c in sel.left..sel.right) (if (full) C.ON_TEAL else C.TEAL) else C.MUTED
+            canvas.drawText(CellRange.colName(c), x + cw / 2f, base, headP)
+            // batas kolom: garis pendek membulat di tengah (tetap jelas tempat menarik lebar kolom)
+            lineP.color = C.LINE
+            canvas.drawLine(x + cw, headH * 0.3f, x + cw, headH * 0.7f, lineP)
+            if (c > 0 && (if (k > 0) cols.i[k - 1] != c - 1 else c > (if (cols === colsIce) ice.left else iceCol)) && sheet.colW.size(c - 1) <= 0f) gap(canvas, headH / 2f - px(6f), x, false)
+        }
+        canvas.restore()
+    }
+    /** Tanda ada baris/kolom tersembunyi di batas [at]: dua garis pendek sejajar. */
+    private fun gap(canvas: Canvas, from: Float, at: Float, row: Boolean) {
+        fillP.color = C.MUTED; val d = px(1.5f); val th = max(1f, px(1f)); val len = if (row) px(18f) else px(12f)
+        for (q in floatArrayOf(-d, d)) if (row) canvas.drawRect(from, at + q - th / 2, from + len, at + q + th / 2, fillP) else canvas.drawRect(at + q - th / 2, from, at + q + th / 2, from + len, fillP)
+    }
+    private fun filtered(r: Int): Boolean { for (h in heads) if (h.active && r > h.row && r <= h.bottom) return true; return false }
+
+    private val shadeP = Paint()
+    private var shadeV: android.graphics.LinearGradient? = null; private var shadeH: android.graphics.LinearGradient? = null
+    private val shift = android.graphics.Matrix()
+
+    /** Garis batas bagian beku, dengan bayangan lembut yang muncul begitu isi lain bergulir ke bawahnya. */
+    private fun drawIce(canvas: Canvas, w: Float, h: Float) {
+        if (bandW <= 0f && bandH <= 0f) return
+        val len = px(10f); val ex = edgeX; val ey = edgeY
+        if (shadeV == null) { shadeV = android.graphics.LinearGradient(0f, 0f, 0f, len, 0x2A000000, 0, android.graphics.Shader.TileMode.CLAMP); shadeH = android.graphics.LinearGradient(0f, 0f, len, 0f, 0x2A000000, 0, android.graphics.Shader.TileMode.CLAMP) }
+        val th = max(1f, px(1.25f))
+        fun strength(off: Double) = (min(1.0, off / px(28f)) * 255 * iceT).toInt()
+        // garisnya tergambar dari sudut saat bekuan dipasang, dan kembali ke sudut saat dilepas
+        if (bandH > 0f) {
+            strength(offY).let { a -> if (a > 0) { shift.setTranslate(0f, ey); shadeV!!.setLocalMatrix(shift); shadeP.shader = shadeV; shadeP.alpha = a; canvas.drawRect(headW, ey, w, ey + len, shadeP) } }
+            fillP.color = C.MUTED; canvas.drawRect(0f, ey - th / 2, w * iceT, ey + th / 2, fillP)
+        }
+        if (bandW > 0f) {
+            strength(offX).let { a -> if (a > 0) { shift.setTranslate(ex, 0f); shadeH!!.setLocalMatrix(shift); shadeP.shader = shadeH; shadeP.alpha = a; canvas.drawRect(ex, headH, ex + len, h, shadeP) } }
+            fillP.color = C.MUTED; canvas.drawRect(ex - th / 2, 0f, ex + th / 2, h * iceT, fillP)
+        }
     }
 
     // ---------- sentuhan ----------
@@ -689,7 +1127,9 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
 
         override fun onSingleTapUp(e: MotionEvent): Boolean {
             if (mode != Mode.CELLS || stopTap) return true
-            if (layer?.tap(e.x, e.y) == true) return true
+            aim(e.x, e.y); val took = layer?.tap(e.x, e.y) == true; aimMain()
+            if (took) return true
+            buttonUnder(e.x, e.y)?.let { (r, c) -> playSoundEffect(SoundEffectConstants.CLICK); bumps[SheetData.cellKey(r, c)] = SystemClock.uptimeMillis(); invalidate(); src.filterTap(r, c); return true }
             val hit = cellAt(e.x, e.y) ?: return false
             playSoundEffect(SoundEffectConstants.CLICK)
             src.select(KIND_CELLS, hit.first, hit.second, hit.first, hit.second, PHASE_END, false)
@@ -697,7 +1137,7 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
         }
 
         override fun onDoubleTap(e: MotionEvent): Boolean {
-            if (mode != Mode.CELLS || layer?.hits(e.x, e.y) == true) return false
+            if (mode != Mode.CELLS || onLayer(e.x, e.y) || buttonUnder(e.x, e.y) != null) return false
             val hit = cellAt(e.x, e.y) ?: return false
             src.doubleTap(hit.first, hit.second)
             return true
@@ -705,7 +1145,9 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
 
         override fun onLongPress(e: MotionEvent) {
             if (mode != Mode.CELLS || axis != 0) return
+            aim(e.x, e.y)
             if (layer?.hold(e.x, e.y) == true) { performHapticFeedback(HapticFeedbackConstants.LONG_PRESS); mode = Mode.OBJECT; parent?.requestDisallowInterceptTouchEvent(true); return }
+            aimMain()
             val hit = cellAt(e.x, e.y) ?: return
             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             mode = Mode.SELECT; selectMenu = true
@@ -752,7 +1194,7 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
-        if (e.actionMasked == MotionEvent.ACTION_DOWN) pinched = false
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) { pinched = false; endMorph() }
         if (mode == Mode.OBJECT && e.actionMasked == MotionEvent.ACTION_POINTER_DOWN && layer?.dragging == true) { layer?.up(true); mode = Mode.CELLS }   // dua jari = zoom, bukan menyeret
         if (mode == Mode.CELLS || mode == Mode.NONE) {
             scaler.onTouchEvent(e)
@@ -799,8 +1241,8 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
             }
             Mode.OBJECT -> {
                 when (e.actionMasked) {
-                    MotionEvent.ACTION_MOVE -> layer?.move(e.x, e.y)
-                    MotionEvent.ACTION_UP -> { layer?.up(false); endGesture() }
+                    MotionEvent.ACTION_MOVE -> { aim(downX, downY); layer?.move(e.x, e.y); aimMain() }
+                    MotionEvent.ACTION_UP -> { aim(downX, downY); layer?.up(false); aimMain(); endGesture() }
                     MotionEvent.ACTION_CANCEL -> { layer?.up(true); endGesture() }
                 }
                 true
@@ -816,11 +1258,14 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
         a11y.invalidateRoot()
     }
 
+    private fun onLayer(x: Float, y: Float): Boolean { val l = layer ?: return false; aim(x, y); val hit = l.hits(x, y); aimMain(); return hit }
+
     private fun classifyDown(x: Float, y: Float): Mode {
         if (y > headH && x > headW) {
-            if (layer?.down(x, y) == true) return Mode.OBJECT
+            aim(x, y); val grabbed = layer?.down(x, y) == true; aimMain()
+            if (grabbed) return Mode.OBJECT
             // objek menutupi bulatan seleksi di bawahnya
-            if (layer?.hits(x, y) == true) return Mode.CELLS
+            if (onLayer(x, y)) return Mode.CELLS
             // bulatan penarik seleksi
             val sel = src.selection()
             val grab = handleR * 3.2f
@@ -837,8 +1282,8 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
         if (x <= headW && y <= headH) return Mode.CORNER
         if (y <= headH) {
             // dekat tepi kolom → ubah lebar
-            val c = colAt(x - headW + offX)
-            val left = sx(colX(c)); val right = left + colWpx(c)
+            val c = colUnder(x)
+            val left = xOf(c); val right = left + colWpx(c)
             val idx = when {
                 abs(x - right) < edgeGrab -> c
                 abs(x - left) < edgeGrab && c > 0 -> prevVisible(c, true)
@@ -847,8 +1292,8 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
             if (idx in 0 until sheet.cols) { resizeIdx = idx; return Mode.RESIZE_COL }
             return Mode.COL_HEAD
         }
-        val r = rowAt(y - headH + offY)
-        val top = sy(rowY(r)); val bottom = top + rowHpx(r)
+        val r = rowUnder(y)
+        val top = yOf(r); val bottom = top + rowHpx(r)
         val idx = when {
             abs(y - bottom) < edgeGrab -> r
             abs(y - top) < edgeGrab && r > 0 -> prevVisible(r, false)
@@ -871,8 +1316,8 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
                 resizeFrom = if (col) sheet.colW.size(resizeIdx) else sheet.rowH.size(resizeIdx)
                 resizeStart = if (col) e.x else e.y
             }
-            Mode.COL_HEAD -> { val c = colAt(e.x - headW + offX).coerceIn(0, (sheet.cols - 1).coerceAtLeast(0)); anchorC = c; lastC = -1 }
-            Mode.ROW_HEAD -> { val r = rowAt(e.y - headH + offY).coerceIn(0, (sheet.rows.size - 1).coerceAtLeast(0)); anchorR = r; lastR = -1 }
+            Mode.COL_HEAD -> { val c = colUnder(e.x).coerceIn(0, (sheet.cols - 1).coerceAtLeast(0)); anchorC = c; lastC = -1 }
+            Mode.ROW_HEAD -> { val r = rowUnder(e.y).coerceIn(0, (sheet.rows.size - 1).coerceAtLeast(0)); anchorR = r; lastR = -1 }
             else -> {}
         }
     }
@@ -909,14 +1354,14 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
             }
             Mode.COL_HEAD -> {
                 if (sheet.cols <= 0 || sheet.rows.isEmpty()) { if (end) endGesture(); return }
-                val c = colAt(e.x.coerceAtLeast(headW) - headW + offX).coerceIn(0, sheet.cols - 1)
+                val c = colUnder(e.x.coerceAtLeast(headW)).coerceIn(0, sheet.cols - 1)
                 val phase = if (end) PHASE_END else if (act == MotionEvent.ACTION_DOWN) PHASE_START else PHASE_MOVE
                 if (c != lastC || end) { lastC = c; src.select(KIND_COLS, 0, anchorC, sheet.rows.size - 1, c, phase, false) }
                 if (!end) edgeScrollX(e.x) else endGesture()
             }
             Mode.ROW_HEAD -> {
                 if (sheet.rows.isEmpty()) { if (end) endGesture(); return }
-                val r = rowAt(e.y.coerceAtLeast(headH) - headH + offY).coerceIn(0, sheet.rows.size - 1)
+                val r = rowUnder(e.y.coerceAtLeast(headH)).coerceIn(0, sheet.rows.size - 1)
                 val phase = if (end) PHASE_END else if (act == MotionEvent.ACTION_DOWN) PHASE_START else PHASE_MOVE
                 if (r != lastR || end) { lastR = r; src.select(KIND_ROWS, anchorR, 0, r, sheet.cols - 1, phase, false) }
                 if (!end) edgeScrollY(e.y) else endGesture()
@@ -931,21 +1376,21 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
 
     private fun edgeScrollX(x: Float) {
         val zone = px(36f)
-        val d = when { x > width - zone -> px(14f); x < headW + zone && offX > 0 -> -px(14f); else -> 0f }
+        val d = when { x > width - zone -> px(14f); x < edgeX + zone && offX > 0 -> -px(14f); else -> 0f }
         if (d != 0f) { offX += d; clamp(); invalidate() }
     }
 
     private fun edgeScrollY(y: Float) {
         val zone = px(36f)
-        val d = when { y > height - zone -> px(14f); y < headH + zone && offY > 0 -> -px(14f); else -> 0f }
+        val d = when { y > height - zone -> px(14f); y < edgeY + zone && offY > 0 -> -px(14f); else -> 0f }
         if (d != 0f) { offY += d; clamp(); invalidate() }
     }
 
     private fun dragSelect(x: Float, y: Float) {
         val rows = sheet.rows.size; val cols = sheet.cols
         if (rows == 0 || cols == 0) return
-        val r = rowAt(y.coerceAtLeast(headH) - headH + offY).coerceIn(0, rows - 1)
-        val c = colAt(x.coerceAtLeast(headW) - headW + offX).coerceIn(0, cols - 1)
+        val r = rowUnder(y.coerceAtLeast(headH)).coerceIn(0, rows - 1)
+        val c = colUnder(x.coerceAtLeast(headW)).coerceIn(0, cols - 1)
         if (r != lastR || c != lastC) {
             lastR = r; lastC = c
             src.select(KIND_CELLS, anchorR, anchorC, r, c, PHASE_MOVE, selectMenu)
@@ -958,8 +1403,8 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
             if (mode != Mode.SELECT) { scrolling = false; return }
             val zone = px(40f); val step = px(16f)
             var dx = 0f; var dy = 0f
-            if (lastX > width - zone) dx = step else if (lastX < headW + zone && offX > 0) dx = -step
-            if (lastY > height - zone) dy = step else if (lastY < headH + zone && offY > 0) dy = -step
+            if (lastX > width - zone) dx = step else if (lastX < edgeX + zone && offX > 0) dx = -step
+            if (lastY > height - zone) dy = step else if (lastY < edgeY + zone && offY > 0) dy = -step
             if (dx != 0f || dy != 0f) {
                 offX += dx; offY += dy; clamp()
                 dragSelect(lastX, lastY)
@@ -982,8 +1427,8 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
 
     private fun cellAt(x: Float, y: Float): Pair<Int, Int>? {
         if (x < headW || y < headH) return null
-        val c = colAt(x - headW + offX)
-        val r = rowAt(y - headH + offY)
+        val c = colUnder(x)
+        val r = rowUnder(y)
         if (r !in 0 until sheet.rows.size || c !in 0 until sheet.cols) return null
         val m = sheet.mergeAt(r, c)
         return if (m != null) m.top to m.left else r to c
@@ -995,7 +1440,7 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
     fun fitColumn(c: Int): Float {
         var widest = 0f
         val n = sheet.rows.size
-        val visTop = rowAt(offY); val limit = 5000
+        val visTop = rowAt(homeY + offY + bandH); val limit = 5000
         fun measure(r: Int) {
             val m = sheet.mergeAt(r, c); if (m != null) return
             val t = src.text(r, c); if (t.isEmpty()) return
@@ -1031,12 +1476,13 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
     fun ensureVisible(r: Int, c: Int, animate: Boolean = true) {
         if (width == 0 || height == 0) { post { ensureVisible(r, c, false) }; return }
         metrics()
-        val viewW = width - headW; val viewH = height - headH
-        val left = colX(c); val top = rowY(r)
-        val cw = colWpx(c); val rh = rowHpx(r)
+        // yang beku selalu tampak; selebihnya digulir ke bagian yang bisa digulir
+        val viewW = width - headW - bandW; val viewH = height - headH - bandH
+        val left = sheet.colW.pos(c) * unit - homeX - bandW; val top = sheet.rowH.pos(r) * unit - homeY - bandH
+        val cw = sheet.colW.size(c) * unit; val rh = sheet.rowH.size(r) * unit
         var nx = offX; var ny = offY
-        if (left < nx) nx = left else if (left + cw > nx + viewW) nx = left + cw - viewW
-        if (top < ny) ny = top else if (top + rh > ny + viewH) ny = top + rh - viewH
+        if (c >= iceCol) { if (left < nx) nx = left else if (left + cw > nx + viewW) nx = left + cw - viewW }
+        if (r >= iceRow) { if (top < ny) ny = top else if (top + rh > ny + viewH) ny = top + rh - viewH }
         glideTo(nx.coerceIn(0.0, maxX()), ny.coerceIn(0.0, maxY()), animate)
     }
 
@@ -1054,7 +1500,7 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
 
     /** Posisi (dalam view) sudut kanan-bawah rentang — untuk menu aksi. */
     fun rangeCorner(r: Int, c: Int): Pair<Float, Float> =
-        sx(colX(c + 1)).coerceIn(headW, width.toFloat()) to sy(rowY(r + 1)).coerceIn(headH, height.toFloat())
+        (if (c < 0) headW else xOf(c) + colWpx(c)).coerceIn(headW, width.toFloat()) to (if (r < 0) headH else yOf(r) + rowHpx(r)).coerceIn(headH, height.toFloat())
 
     /** Sel aktif "mendarat" memantul kecil. */
     fun pulseActive(from: Float = 0.92f) {
@@ -1069,40 +1515,42 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
     }
 
     override fun onDetachedFromWindow() {
-        pulseAnim?.cancel(); scroller.forceFinished(true); removeCallbacks(autoScroll)
+        pulseAnim?.cancel(); iceAnim?.cancel(); endMorph(); scroller.forceFinished(true); removeCallbacks(autoScroll)
         super.onDetachedFromWindow()
     }
 
     // ---------- aksesibilitas: sel tampak = simpul virtual ----------
 
-    private var winR0 = 0
-    private var winC0 = 0
+    /** Baris & kolom yang tampak saat simpul terakhir dibagikan; nomor simpul = urutannya di sini, bukan nomor barisnya. */
+    private var winRows = IntArray(0)
+    private var winCols = IntArray(0)
 
-    private fun visibleWindow(): IntArray? {
+    private fun snapshotWindow(): Boolean {
         val rows = sheet.rows.size; val cols = sheet.cols
-        if (rows <= 0 || cols <= 0 || width == 0 || height == 0) return null
+        if (rows <= 0 || cols <= 0 || width == 0 || height == 0) return false
         metrics()
-        return intArrayOf(
-            rowAt(offY).coerceIn(0, rows - 1), rowAt(offY + height - headH).coerceIn(0, rows - 1),
-            colAt(offX).coerceIn(0, cols - 1), colAt(offX + width - headW).coerceIn(0, cols - 1)
-        )
+        fun list(ax: Axis, ice: Int, from: Int, home: Double, band: Float, off: Double, limit: Int, room: Float): IntArray {
+            val a = Lines(); if (band > 0f) fill(a, ax, from, ice, home + band); val b = Lines(); fill(b, ax, max(ice, ax.indexAt((home + off + band) / unit)), limit, home + off + room)
+            return a.i.copyOf(a.n) + b.i.copyOf(b.n)
+        }
+        winRows = list(sheet.rowH, iceRow, ice.top, homeY, bandH, offY, rows, height - headH); winCols = list(sheet.colW, iceCol, ice.left, homeX, bandW, offX, cols, width - headW)
+        return winRows.isNotEmpty() && winCols.isNotEmpty()
     }
+    private fun nodeOf(r: Int, c: Int): Int { val a = java.util.Arrays.binarySearch(winRows, r); val b = java.util.Arrays.binarySearch(winCols, c); return if (a < 0 || b < 0 || b >= STRIDE) -1 else a * STRIDE + b }
+    private fun cellOf(id: Int): Pair<Int, Int>? { val r = winRows.getOrNull(id / STRIDE) ?: return null; val c = winCols.getOrNull(id % STRIDE) ?: return null; return if (r < sheet.rows.size && c < sheet.cols) r to c else null }
 
     private val a11y = object : ExploreByTouchHelper(this) {
         override fun getVirtualViewAt(x: Float, y: Float): Int {
             layer?.let { l -> l.visible().lastOrNull { o -> l.boundsOf(o, rf); rf.contains(x, y) }?.let { return OBJECTS + sheet.objects.indexOf(it) } }
+            if (!snapshotWindow()) return INVALID_ID
+            buttonUnder(x, y)?.let { (r, c) -> nodeOf(r, c).let { if (it >= 0) return BUTTONS + it } }
             val hit = cellAt(x, y) ?: return INVALID_ID
-            val win = visibleWindow() ?: return INVALID_ID
-            winR0 = win[0]; winC0 = win[2]
-            val dr = hit.first - winR0; val dc = hit.second - winC0
-            if (dr < 0 || dc < 0 || dc >= STRIDE) return INVALID_ID
-            return dr * STRIDE + dc
+            return nodeOf(hit.first, hit.second).let { if (it < 0) INVALID_ID else it }
         }
 
         override fun getVisibleVirtualViews(ids: MutableList<Int>) {
-            val win = visibleWindow() ?: return
-            winR0 = win[0]; winC0 = win[2]
-            for (r in win[0]..win[1]) for (c in win[2]..min(win[3], win[2] + STRIDE - 1)) ids.add((r - winR0) * STRIDE + (c - winC0))
+            if (!snapshotWindow()) return
+            for (a in winRows.indices) for (b in 0 until min(winCols.size, STRIDE)) { ids.add(a * STRIDE + b); if (headAt(winRows[a], winCols[b]) != Heads.NONE) ids.add(BUTTONS + a * STRIDE + b) }
             layer?.visible()?.forEach { ids.add(OBJECTS + sheet.objects.indexOf(it)) }
         }
 
@@ -1116,20 +1564,30 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
                 @Suppress("DEPRECATION") node.setBoundsInParent(b)
                 return
             }
-            val r = winR0 + id / STRIDE; val c = winC0 + id % STRIDE
-            if (r !in 0 until sheet.rows.size || c !in 0 until sheet.cols) {
+            val cell = cellOf(if (id >= BUTTONS) id - BUTTONS else id)
+            if (cell == null) {
                 node.contentDescription = ""
                 @Suppress("DEPRECATION") node.setBoundsInParent(Rect(0, 0, 1, 1))
                 return
             }
+            val (r, c) = cell
+            if (id >= BUTTONS) {
+                node.contentDescription = src.filterHint(r, c); node.className = "android.widget.Button"; node.isClickable = true
+                node.addAction(AccessibilityNodeInfoCompat.AccessibilityActionCompat(AccessibilityNodeInfoCompat.ACTION_CLICK, "Buka saringan"))
+                buttonBox(xOf(c), yOf(r), colWpx(c), rowHpx(r), rf); val b = Rect(); rf.roundOut(b)
+                if (!b.intersect(headW.toInt(), headH.toInt(), width, height)) b.set(0, 0, 1, 1)
+                @Suppress("DEPRECATION") node.setBoundsInParent(b)
+                return
+            }
             // Modul 13: koordinat, nilai, dan judul kolom (baris 1) agar sel bisa dipahami tanpa melihat layar
-            val head = if (r > 0) src.text(0, c).trim().take(40) else ""
+            val headRow = heads.firstOrNull { r > it.row && r <= it.bottom && c >= it.left && c < it.left + it.marks.size }?.row ?: 0
+            val head = if (r > headRow) src.text(headRow, c).trim().take(40) else ""
             node.contentDescription = "${CellRange.a1(r, c)}" + (if (head.isNotEmpty()) ", kolom $head" else "") +
                 ": ${src.text(r, c).ifBlank { "kosong" }}" + (sheet.noteAt(r, c)?.let { ". Komentar${if (it.author.isEmpty()) "" else " dari ${it.author}"}: ${it.text.take(300)}" } ?: "")
             node.isSelected = src.selection().contains(r, c)
             node.addAction(AccessibilityNodeInfoCompat.AccessibilityActionCompat(AccessibilityNodeInfoCompat.ACTION_CLICK, "Pilih sel"))
             node.isClickable = true
-            val x = sx(colX(c)).toInt(); val y = sy(rowY(r)).toInt()
+            val x = xOf(c).toInt(); val y = yOf(r).toInt()
             val b = Rect(x, y, x + colWpx(c).toInt().coerceAtLeast(1), y + rowHpx(r).toInt().coerceAtLeast(1))
             if (!b.intersect(headW.toInt(), headH.toInt(), width, height)) b.set(0, 0, 1, 1)
             @Suppress("DEPRECATION") node.setBoundsInParent(b)
@@ -1138,8 +1596,8 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
         override fun onPerformActionForVirtualView(id: Int, action: Int, args: Bundle?): Boolean {
             if (action != AccessibilityNodeInfoCompat.ACTION_CLICK) return false
             if (id >= OBJECTS) { val o = sheet.objects.getOrNull(id - OBJECTS) ?: return false; layer?.pick(o, true); invalidateVirtualView(id); return true }
-            val r = winR0 + id / STRIDE; val c = winC0 + id % STRIDE
-            if (r !in 0 until sheet.rows.size || c !in 0 until sheet.cols) return false
+            val (r, c) = cellOf(if (id >= BUTTONS) id - BUTTONS else id) ?: return false
+            if (id >= BUTTONS) { src.filterTap(r, c); return true }
             src.select(KIND_CELLS, r, c, r, c, PHASE_END, false)
             invalidateVirtualView(id)
             return true
