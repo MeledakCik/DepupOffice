@@ -1,5 +1,6 @@
 package cloud.depup.office
 
+import java.util.BitSet
 import java.util.TreeMap
 import kotlin.math.floor
 
@@ -194,21 +195,35 @@ data class CellRange(val r1: Int, val c1: Int, val r2: Int, val c2: Int) {
  */
 class Axis(var def: Float) {
     val sizes = TreeMap<Int, Float>()
+    /** Indeks yang disembunyikan saringan; ukuran aslinya tetap di [sizes]. null = tidak ada. Isinya tidak diubah setelah dipasang. */
+    var veil: BitSet? = null
+        set(v) { field = v?.takeIf { !it.isEmpty }; dirty = true }
     private var keys = IntArray(0)
+    private var vals = FloatArray(0)
     private var cum = DoubleArray(0)   // cum[j] = jumlah (ukuran - def) untuk keys[0 until j]
     private var dirty = true
 
-    fun size(i: Int): Float = sizes[i] ?: def
+    fun size(i: Int): Float = if (veil?.get(i) == true) 0f else sizes[i] ?: def
+    /** Ukuran [i] tanpa melihat saringan. */
+    fun natural(i: Int): Float = sizes[i] ?: def
     fun set(i: Int, v: Float?) { if (v == null || v == def) sizes.remove(i) else sizes[i] = v; dirty = true }
-    fun clear() { sizes.clear(); dirty = true }
+    fun clear() { sizes.clear(); veil = null; dirty = true }
     fun touch() { dirty = true }
 
     private fun rebuild() {
         if (!dirty) return
-        keys = sizes.keys.toIntArray()
+        val v = veil
+        if (v == null) { keys = sizes.keys.toIntArray(); vals = FloatArray(keys.size); var j = 0; for (x in sizes.values) vals[j++] = x }
+        else {
+            // gabungan dua daftar terurut: ukuran khusus dan yang tersaring
+            keys = IntArray(sizes.size + v.cardinality()); vals = FloatArray(keys.size); var n = 0; var h = v.nextSetBit(0)
+            for ((k, x) in sizes) { while (h in 0 until k) { keys[n++] = h; h = v.nextSetBit(h + 1) }; keys[n] = k; if (h == k) h = v.nextSetBit(h + 1) else vals[n] = x; n++ }
+            while (h >= 0) { keys[n++] = h; h = v.nextSetBit(h + 1) }
+            keys = keys.copyOf(n); vals = vals.copyOf(n)
+        }
         cum = DoubleArray(keys.size + 1)
         var s = 0.0
-        for (j in keys.indices) { cum[j] = s; s += (sizes[keys[j]]!! - def) }
+        for (j in keys.indices) { cum[j] = s; s += (vals[j] - def) }
         cum[keys.size] = s
         dirty = false
     }
@@ -223,10 +238,17 @@ class Axis(var def: Float) {
     /** Posisi awal indeks [i]. */
     fun pos(i: Int): Double { rebuild(); return i.toDouble() * def + cum[countBefore(i)] }
 
+    /** Indeks tampak pertama mulai [i]; [limit] bila tidak ada sebelumnya. Melompati ribuan baris tersaring sekaligus. */
+    fun next(i: Int, limit: Int): Int {
+        var k = i
+        while (k < limit) { val v = veil; if (v != null && v[k]) { k = v.nextClearBit(k); continue }; if ((sizes[k] ?: def) > 0f) return k; k++ }
+        return limit
+    }
+
     /** Indeks pada posisi [p] (p ≥ 0). */
     fun indexAt(p: Double): Int {
         rebuild()
-        if (p <= 0) return 0
+        if (p <= 0) return next(0, Int.MAX_VALUE)
         // ukuran khusus terakhir yang dimulai ≤ p
         var lo = 0; var hi = keys.size - 1; var best = -1
         while (lo <= hi) {
@@ -236,7 +258,7 @@ class Axis(var def: Float) {
         if (best < 0) return floor(p / def).toInt()
         val k = keys[best]
         val start = k.toDouble() * def + cum[best]
-        val sz = sizes[k]!!
+        val sz = vals[best]
         if (p < start + sz) return k
         return k + 1 + floor((p - start - sz) / def).toInt()
     }
@@ -253,9 +275,10 @@ class Axis(var def: Float) {
             }
         }
         sizes.clear(); sizes.putAll(moved); dirty = true
+        veil?.let { v -> veil = BitSet().also { b -> var k = v.nextSetBit(0); while (k >= 0) { if (k < at) b.set(k) else if (n > 0 || k >= at - n) b.set(k + n); k = v.nextSetBit(k + 1) } } }
     }
 
-    fun copyFrom(o: Axis) { def = o.def; sizes.clear(); sizes.putAll(o.sizes); dirty = true }
+    fun copyFrom(o: Axis) { def = o.def; sizes.clear(); sizes.putAll(o.sizes); veil = o.veil; dirty = true }
 }
 
 /** Lembar ke-[index] di workbook.xml berkas asal; [rows]×[cols] = ukuran isi saat dibuka. */
@@ -336,6 +359,12 @@ class SheetData(
     var extra: XlsxInventory? = null
     /** Rumus larik yang menempati beberapa sel (koordinat berkas asal). */
     var arrays: List<CellRange> = emptyList()
+    /** Baris & kolom yang tetap di tempat saat digulir. */
+    var freeze: Freeze = Freeze.NONE
+    /** Tombol saring di judul tabel: paling banyak satu milik lembar, selebihnya milik tiap Tabel Excel. */
+    var filters: List<SheetFilter> = emptyList()
+    /** Berkas asalnya punya saringan lembar. */
+    var hadFilter = false
 
     /** Tabel dengan rentangnya sekarang. */
     class LiveTable(val t: SheetTable, val at: CellRange)
@@ -414,7 +443,7 @@ class SheetData(
     }
 
     /** 0 = tampak, 1 = disembunyikan sendiri, 2 = disembunyikan saringan. */
-    fun rowState(r: Int): Int = if (rowH.size(r) <= 0f) 1 else 0
+    fun rowState(r: Int): Int = if (rowH.veil?.get(r) == true) 2 else if (rowH.size(r) <= 0f) 1 else 0
 
     fun cell(r: Int, c: Int): SheetCell? = rows.getOrNull(r)?.getOrNull(c)
 

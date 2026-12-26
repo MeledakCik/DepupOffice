@@ -42,6 +42,23 @@ internal class SheetPatch(
     private var defCol = SheetData.DEFAULT_COL_W
     private var rowXf = -1
     private val moved = sh.moved
+    /** Saringan milik lembar ini (milik tabel ditulis di berkas tabelnya). */
+    private val filter = sheet?.filters?.firstOrNull { it.table == null }
+    private val filterAt = filter?.let { SheetFilters.range(sheet!!, it) }
+    private val filtering get() = filterAt != null && filter!!.active
+    private var prDone = sheet == null; private var viewDone = sheet == null; private var filterDone = sheet == null
+
+    private fun autoFilter(): String = if (filterAt == null) "" else FilterXml.write(filter!!, filterAt, p, styles::dxf) { k, _ -> SheetFilters.bounds(sheet!!, calc, filter, k) }.toString()
+
+    /** Pengaturan yang belum ada di berkas asal disisipkan di tempatnya menurut skema, tepat sebelum bagian [n]. */
+    private fun before(n: String, data: Boolean) {
+        if (!prDone) { prDone = true; if (n != "sheetPr" && filtering) w.write("<${p}sheetPr filterMode=\"1\"/>") }
+        if (!viewDone && (n == "sheetViews" || n == "sheetFormatPr" || n == "cols" || n == "sheetData")) {
+            viewDone = true
+            if (n != "sheetViews" && !sheet!!.freeze.none) w.write("<${p}sheetViews>" + XmlEl(p + "sheetView").also { it["workbookViewId"] = "0"; FilterXml.freeze(it, sheet.freeze) } + "</${p}sheetViews>")
+        }
+        if (data && !filterDone && n !in BEFORE_FILTER) { filterDone = true; if (n != "autoFilter") w.write(autoFilter()) }
+    }
 
     fun write(x: RawXml, to: Writer) {
         w = to
@@ -50,16 +67,30 @@ internal class SheetPatch(
             val t = x.next()
             if (t == RawXml.END) { if (!open) throw java.io.IOException("Lembar kosong"); break }
             if (!x.isOpen) {
+                if (t == RawXml.CLOSE) before("", data)
                 if (t == RawXml.CLOSE && !merges) { merges = true; mergeCells(null) }
                 w.write(x.buf, x.s, x.e - x.s); continue
             }
             if (!open) { open = true; p = x.prefix; w.write(x.buf, x.s, x.e - x.s); if (t == RawXml.EMPTY) throw java.io.IOException("Lembar kosong"); continue }
             val n = x.name
+            before(n, data)
             if (data && !merges && n !in BEFORE_MERGES) { merges = true; mergeCells(if (n == "mergeCells") x.element() else null); if (n == "mergeCells") continue }
             when (n) {
                 "dimension" -> { val el = x.element(); if (sheet == null) w.write(el) else dimension(el) }
                 "sheetFormatPr" -> { x.attr("defaultRowHeight")?.toFloatOrNull()?.let { defRowHt = it }; SheetReader.defWidth(x)?.let { defCol = it }; w.write(x.element()) }
                 "cols" -> { cols = true; cols(x.element()) }
+                "sheetPr" -> { val on = x.on("filterMode"); val el = x.element(); if (sheet == null || on == filtering) w.write(el) else w.write(XmlEl.parse(el).also { it["filterMode"] = if (filtering) "1" else null }.toString()) }
+                "sheetViews" -> {
+                    val el = x.element(); val e = XmlEl.parse(el); var ch = tail.touches(n); if (ch) tail.patch(e)
+                    val v = e.child("sheetView")
+                    if (sheet != null && v != null && FilterXml.freeze(v) != sheet.freeze) { FilterXml.freeze(v, sheet.freeze); ch = true }
+                    w.write(if (ch) e.toString() else el)
+                }
+                "autoFilter" -> {
+                    val el = x.element(); val e = XmlEl.parse(el)
+                    if (sheet == null) { if (!tail.touches(n)) w.write(el) else if (tail.patch(e)) w.write(e.toString()) }
+                    else if (filterAt != null) w.write(if (tail.filter(e) && FilterXml.read(e, styles::paint) == filter!!.copy(at = filterAt)) (if (moved) e.toString() else el) else autoFilter())
+                }
                 "sheetData" -> { if (!cols) cols(null); data = true; sheetData(x) }
                 else -> {
                     val el = x.element()
@@ -73,14 +104,15 @@ internal class SheetPatch(
 
     /** Lembar baru (tidak ada di berkas asal). */
     fun create(ns: String, to: Writer) {
-        w = to; val s = sheet!!
-        w.write("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<worksheet xmlns=\"$ns\">")
+        w = to; val s = sheet!!; prDone = true; viewDone = true; filterDone = true
+        w.write("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<worksheet xmlns=\"$ns\">" + (if (filtering) "<sheetPr filterMode=\"1\"/>" else ""))
         dimension(null)
+        if (!s.freeze.none) w.write("<sheetViews>" + XmlEl("sheetView").also { it["workbookViewId"] = "0"; FilterXml.freeze(it, s.freeze) } + "</sheetViews>")
         w.write("<sheetFormatPr" + (if (s.colW.def != SheetData.DEFAULT_COL_W) " defaultColWidth=\"${SheetNumber.file(SheetUnits.fileWidth(s.colW.def))}\"" else "") +
             " defaultRowHeight=\"${pt(s.rowH.def)}\"" + (if (s.rowH.def != SheetData.DEFAULT_ROW_H) " customHeight=\"1\"" else "") + "/>")
         defCol = s.colW.def; defRowHt = SheetUnits.toPt(s.rowH.def)
         cols(null)
-        w.write("<sheetData>"); fill(0, FormulaRefs.MAX_ROWS); w.write("</sheetData>")
+        w.write("<sheetData>"); fill(0, FormulaRefs.MAX_ROWS); w.write("</sheetData>" + autoFilter())
         mergeCells(null)
         w.write("<pageMargins left=\"0.7\" right=\"0.7\" top=\"0.75\" bottom=\"0.75\" header=\"0.3\" footer=\"0.3\"/></worksheet>")
     }
@@ -197,20 +229,20 @@ internal class SheetPatch(
         for (r in from until minOf(to, last)) {
             rowXf = -1; out.setLength(0); val any = more(s.rows.getOrNull(r), r, 0, FormulaRefs.MAX_COLS)
             val h = s.rowH.sizes[r]
-            if (!any && h == null) continue
+            if (!any && h == null && s.rowH.size(r) > 0f) continue
             blank(r, h, any)
         }
         if (to > last) for ((r, h) in s.rowH.sizes.subMap(maxOf(from, last), to)) { out.setLength(0); blank(r, h, false) }
     }
     private fun blank(r: Int, h: Float?, any: Boolean) {
-        w.write("<${p}row r=\"${r + 1}\"" + (if (h == null) "" else if (h <= 0f) " hidden=\"1\"" else " ht=\"${pt(h)}\" customHeight=\"1\""))
+        w.write("<${p}row r=\"${r + 1}\"" + (if (h == null || h <= 0f) "" else " ht=\"${pt(h)}\" customHeight=\"1\"") + (if (sheet!!.rowH.size(r) <= 0f) " hidden=\"1\"" else ""))
         if (any) { w.write(">"); w.append(out); w.write("</${p}row>") } else w.write("/>")
     }
 
     private fun row(x: RawXml, o: Int, n: Int) {
         val tag = x.raw(); val empty = x.kind == RawXml.EMPTY; val hasR = x.attr("r") != null
         rowXf = if (x.on("customFormat")) x.int("s") ?: -1 else -1
-        val was = SheetReader.height(x, defRowHt).let { if (it < 0f) SheetUnits.ofPt(defRowHt) else it }
+        val was = SheetReader.natural(x, defRowHt).let { if (it < 0f) SheetUnits.ofPt(defRowHt) else it }; val hid = x.on("hidden")
         val cur = sheet?.rows?.getOrNull(n)
         out.setLength(0)
         var next = 0; var c = -1; var ch = false
@@ -231,17 +263,22 @@ internal class SheetPatch(
         }
         if (more(cur, n, next, FormulaRefs.MAX_COLS)) ch = true
 
-        // tinggi baris: hanya bila diubah di editor
+        // tinggi & tersembunyinya baris: hanya bila diubah di editor. Baris tersembunyi (ukuran 0) tetap menyimpan tinggi aslinya.
         val s = sheet
-        var h = -1f
-        if (s != null) { val now = s.rowH.sizes[n] ?: if (o < (origin?.rows ?: 0)) s.rowH.def else was; if (kotlin.math.abs(now - was) > 0.01f) h = now }
+        var h = -1f; var hide = hid
+        if (s != null) {
+            val z = s.rowH.sizes[n]; val known = z != null || o < (origin?.rows ?: 0) || s.rowH.veil?.get(n) == true
+            if (known) hide = s.rowH.size(n) <= 0f
+            val now = if (z != null) (if (z > 0f) z else was) else if (known) s.rowH.def else was
+            if (kotlin.math.abs(now - was) > 0.01f) h = now
+        }
         val bare = empty && out.isEmpty()
-        if (n == o && hasR && !ch && !moved && h < 0f) w.write(tag)
+        if (n == o && hasR && !ch && !moved && h < 0f && hide == hid) w.write(tag)
         else {
             val e = XmlEl.open(tag); e["r"] = (n + 1).toString()
             if (ch || moved) e["spans"] = null
-            if (h == 0f) e["hidden"] = "1" else if (h > 0f) {
-                e["hidden"] = null
+            if (hide != hid) e["hidden"] = if (hide) "1" else null
+            if (h > 0f) {
                 if (kotlin.math.abs(h - SheetUnits.ofPt(defRowHt)) < 0.01f) { e["ht"] = null; e["customHeight"] = null } else { e["ht"] = pt(h); e["customHeight"] = "1" }
             }
             w.write(e.toString().let { if (bare) it else it.removeSuffix("/>") + ">" })
@@ -431,6 +468,8 @@ internal class SheetPatch(
 
     private companion object {
         val MISSING = Any()
+        /** Bagian antara sheetData dan autoFilter menurut skema. */
+        val BEFORE_FILTER = setOf("sheetCalcPr", "sheetProtection", "protectedRanges", "scenarios")
         /** Bagian antara sheetData dan mergeCells menurut skema. */
         val BEFORE_MERGES = setOf("sheetCalcPr", "sheetProtection", "protectedRanges", "scenarios", "autoFilter", "sortState", "dataConsolidate", "customSheetViews")
     }

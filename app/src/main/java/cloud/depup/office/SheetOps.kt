@@ -17,7 +17,7 @@ object SheetOps {
         // baris baru mewarisi format baris di atasnya (seperti Excel)
         val above = s.rows.getOrNull(at - 1)
         s.rows.addAll(at, List(n) { above?.mapTo(ArrayList()) { SheetCell("", it.style) } ?: ArrayList() })
-        s.shiftOrigin(true, at, n); s.rowH.shift(at, n)
+        shiftView(s, true, at, n); s.shiftOrigin(true, at, n); s.rowH.shift(at, n)
         val ms = s.merges.map { m -> when { m.top >= at -> CellRange(m.top + n, m.left, m.bottom + n, m.right); m.bottom >= at -> CellRange(m.top, m.left, m.bottom + n, m.right); else -> m } }
         s.merges.clear(); s.merges.addAll(ms)
         return shifted(book, s, true, at, n)
@@ -25,7 +25,7 @@ object SheetOps {
 
     fun deleteRows(book: List<SheetData>, s: SheetData, at: Int, n: Int): List<FormulaChange> {
         s.rows.subList(at, minOf(at + n, s.rows.size)).clear()
-        s.shiftOrigin(true, at, -n); s.rowH.shift(at, -n)
+        shiftView(s, true, at, -n); s.shiftOrigin(true, at, -n); s.rowH.shift(at, -n)
         val ms = s.merges.mapNotNull { m -> shrink(m.top, m.bottom, at, n)?.let { (t, b) -> CellRange(t, m.left, b, m.right) } }.filter { !it.isSingle }
         s.merges.clear(); s.merges.addAll(ms)
         return shifted(book, s, true, at, -n)
@@ -37,7 +37,7 @@ object SheetOps {
             row.addAll(at, List(n) { SheetCell("", left) })
         }
         s.cols += n
-        s.shiftOrigin(false, at, n); s.colW.shift(at, n)
+        shiftView(s, false, at, n); s.shiftOrigin(false, at, n); s.colW.shift(at, n)
         val ms = s.merges.map { m -> when { m.left >= at -> CellRange(m.top, m.left + n, m.bottom, m.right + n); m.right >= at -> CellRange(m.top, m.left, m.bottom, m.right + n); else -> m } }
         s.merges.clear(); s.merges.addAll(ms)
         return shifted(book, s, false, at, n)
@@ -46,10 +46,19 @@ object SheetOps {
     fun deleteCols(book: List<SheetData>, s: SheetData, at: Int, n: Int): List<FormulaChange> {
         for (row in s.rows) if (row.size > at) row.subList(at, minOf(row.size, at + n)).clear()
         s.cols = (s.cols - n).coerceAtLeast(1)
-        s.shiftOrigin(false, at, -n); s.colW.shift(at, -n)
+        shiftView(s, false, at, -n); s.shiftOrigin(false, at, -n); s.colW.shift(at, -n)
         val ms = s.merges.mapNotNull { m -> shrink(m.left, m.right, at, n)?.let { (l, r) -> CellRange(m.top, l, m.bottom, r) } }.filter { !it.isSingle }
         s.merges.clear(); s.merges.addAll(ms)
         return shifted(book, s, false, at, -n)
+    }
+
+    /**
+     * Bekuan & saringan ikut bergeser; dipanggil SEBELUM baris/kolomnya bergeser. Aturan di kolom yang terhapus ikut hilang:
+     * pemanggil menerapkan ulang saringannya ([SheetFilters.apply]).
+     */
+    private fun shiftView(s: SheetData, rows: Boolean, at: Int, n: Int) {
+        s.freeze = s.freeze.shifted(rows, at, n)
+        if (s.filters.isNotEmpty()) s.filters = s.filters.mapNotNull { f -> SheetFilters.range(s, f)?.let { f.copy(at = it).shifted(rows, at, n) } }
     }
 
     /** Lembar berganti nama: rujukan antar lembar ikut berganti. */
@@ -106,6 +115,9 @@ object SheetOps {
             SheetCell(text, s.look(r, c)).also { if (k != null && (k.kind == FxKeep.TEXT || v is String) && text.isNotEmpty()) it.keep = FxKeep(text, text, FxKeep.TEXT) }
         })
         t.colW.copyFrom(s.colW); t.rowH.copyFrom(s.rowH); t.merges.addAll(s.merges); t.hidden = s.hidden
+        // tabelnya menjadi sel biasa; saringan pertamanya menjadi saringan lembar
+        t.freeze = s.freeze; t.filters = s.filters.sortedBy { it.table != null }.mapNotNull { f -> SheetFilters.range(s, f)?.let { f.copy(at = it, table = null) } }.take(1)
+        val live = t.filters.firstOrNull()?.at; s.rowH.veil?.let { v -> t.rowH.veil = java.util.BitSet().also { b -> if (live != null) for (r in live.top + 1..live.bottom) if (v[r]) b.set(r) } }
         return t
     }
 
