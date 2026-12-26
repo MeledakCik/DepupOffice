@@ -194,7 +194,7 @@ object DocSearch {
         if (ocr && needsOcr.contains(item.uri)) return ocrPdf(ctx, item)
         val cap = Files.ramCap()
         val bytes = (item.file?.let { f -> if (f.length() > cap) null else f.readBytes() } ?: Files.readOrNull(ctx, Uri.parse(item.uri), cap)) ?: return ""
-        val pdf = PdfFile.open(bytes)                 // terkunci password → dilempar → "" (tidak dicari)
+        val pdf = FormSee.text(PdfFile.open(bytes))                 // terkunci password → dilempar → "" (tidak dicari)
         val sb = StringBuilder()
         for ((i, p) in pdf.pages().withIndex()) {
             if (i >= MAX_PAGES || sb.length > MAX_CHARS) break

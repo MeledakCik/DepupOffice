@@ -461,7 +461,7 @@ class ViewerActivity : AppCompatActivity() {
             val output = ZeroingByteArrayOutputStream()
             var plaintext: ByteArray? = null
             try {
-                PdfSave.write(file, output)
+                FormSee.open(file, output)
                 plaintext = output.toByteArray()
                 val fd = IntegrityNative.createSealedMemfd(plaintext)
                 if (fd < 0) throw SecurityException("Penyimpanan memori aman tidak tersedia.")
@@ -710,6 +710,7 @@ class ViewerActivity : AppCompatActivity() {
                 pm.menu.add(0, 1, 0, locked("Bagikan"))
                 pm.menu.add(0, 2, 1, locked("Cetak Dokumen"))
                 if (isPdfLoaded) pm.menu.add(0, 8, 2, "Bacakan Suara (Voice Reader)")
+                if (isPdfLoaded) pm.menu.add(0, 13, 3, locked("Isi Formulir"))
                 if (isPdfLoaded) pm.menu.add(0, 3, 3, locked("Tanda Tangan & Edit PDF"))
                 if (!secure) pm.menu.add(0, 4, 4, "Ubah Nama Berkas")
                 if (isPdfLoaded) pm.menu.add(0, 5, 5, "Lompat Halaman")
@@ -726,6 +727,7 @@ class ViewerActivity : AppCompatActivity() {
                             1 -> requirePassword("Bagikan Dokumen") { try { Files.share(this@ViewerActivity, shareTarget(uri), mime, false) } catch (_: Exception) { toast("Tidak bisa dibagikan") } }
                             2 -> requirePassword("Cetak Dokumen") { if (office) officeWeb?.let { officePrint(it, name) } else printPdfUri(uri, name) }
                             8 -> startVoiceReaderForPdf(uri, name)
+                            13 -> requirePassword("Isi Formulir") { fillForm(rawUri, uri) }
                             3 -> requirePassword("Tanda Tangan & Edit PDF") { showPdfEditDialog(uri, name) }
                             4 -> showRenameDialog(rawUri, uri, name)
                             5 -> showJumpPageDialog()
@@ -869,6 +871,7 @@ class ViewerActivity : AppCompatActivity() {
             }, w = dp(44), h = dp(44), side = 4)
             stage.addView(tb, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(16) })
             floats.add(tb)
+            if (!secure) seeForm(rawUri, uri, stage)
         } else {
             renderNonPdf(uri, name, mime, stage)
         }
@@ -882,6 +885,44 @@ class ViewerActivity : AppCompatActivity() {
         applyChromeDensity()
         setContentView(Glass.scaffold(root))
         stage.beforeDraw { stage.shiftIn(dyDp = 26) }   // isi berkas naik ke tempatnya menggantikan kerangka
+    }
+
+    // ---------------- formulir
+
+    private fun fillForm(raw: android.net.Uri, uri: android.net.Uri) = startActivity(android.content.Intent(this, PdfFormActivity::class.java)
+        .putExtra(PdfFormActivity.EXTRA_URI, (if (nameOverride != null) uri else raw).toString()).putExtra(PdfFormActivity.EXTRA_PAGE, curPage))
+
+    /**
+     * PDF ini formulir? Diperiksa di latar setelah halamannya tampil, jadi membuka PDF biasa tidak melambat. Bila ya:
+     * tawarkan mengisinya, dan (Android 14 ke bawah) tukar ke salinan yang isiannya terlihat ([FormSee]).
+     */
+    private fun seeForm(raw: android.net.Uri, uri: android.net.Uri, stage: FrameLayout) = Perf.io.execute {
+        val info = FormSee.look(applicationContext, uri, flat = Power.optionalAllowed) ?: return@execute
+        val sheet = info.sheet?.let { fd -> try { PdfRenderer(fd) } catch (_: Throwable) { try { fd.close() } catch (_: Exception) {}; null } }
+        runOnUiThread {
+            if (isFinishing || isDestroyed) { try { sheet?.close(); info.sheet?.close() } catch (_: Exception) {}; return@runOnUiThread }
+            if (sheet != null) {
+                // gambar lama tetap tampil sampai yang baru siap, jadi pertukarannya tidak berkedip
+                synchronized(lock) { try { renderer?.close(); pfd?.close() } catch (_: Exception) {}; renderer = sheet; pfd = info.sheet }
+                gen++; cache.evictAll(); pageAdapter.notifyDataSetChanged()
+            }
+            if (info.todo > 0) offerForm(info, raw, uri, stage)
+        }
+    }
+
+    private fun offerForm(info: FormSee.Info, raw: android.net.Uri, uri: android.net.Uri, stage: FrameLayout) {
+        val pill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), 0, dp(18), 0); minimumHeight = dp(48)
+            add(icon(R.drawable.ic_edit, C.ON_PRIMARY, 18), w = dp(18), h = dp(18))
+            add(tv(if (info.empty) "Isi formulir" else "Lanjut isi formulir", 14f, C.ON_PRIMARY, true), w = WRAP, side = 8)
+            tappable("Isi formulir ini, ${info.todo} isian") { fillForm(raw, uri) }
+            background = android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x33FFFFFF), shape(C.PRIMARY, 100), null)
+            elevation = dp(6).toFloat()
+        }
+        stage.addView(pill, FrameLayout.LayoutParams(WRAP, dp(48), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(88) })
+        floats.add(pill)
+        if (!floatsShown) { pill.alpha = 0f; pill.visibility = View.INVISIBLE } else pill.beforeDraw { pill.shiftIn(dyDp = 40); pill.boing(0.86f, delay = 60L) }
     }
 
     /**

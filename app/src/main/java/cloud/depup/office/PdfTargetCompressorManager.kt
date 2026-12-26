@@ -126,7 +126,7 @@ object PdfTargetCompressorManager {
      * bitmap TANPA kompresi JPEG, sehingga hasilnya sering lebih besar dari aslinya; halaman transparan juga jadi hitam.
      */
     private fun writeAt(ctx: Context, uri: Uri, out: File, scale: Float, quality: Int) {
-        Src(ctx, uri).use { s ->
+        Src(ctx, uri, forms = true).use { s ->
             val n = s.r.pageCount
             val w = PdfWriter(out, n, null)
             try {

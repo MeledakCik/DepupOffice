@@ -29,10 +29,13 @@ import java.io.IOException
 import kotlin.math.max
 import kotlin.math.min
 
-/** Membuka PDF lewat PdfRenderer bawaan Android (tanpa library tambahan). */
-class Src(ctx: Context, uri: Uri) : Closeable {
+/**
+ * Membuka PDF lewat PdfRenderer bawaan Android (tanpa library tambahan). [forms] = isian formulirnya harus ikut terlihat
+ * (wajib untuk alat yang menghasilkan berkas/cetakan, lihat [FormSee]).
+ */
+class Src(ctx: Context, uri: Uri, forms: Boolean = false) : Closeable {
     private val pfd: ParcelFileDescriptor =
-        ctx.contentResolver.openFileDescriptor(uri, "r") ?: throw IOException("File tidak bisa dibuka")
+        (if (forms) FormSee.draw(ctx, uri) else null) ?: ctx.contentResolver.openFileDescriptor(uri, "r") ?: throw IOException("File tidak bisa dibuka")
     val r: PdfRenderer = try { PdfRenderer(pfd) } catch (e: Throwable) { pfd.close(); throw e }
     override fun close() { try { r.close() } finally { pfd.close() } }
 }
@@ -116,7 +119,7 @@ object Pdf {
         val doc = PdfDocument()
         try {
             var n = 0
-            for (u in uris) Src(ctx, u).use { s ->
+            for (u in uris) Src(ctx, u, forms = true).use { s ->
                 for (i in 0 until s.r.pageCount) {
                     val rd = render(s.r, i, 2f)
                     addPage(doc, ++n, rd)
@@ -131,7 +134,7 @@ object Pdf {
     fun split(ctx: Context, uri: Uri, from: Int, to: Int, out: File) {
         val doc = PdfDocument()
         try {
-            Src(ctx, uri).use { s ->
+            Src(ctx, uri, forms = true).use { s ->
                 var n = 0
                 for (i in (from - 1) until to) {
                     val rd = render(s.r, i, 2f)
@@ -149,7 +152,7 @@ object Pdf {
         val q = intArrayOf(80, 65, 50)[level]
         val doc = PdfDocument()
         try {
-            Src(ctx, uri).use { s ->
+            Src(ctx, uri, forms = true).use { s ->
                 for (i in 0 until s.r.pageCount) {
                     val rd = render(s.r, i, scale)
                     val bos = ByteArrayOutputStream()
@@ -176,7 +179,7 @@ object Pdf {
             val q = qualities[idx]
             val doc = PdfDocument()
             try {
-                Src(ctx, uri).use { s ->
+                Src(ctx, uri, forms = true).use { s ->
                     for (i in 0 until s.r.pageCount) {
                         val rd = render(s.r, i, scale)
                         val bos = ByteArrayOutputStream()
@@ -218,7 +221,7 @@ object Pdf {
     fun toJpg(ctx: Context, uri: Uri, base: String): Int {
         var n = 0
         val r = ctx.contentResolver
-        Src(ctx, uri).use { s ->
+        Src(ctx, uri, forms = true).use { s ->
             for (i in 0 until s.r.pageCount) {
                 val rd = render(s.r, i, 2f)
                 try {
@@ -245,7 +248,7 @@ object Pdf {
     ) {
         val doc = PdfDocument()
         try {
-            Src(ctx, uri).use { s ->
+            Src(ctx, uri, forms = true).use { s ->
                 pageOrder.forEachIndexed { newIdx, origPageIdx ->
                     if (origPageIdx in 0 until s.r.pageCount) {
                         val extraRot = rotations[origPageIdx] ?: 0
@@ -274,7 +277,7 @@ object Pdf {
         var removedCount = 0
         val doc = PdfDocument()
         try {
-            Src(ctx, uri).use { s ->
+            Src(ctx, uri, forms = true).use { s ->
                 val n = s.r.pageCount
                 var newIndex = 1
                 for (i in 0 until n) {
@@ -852,7 +855,7 @@ object Pdf {
     fun sign(ctx: Context, uri: Uri, sig: Bitmap, pageNo: Int, pos: Int, out: File) {
         val doc = PdfDocument()
         try {
-            Src(ctx, uri).use { s ->
+            Src(ctx, uri, forms = true).use { s ->
                 for (i in 0 until s.r.pageCount) {
                     val rd = render(s.r, i, 2f)
                     addPage(doc, i + 1, rd) { c ->

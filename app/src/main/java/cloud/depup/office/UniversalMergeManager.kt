@@ -37,7 +37,7 @@ object UniversalMergeManager {
                 if (mime == PDF || name.endsWith(".pdf")) {
                     // Gabungkan PDF
                     try {
-                        val pfd = ctx.contentResolver.openFileDescriptor(uri, "r")
+                        val pfd = FormSee.draw(ctx, uri) ?: ctx.contentResolver.openFileDescriptor(uri, "r")
                         if (pfd != null) {
                             // Modul 07: renderer & descriptor selalu ditutup — juga saat gagal / dibatalkan di tengah halaman
                             val renderer = try { android.graphics.pdf.PdfRenderer(pfd) } catch (e: Throwable) { pfd.close(); throw e }
