@@ -579,15 +579,19 @@ object SheetNumber {
 
     fun parse(raw: String, currency: String = ""): Double? {
         if (raw.isEmpty() || raw.length > 400) return null
+        // kebanyakan sel: angka polos, langsung dihitung
+        var v = 0L; var i = 0; while (i < raw.length && raw[i] in '0'..'9') { if (i < 16) v = v * 10 + (raw[i] - '0'); i++ }
+        if (i == raw.length) return if (i > 15 || i > 1 && raw[0] == '0') null else v.toDouble()
         var s = raw.trim { it <= ' ' || it == '\u00A0' || it == '\u202F' }
         if (s.isEmpty() || s.none { it in '0'..'9' }) return null
-        if (EXP.matches(s)) return s.toDoubleOrNull()?.takeIf { it.isFinite() }
+        if ('E' in s && EXP.matches(s)) return s.toDoubleOrNull()?.takeIf { it.isFinite() }
         var neg = false; var signed = false
         fun sign() { if (!signed && s.isNotEmpty() && (s[0] == '-' || s[0] == '+')) { neg = s[0] == '-'; signed = true; s = s.substring(1).trimStart() } }
         sign()
         if (s.isNotEmpty() && s[0] !in '0'..'9' || s.isNotEmpty() && s.last() !in '0'..'9') {
             if (currency.isNotEmpty() && s.startsWith(currency, true)) s = s.substring(currency.length).trimStart('.', ' ', '\u00A0')
-            s = MONEY.replace(s, "").trim { it <= ' ' || it == '\u00A0' }.removeSuffix(",-").removeSuffix(".-")   // "Rp 15.000,-"
+            if (s.isNotEmpty() && (s[0] in "rRiIuU$€" || s.last() in "pPrR$€")) s = MONEY.replace(s, "")
+            s = s.trim { it <= ' ' || it == '\u00A0' }.removeSuffix(",-").removeSuffix(".-")   // "Rp 15.000,-"
             sign()
         }
         val d = body(s) ?: return null

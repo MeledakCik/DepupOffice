@@ -624,6 +624,10 @@ object SheetSettings {
     fun csvSeparator(ctx: Context): String = sp(ctx).getString("separator", ",") ?: ","
     fun setCsvSeparator(ctx: Context, v: String) = sp(ctx).edit().putString("separator", v).apply()
 
+    /** Fungsi yang terakhir disisipkan, terbaru di depan. */
+    fun recentFx(ctx: Context): List<String> = sp(ctx).getString("recent_fx", "").orEmpty().split(',').filter { it.isNotEmpty() }
+    fun addRecentFx(ctx: Context, name: String) = sp(ctx).edit().putString("recent_fx", (listOf(name) + (recentFx(ctx) - name)).take(12).joinToString(",")).apply()
+
     fun autoSum(ctx: Context): Boolean = sp(ctx).getBoolean("auto_sum", true)
     fun setAutoSum(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("auto_sum", v).apply()
 }

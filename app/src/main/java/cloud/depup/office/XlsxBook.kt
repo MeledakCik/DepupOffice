@@ -81,6 +81,8 @@ internal class XlsxPackage(file: File) : Closeable {
         return t.equals(if (macroOut) "application/vnd.ms-excel.sheet.macroEnabled.main+xml" else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml", true)
     }
     /** Nama rentang buatan pengguna. */
+    /** Nama rentang yang tampak di Excel, dengan huruf aslinya. */
+    val titles: List<String> by lazy { book.root.child("definedNames")?.els.orEmpty().filter { it["hidden"] != "1" && it["name"]?.startsWith("_xlnm.") == false }.mapNotNull { it["name"] }.distinct() }
     val names: Set<String> by lazy { book.root.child("definedNames")?.els.orEmpty().mapNotNull { d -> d["name"]?.takeIf { !it.startsWith("_xlnm.") }?.lowercase() }.toHashSet() }
     /** Isi nama rentang seluruh buku kerja (nama huruf kecil → rumus asli). */
     val defs: Map<String, String> by lazy { book.root.child("definedNames")?.els.orEmpty().filter { it["localSheetId"] == null && it["name"]?.startsWith("_xlnm.") == false }.associate { it["name"]!!.lowercase() to it.text } }
@@ -481,7 +483,7 @@ object XlsxBook {
      * tersembunyi) — tidak boleh dipakai lembar lain; [macro] = berisi makro (disimpan sebagai .xlsm); [active] = lembar
      * yang terbuka saat berkasnya terakhir disimpan.
      */
-    class Book(val sheets: List<SheetData>, private val whole: XlsxInventory, val names: Set<String>, val reserved: List<String>, val macro: Boolean, val date1904: Boolean = false, val active: Int = 0, val defs: Map<String, String> = emptyMap()) {
+    class Book(val sheets: List<SheetData>, private val whole: XlsxInventory, val names: Set<String>, val reserved: List<String>, val macro: Boolean, val date1904: Boolean = false, val active: Int = 0, val defs: Map<String, String> = emptyMap(), val titles: List<String> = emptyList()) {
         /** Isi asli yang masih ada setelah [now] (keadaan editor): sheet yang dihapus membawa serta grafik & komentarnya. */
         fun kept(now: List<SheetData> = sheets): XlsxInventory = XlsxInventory().also { t ->
             t.add(whole); t.hiddenSheets += now.count { it.hidden }
@@ -536,7 +538,7 @@ object XlsxBook {
         package1(pk, inv); inv.hiddenSheets = pk.sheets.count { !it.loaded && it.state != "visible" }
         val tab = pk.book.root.child("bookViews")?.els?.firstOrNull()?.int("activeTab") ?: 0
         val active = loaded.indexOfFirst { it.index == tab && it.state == "visible" }.let { if (it >= 0) it else loaded.indexOfFirst { m -> m.state == "visible" } }
-        return Book(out, inv, pk.names, pk.sheets.filter { !it.loaded }.map { it.name }, pk.macro, pk.date1904, active.coerceIn(0, out.size - 1), pk.defs)
+        return Book(out, inv, pk.names, pk.sheets.filter { !it.loaded }.map { it.name }, pk.macro, pk.date1904, active.coerceIn(0, out.size - 1), pk.defs, pk.titles)
     }
 
     /** Isi di luar lembar yang dimuat. */
