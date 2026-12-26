@@ -9,9 +9,12 @@ import java.util.zip.ZipOutputStream
 
 /** Menyusun paket .xlsx baru dari berkas asal [pk] dan keadaan editor [sheets]. Lihat [XlsxPatch]. */
 internal class XlsxPatcher(
-    private val pk: XlsxPackage, private val sheets: List<SheetData>, private val value: (SheetData, Int, Int) -> Any?,
+    private val pk: XlsxPackage, private val sheets: List<SheetData>, private val calc: BookEngine,
     private val currency: String, private val macroOut: Boolean
 ) {
+    private val value: (SheetData, Int, Int) -> Any? = calc::value
+    /** Nomor metadata "larik dinamis" untuk atribut cm; 0 = tidak ada rumus larik baru. */
+    private var dynamic = 0
     private val notes = LinkedHashSet<String>()
     /** Bagian ringan yang isinya berubah atau baru. */
     private val fresh = LinkedHashMap<String, ByteArray>()
@@ -472,6 +475,35 @@ internal class XlsxPatcher(
         if (relsDoc("").root.kids.removeAll { it is XmlEl && it["Type"].orEmpty().contains("digital-signature") }) notes.add("Tanda tangan digital dilepas karena isi berkasnya berubah.")
     }
 
+    /**
+     * Tanpa penanda ini Excel menganggap rumus larik sebagai larik lama yang ukurannya tetap. Bentuknya sama persis dengan
+     * yang ditulis Excel; metadata yang sudah ada dipertahankan.
+     */
+    private fun dynamicMeta(): Int {
+        val rel = pk.rels(pk.main).values.firstOrNull { it.type.endsWith("/sheetMetadata") && !it.external && pk.has(it.target) }
+        val part = rel?.target ?: "xl/metadata.xml"
+        val d = (if (rel != null) pk.doc(part) else null) ?: XmlEl.doc("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<metadata xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:xda=\"http://schemas.microsoft.com/office/spreadsheetml/2017/dynamicarray\"/>")
+        val root = d.root; val p = root.pfx
+        fun box(n: String): XmlEl = root.child(n) ?: XmlEl(p + n).also { e -> val at = root.kids.indexOfFirst { it is XmlEl && META.indexOf(it.local) > META.indexOf(n) }; if (at < 0) root.kids.add(e) else root.kids.add(at, e) }
+        fun count(e: XmlEl) { e["count"] = e.els.size.toString() }
+        val types = box("metadataTypes")
+        var t = types.els.indexOfFirst { it["name"] == "XLDAPR" }
+        if (t < 0) { t = types.els.size; types.kids.add(XmlEl(p + "metadataType").also { e -> e["name"] = "XLDAPR"; e["minSupportedVersion"] = "120000"; for (k in listOf("copy", "pasteAll", "pasteValues", "merge", "splitFirst", "rowColShift", "clearFormats", "clearComments", "assign", "coerce", "cellMeta")) e[k] = "1" }); count(types) }
+        val future = root.els.firstOrNull { it.local == "futureMetadata" && it["name"] == "XLDAPR" } ?: XmlEl(p + "futureMetadata").also { e -> e["name"] = "XLDAPR"; val at = root.kids.indexOfFirst { it is XmlEl && META.indexOf(it.local) > META.indexOf("futureMetadata") }; if (at < 0) root.kids.add(e) else root.kids.add(at, e) }
+        var v = future.els.indexOfFirst { b -> b.all("dynamicArrayProperties").any { it.on("fDynamic") && !it.on("fCollapsed") } }
+        if (v < 0) { v = future.els.size; future.kids.add(XmlEl.parse("<${p}bk><${p}extLst><${p}ext uri=\"{bdbb8cdc-fa1e-496e-a857-3c3f30c029c3}\"><xda:dynamicArrayProperties xmlns:xda=\"http://schemas.microsoft.com/office/spreadsheetml/2017/dynamicarray\" fDynamic=\"1\" fCollapsed=\"0\"/></${p}ext></${p}extLst></${p}bk>")); count(future) }
+        val cells = box("cellMetadata")
+        var c = cells.els.indexOfFirst { b -> b.els.size == 1 && b.els[0].int("t") == t + 1 && b.els[0].int("v") == v }
+        if (c < 0) { c = cells.els.size; cells.kids.add(XmlEl.parse("<${p}bk><${p}rc t=\"${t + 1}\" v=\"$v\"/></${p}bk>")); count(cells) } else if (rel != null) return c + 1
+        fresh[part] = d.bytes()
+        if (rel == null) {
+            val r = relsDoc(pk.main).root; var i = 1; while (r.els.any { it["Id"] == "rId$i" }) i++
+            r.kids.add(XmlEl(r.pfx + "Relationship").also { it["Id"] = "rId$i"; it["Type"] = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/sheetMetadata"; it["Target"] = XlsxPackage.relative(pk.main, part) })
+            this.types.root.kids.add(XmlEl(this.types.root.pfx + "Override").also { it["PartName"] = "/$part"; it["ContentType"] = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheetMetadata+xml" })
+        }
+        return c + 1
+    }
+
     // ---------- menulis ----------
 
     /** [notes] = catatan untuk pengguna; [tables] = banyaknya tabel per lembar yang SENGAJA dijadikan sel biasa. */
@@ -480,6 +512,7 @@ internal class XlsxPatcher(
     /** Tulis paket ke [tmp]. */
     fun write(tmp: File): Written {
         finishTables(); sideParts(); workbook()
+        if (sheets.any { s -> s.rows.any { row -> row.any { it.valStr.length > 1 && it.valStr[0] == '=' && it.kept == null && FxShape.of(it.valStr).array } } }) dynamic = dynamicMeta()
         val stylesPart = pk.part("styles") ?: "xl/styles.xml".also { p ->
             val r = relsDoc(pk.main).root; var i = 1; while (r.els.any { it["Id"] == "rId$i" }) i++
             r.kids.add(XmlEl(r.pfx + "Relationship").also { it["Id"] = "rId$i"; it["Type"] = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles"; it["Target"] = XlsxPackage.relative(pk.main, p) })
@@ -529,7 +562,7 @@ internal class XlsxPatcher(
     private fun sheet(slot: Slot, zip: ZipOutputStream) = text(zip) { w ->
         val s = slot.sheet; val sh = shiftOf(slot)
         val reader = { CellText(strings.list) { n -> n.lowercase() in shifts } }
-        val p = SheetPatch(slot.path, s, slot.meta?.let { s?.origin }, sh, remap, styles, strings, reader(), SheetTail(sh, remap, goneTables[slot.path].orEmpty()), value, currency, s?.let { forced[it] }.orEmpty(),
+        val p = SheetPatch(slot.path, s, slot.meta?.let { s?.origin }, sh, remap, styles, strings, reader(), SheetTail(sh, remap, goneTables[slot.path].orEmpty()), calc, dynamic, currency, s?.let { forced[it] }.orEmpty(),
             if (s == null || slot.meta == null || s.arrays.isEmpty()) emptySet() else looseArrays(slot, reader()))
         if (slot.meta == null) p.create(pk.book.root["xmlns"] ?: pk.book.root["xmlns:" + pk.book.root.pfx.trimEnd(':')] ?: "http://schemas.openxmlformats.org/spreadsheetml/2006/main", w)
         else pk.open(slot.path)!!.use { p.write(RawXml(RawXml.reader(it)), w) }
@@ -569,6 +602,7 @@ internal class XlsxPatcher(
     }
 
     private companion object {
+        val META = listOf("metadataTypes", "metadataStrings", "mdxMetadata", "futureMetadata", "cellMetadata", "valueMetadata", "extLst")
         const val SHEET_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"
         val PACKED = setOf("png", "jpg", "jpeg", "gif", "wmz", "emz", "mp4", "m4v", "mp3", "wdp", "jxr")
         val BR = Regex("<br\\s*>", RegexOption.IGNORE_CASE)

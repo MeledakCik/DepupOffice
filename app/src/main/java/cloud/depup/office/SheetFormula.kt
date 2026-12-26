@@ -1,25 +1,27 @@
 package cloud.depup.office
 
 import java.util.Calendar
-import java.util.GregorianCalendar
 import java.util.Locale
-import java.util.TimeZone
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.pow
 
 /**
- * Mesin rumus gaya Excel — murni (tanpa Android), diuji JVM di SheetFormulaTest.
+ * Mesin rumus gaya Excel — murni (tanpa Android), diuji JVM di SheetFormulaTest & FxLibTest.
  *
- * Nilai: Double, String, Boolean, [FErr], atau null (sel kosong). Rumus diurai SEKALI menjadi pohon (disimpan per
- * teks rumus), lalu dievaluasi — IF/IFERROR hanya menghitung cabang yang dipakai, seperti Excel. Hasil per sel
- * disimpan sampai [clear] (isi berubah). Rujukan melingkar = #SIKLUS!; rantai rumus sangat panjang dihitung bertahap
- * dari atas, tidak menghabiskan stack.
+ * Nilai: Double, String, Boolean, [FErr], null (sel kosong), dan di tengah hitungan juga rentang ([RangeV]), larik ([Arr]),
+ * atau LAMBDA ([Lam]). Rumus diurai SEKALI menjadi pohon, lalu dievaluasi — IF/IFERROR hanya menghitung cabang yang
+ * dipakai. Hasil per sel disimpan sampai [clear] (isi berubah). Rujukan melingkar = #SIKLUS!; rantai rumus sangat panjang
+ * dihitung bertahap dari atas, tidak menghabiskan stack.
+ *
+ * Seperti Excel sekarang, operasi pada rentang menghasilkan larik ("=A1:A3*2") dan larik yang menjadi hasil akhir MELUBER ke
+ * sel kosong di bawah & di kanannya ([spillAt]); terhalang isi lain = #SPILL!. Fungsinya ada di [FxLib].
  *
  * Rujukan ke lembar lain dihitung lewat mesin lembar itu ([Source.sheet]). Rumus Excel yang belum bisa dihitung di sini
  * TIDAK dibuang: nilainya memakai hasil terakhir dari Excel ([Source.stored]), atau [LATER] bila belum pernah dihitung.
  */
-class FormulaEngine(private val src: Source) {
+class FormulaEngine(internal val src: Source) {
 
     interface Source {
         fun raw(r: Int, c: Int): String?
@@ -33,124 +35,175 @@ class FormulaEngine(private val src: Source) {
         fun sheet(name: String): FormulaEngine? = null
         /** Selisih nomor seri tanggal buku kerja: 0, atau 1462 untuk berkas Excel Mac lama (hitungan mulai 1904). */
         fun dateBase(): Int = 0
-        /** Nama rentang yang ada di buku kerja (belum dihitung di sini, tapi sah di Excel). */
+        /** Nama rentang yang ada di buku kerja. */
         fun hasName(name: String): Boolean = false
+        /** Isi nama buatan sendiri ("Data!$A$1:$A$9", "0.11"); null = tidak diketahui. */
+        fun name(name: String): String? = null
+        /** Tabel Excel bernama [name]; kosong = tabel tempat sel (r, c) berada. */
+        fun table(name: String, r: Int, c: Int): Table? = null
+        /** 0 = tampak, 1 = disembunyikan sendiri, 2 = disembunyikan saringan (dipakai SUBTOTAL & AGGREGATE). */
+        fun rowState(r: Int): Int = 0
+        /** Sel ini boleh ditempati hasil rumus yang meluber. */
+        fun open(r: Int, c: Int): Boolean = raw(r, c).isNullOrEmpty()
+        /** Sel rumus yang mungkin meluber, urut baris lalu kolom. */
+        fun spillers(add: (Int, Int) -> Unit) { val w = colCount(); for (r in 0 until rowCount()) for (c in 0 until w) { val t = raw(r, c) ?: continue; if (FxShape.spills(t)) add(r, c) } }
+        fun title(): String = ""
+        /** Urutan lembar (mulai 1) & banyaknya lembar. */
+        fun order(): Int = 1
+        fun sheets(): Int = 1
     }
 
-    class Stored(val value: Any?)
+    /** [fixed] = selalu pakai nilai ini (teks, rumus larik terkunci); selain itu hanya bila rumusnya tidak bisa dihitung di sini. */
+    class Stored(val value: Any?, val fixed: Boolean = false)
 
     class FErr(val code: String) { override fun toString() = code }
 
-    private class ErrEx(val err: FErr) : RuntimeException(null, null, false, false)
+    /** Tabel Excel: letak di lembar milik [en]; [head]/[total] = -1 bila tidak ada; [col] = kolom menurut judulnya, -1 = tidak ada. */
+    class Table(val en: FormulaEngine, val head: Int, val top: Int, val bottom: Int, val total: Int, val left: Int, val right: Int, val col: (String) -> Int)
+
+    internal class ErrEx(val err: FErr) : RuntimeException(null, null, false, false)
     private class DeepEx : RuntimeException(null, null, false, false)
+    /** Menebak luberan sebuah rumus ternyata membutuhkan sel yang sedang dihitung: tebakannya ditunda. */
+    private class LoopEx : RuntimeException(null, null, false, false)
 
     companion object {
         val DIV0 = FErr("#DIV/0!"); val VALUE = FErr("#VALUE!"); val REF = FErr("#REF!"); val NAME = FErr("#NAME?")
         val NA = FErr("#N/A"); val NUM = FErr("#NUM!"); val CIRC = FErr("#SIKLUS!"); val ERROR = FErr("#ERROR!")
+        val NULLS = FErr("#NULL!"); val SPILL = FErr("#SPILL!"); val CALC = FErr("#CALC!")
         /** Rumus Excel yang sah tapi belum didukung dan belum punya nilai: dihitung saat berkas dibuka di Excel/Sheets. */
         val LATER = FErr("ƒx")
         private val NULL = Any()
-        private const val MAX_DEPTH = 1500
-        private val WHOLE = Regex("\\$?([A-Za-z]{1,3}|[0-9]{1,7}):\\$?((?<=[A-Za-z]:|[A-Za-z]:\\$)[A-Za-z]{1,3}|(?<=[0-9]:|[0-9]:\\$)[0-9]{1,7})")
+        private const val MAX_DEPTH = 1200
+        /** Larik terbesar yang dibuat (sel). */
+        const val MAX_CELLS = 4_000_000
 
-        /** Fungsi yang dikenali (dipakai juga saat mengimpor: rumus dengan fungsi lain diimpor sebagai nilai). */
-        val FUNCTIONS = setOf(
-            "SUM", "AVERAGE", "AVG", "MIN", "MAX", "COUNT", "COUNTA", "COUNTBLANK", "ABS", "ROUND", "ROUNDUP",
-            "ROUNDDOWN", "INT", "MOD", "POWER", "SQRT", "PRODUCT", "SUMIF", "COUNTIF", "AVERAGEIF", "IF", "AND", "OR",
-            "NOT", "IFERROR", "TRUE", "FALSE", "CONCAT", "CONCATENATE", "LEN", "UPPER", "LOWER", "PROPER", "TRIM",
-            "LEFT", "RIGHT", "MID", "VALUE", "VLOOKUP", "HLOOKUP", "INDEX", "MATCH", "TODAY", "NOW", "DATE", "YEAR",
-            "MONTH", "DAY", "ISBLANK", "ISNUMBER", "ISTEXT", "ISERROR", "PI"
-        )
+        /** Fungsi yang bisa dihitung di sini. */
+        val FUNCTIONS: Set<String> get() = FxLib.names
 
-        /** Nomor seri tanggal Excel (1900) ↔ tanggal. */
+        // ---------- tanggal ----------
+
+        /** Nomor hari sejak 1970-01-01 (kalender Gregorius) — tanpa Calendar: dipakai ribuan kali saat menghitung tabel. */
+        private fun civil(y0: Int, m: Int, d: Int): Long {
+            val y = (if (m <= 2) y0 - 1 else y0).toLong(); val era = Math.floorDiv(y, 400L); val yoe = y - era * 400
+            val doy = (153 * (m + (if (m > 2) -3 else 9)) + 2) / 5 + d - 1; val doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+            return era * 146097 + doe - 719468
+        }
+        private const val EPOCH = 25569L    // 1970-01-01 sebagai nomor seri Excel
+
+        /** Nomor seri tanggal Excel (1900) ↔ tanggal. Bulan & hari di luar batas bergulir seperti DATE di Excel. */
         fun serial(y: Int, m: Int, d: Int): Double {
-            val cal = GregorianCalendar(TimeZone.getTimeZone("UTC")).apply { clear(); set(y, m - 1, d) }
-            val base = GregorianCalendar(TimeZone.getTimeZone("UTC")).apply { clear(); set(1899, 11, 30) }
-            return ((cal.timeInMillis - base.timeInMillis) / 86_400_000L).toDouble()
+            val k = Math.floorDiv(m - 1, 12); return (civil(y + k, Math.floorMod(m - 1, 12) + 1, 1) + d - 1 + EPOCH).toDouble()
         }
 
         fun dateParts(serial: Double): IntArray {
-            val base = GregorianCalendar(TimeZone.getTimeZone("UTC")).apply { clear(); set(1899, 11, 30) }
-            base.add(Calendar.DAY_OF_MONTH, floor(serial).toInt())
-            return intArrayOf(base.get(Calendar.YEAR), base.get(Calendar.MONTH) + 1, base.get(Calendar.DAY_OF_MONTH))
+            val z = floor(serial).toLong() - EPOCH + 719468; val era = Math.floorDiv(z, 146097L); val doe = z - era * 146097
+            val yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365; val doy = doe - (365 * yoe + yoe / 4 - yoe / 100); val mp = (5 * doy + 2) / 153
+            val m = (if (mp < 10) mp + 3 else mp - 9).toInt()
+            return intArrayOf((yoe + era * 400).toInt() + (if (m <= 2) 1 else 0), m, (doy - (153 * mp + 2) / 5 + 1).toInt())
         }
 
-        /** Bisa dihitung di sini: bentuknya sah, semua fungsinya dikenali, dan lembar yang dirujuk ada. */
+        // ---------- pohon ----------
+
+        private val trees = ConcurrentHashMap<String, Tree>()
+        internal fun tree(raw: String): Tree = trees[raw] ?: run {
+            val t = Tree(try { FxParser(raw.substring(1)).parseAll() }
+                catch (_: Exception) { ErrN(if (FxSyntax.valid(FxNames.toFile(raw.substring(1)))) LATER else ERROR) })
+            if (trees.size > 40_000) trees.clear()
+            trees[raw] = t; t
+        }
+
+        /**
+         * Pasti bisa dihitung di sini: bentuknya sah, semua fungsinya dikenali, dan lembar yang dirujuk ada. Rumus dengan nama
+         * buatan sendiri atau rujukan tabel tetap dicoba, tapi hasil dari Excel disimpan sebagai cadangan.
+         */
         fun supported(formula: String, hasSheet: (String) -> Boolean = { false }): Boolean {
-            val t = try { Parser(formula.removePrefix("=")).parseAll() } catch (_: Exception) { return false } catch (_: StackOverflowError) { return false }
-            fun ok(n: Node): Boolean = when (n) {
-                is Num, is Str, is Bool -> true
-                is ErrN -> n.e !== NAME
-                is NameN -> false
-                is RefN -> n.sheet == null || hasSheet(n.sheet)
-                is RangeN -> n.sheet == null || hasSheet(n.sheet)
-                is Un -> ok(n.a)
-                is Bin -> ok(n.a) && ok(n.b)
-                is Call -> n.name in FUNCTIONS && n.args.all { ok(it) }
+            if (formula.length < 2) return false
+            val t = try { FxParser(formula.removePrefix("=")).parseAll() } catch (_: Exception) { return false } catch (_: StackOverflowError) { return false }
+            return try { sure(t, null, hasSheet) } catch (_: StackOverflowError) { false }
+        }
+        private fun sure(n: Node, env: Env?, has: (String) -> Boolean): Boolean {
+            fun s(x: String?) = x == null || has(x)
+            return when (n) {
+                is Num, is Str, is Bool, is Miss, is ArrN -> true
+                is ErrN -> n.e !== NAME && n.e !== LATER && n.e !== ERROR
+                is NameN -> env.has(n.name)
+                is TableN -> false
+                is RefN -> s(n.sheet)
+                is RangeN -> s(n.sheet)
+                is HashN -> sure(n.a, env, has)
+                is UnN -> sure(n.a, env, has)
+                is BinN -> sure(n.a, env, has) && sure(n.b, env, has)
+                is SpanN -> sure(n.a, env, has) && sure(n.b, env, has)
+                is InvokeN -> sure(n.f, env, has) && n.args.all { sure(it, env, has) }
+                is CallN -> if (n.fn == null) env.has(n.name) && n.args.all { sure(it, env, has) } else n.args.size in n.fn.min..n.fn.max && scoped(n, env) { a, e -> sure(a, e, has) }
             }
-            return try { ok(t) } catch (_: StackOverflowError) { false }
+        }
+        internal fun Env?.has(name: String): Boolean { var e = this; while (e != null) { if (e.name.equals(name, true)) return true; e = e.up }; return false }
+        /** Semua argumen [n] memenuhi [ok]; LET & LAMBDA memperkenalkan nama untuk argumen sesudahnya. */
+        internal inline fun scoped(n: CallN, env: Env?, ok: (Node, Env?) -> Boolean): Boolean {
+            var e = env
+            when (n.name) {
+                "LET" -> for (i in n.args.indices) { if (i % 2 == 0 && i < n.args.size - 1) { val a = n.args[i] as? NameN ?: return false; if (!ok(n.args[i + 1], e)) return false; e = Env(a.name, null, e) } else if (i == n.args.size - 1 && !ok(n.args[i], e)) return false }
+                "LAMBDA" -> { for (i in 0 until n.args.size - 1) e = Env((n.args[i] as? NameN ?: return false).name, null, e); return ok(n.args.last(), e) }
+                else -> for (a in n.args) if (!ok(a, e)) return false
+            }
+            return true
         }
     }
 
-    // ---------- pohon rumus ----------
-
-    private sealed class Node
-    private class Num(val v: Double) : Node()
-    private class Str(val v: String) : Node()
-    private class Bool(val v: Boolean) : Node()
-    private class ErrN(val e: FErr) : Node()
-    private class NameN(val name: String) : Node()
-    private class RefN(val r: Int, val c: Int, val sheet: String? = null) : Node()
-    private class RangeN(val r1: Int, val c1: Int, val r2: Int, val c2: Int, val sheet: String? = null) : Node()
-    private class Un(val op: Char, val a: Node) : Node()
-    private class Bin(val op: String, val a: Node, val b: Node) : Node()
-    private class Call(val name: String, val args: List<Node>) : Node()
-
-    /** Rentang sebagai nilai argumen fungsi; [en] = mesin lembar tempat rentang itu berada. */
-    private class RangeV(val en: FormulaEngine, val r1: Int, val c1: Int, val r2: Int, val c2: Int) {
-        fun at(r: Int, c: Int): Any? = en.cellValue(r, c)
-        val lastRow get() = minOf(r2, en.src.rowCount() - 1)
-        val lastCol get() = minOf(c2, en.src.colCount() - 1)
-    }
-
-    private val trees = HashMap<String, Node>()
     private val cache = HashMap<Long, Any>()
     private val visiting = HashSet<Long>()
     private var depth = 0
+    /** Sel yang sedang dihitung (ROW(), irisan "@", rujukan tabel [@Kolom]). */
+    internal var curR = 0; internal var curC = 0
+    internal var env: Env? = null
+    /** Pencarian persis yang berulang pada rentang yang sama (kolom VLOOKUP): nilai → urutan pertamanya. */
+    internal val finds = HashMap<String, Map<Any, Int>>()
+    /** Rumus yang memakai hasil simpanan Excel. */
+    private val borrowed = HashSet<Long>()
 
-    fun clear() { cache.clear() }
+    fun clear() { cache.clear(); finds.clear(); borrowed.clear(); pending = null; regions.clear() }
 
     private fun key(r: Int, c: Int) = (r.toLong() shl 32) or (c.toLong() and 0xFFFFFFFFL)
 
     /** Nilai sel (rumus dihitung). */
     fun value(r: Int, c: Int): Any? {
+        settleSpills()
         return try { cellValue(r, c) } catch (_: DeepEx) {
             // rantai rumus sangat panjang: hitung rumus-rumus di atasnya dulu (berurutan), lalu coba lagi
-            visiting.clear(); depth = 0
+            reset()
+            val cols = src.colCount()
             for (rr in 0..r) {
-                val cols = src.colCount()
                 for (cc in 0 until cols) {
                     if (rr == r && cc >= c) break
-                    if (src.raw(rr, cc)?.startsWith("=") == true) try { cellValue(rr, cc) } catch (_: DeepEx) { visiting.clear(); depth = 0 }
+                    if (src.raw(rr, cc)?.startsWith("=") == true) try { cellValue(rr, cc) } catch (_: DeepEx) { reset() }
                 }
             }
-            try { cellValue(r, c) } catch (_: DeepEx) { visiting.clear(); depth = 0; ERROR }
+            try { cellValue(r, c) } catch (_: DeepEx) { reset(); ERROR }
         }
     }
+    private fun reset() { visiting.clear(); depth = 0; env = null; probing = 0 }
 
-    private fun cellValue(r: Int, c: Int): Any? {
+    /** Nilai sel ini berasal dari Excel, bukan dihitung di sini. */
+    fun isBorrowed(r: Int, c: Int): Boolean = key(r, c) in borrowed
+
+    internal fun cellValue(r: Int, c: Int): Any? {
         if (r < 0 || c < 0) return REF
+        val raw = src.raw(r, c)
+        if (raw.isNullOrEmpty()) return spilled(r, c)
         val k = key(r, c)
         cache[k]?.let { return if (it === NULL) null else it }
-        val raw = src.raw(r, c)
+        val st = src.stored(r, c)
         val v: Any? = when {
-            raw.isNullOrEmpty() -> null
-            !raw.startsWith("=") || raw.length == 1 -> src.stored(r, c)?.value ?: literal(raw)
+            raw[0] != '=' || raw.length == 1 -> if (st != null) st.value else literal(raw)
+            st != null && st.fixed -> st.value
             else -> {
-                src.stored(r, c)?.let { cache[k] = it.value ?: NULL; return it.value }
-                if (!visiting.add(k)) return CIRC
+                if (!visiting.add(k)) { if (probing > 0) throw LoopEx(); return CIRC }
                 if (++depth > MAX_DEPTH) { depth--; visiting.remove(k); throw DeepEx() }
-                try { evalFormula(raw) } finally { depth--; visiting.remove(k) }
+                try {
+                    val x = evalCell(r, c, raw)
+                    if (x === LATER && st != null) { borrowed.add(k); st.value } else x
+                } finally { depth--; visiting.remove(k) }
             }
         }
         cache[k] = v ?: NULL
@@ -163,502 +216,817 @@ class FormulaEngine(private val src: Source) {
         return when (raw.trim().uppercase()) { "TRUE" -> true; "FALSE" -> false; else -> raw }
     }
 
-    /** Hitung teks rumus (tanpa sel asal) — mis. untuk pratinjau. */
-    fun evalFormula(raw: String): Any? {
-        val tree = trees.getOrPut(raw) {
-            try { Parser(raw.substring(1)).parseAll() }
-            catch (_: Exception) { ErrN(if (FxSyntax.valid(FxNames.toFile(raw.substring(1)))) LATER else ERROR) }
-        }
-        return try {
-            val v = eval(tree)
-            if (v is RangeV) scalarOf(v) else v
-        } catch (e: ErrEx) { e.err } catch (e: DeepEx) { throw e } catch (_: StackOverflowError) { throw DeepEx() } catch (_: Exception) { ERROR }
+    private fun evalCell(r: Int, c: Int, raw: String): Any? {
+        val pr = curR; val pc = curC; val pe = env; curR = r; curC = c; env = null
+        try {
+            val v = run(try { tree(raw) } catch (_: StackOverflowError) { throw DeepEx() })
+            return when {
+                v is RangeV && !v.single -> spill(r, c, v.arr())
+                v is Arr && (v.h > 1 || v.w > 1) -> spill(r, c, v)
+                else -> first(v)
+            }
+        } finally { curR = pr; curC = pc; env = pe }
     }
 
-    // ---------- pengurai ----------
+    /** Hitung teks rumus (tanpa sel asal) — mis. untuk pratinjau. Larik → elemen pertamanya. */
+    fun evalFormula(raw: String): Any? = first(evalAny(raw))
 
-    private class Parser(private val s: String) {
-        private var p = 0
+    /** Seperti [evalFormula], tapi larik & rentang dikembalikan utuh. */
+    internal fun evalAny(raw: String): Any? { settleSpills(); return (try { run(tree(raw)) } catch (_: StackOverflowError) { ERROR } catch (_: DeepEx) { reset(); ERROR }).let { if (it is RangeV) it.arr().let { a -> if (a.h == 1 && a.w == 1) a.v[0] else a } else it } }
 
-        fun parseAll(): Node {
-            val n = compare()
-            ws()
-            if (p < s.length) throw IllegalArgumentException("sisa: ${s.substring(p)}")
-            return n
+    private fun first(v: Any?): Any? = when (v) { is RangeV -> v.at(v.r1, v.c1); is Arr -> v.at(0, 0); is Lam -> CALC; else -> v }
+
+    private fun run(t: Tree): Any? = try { eval(t.root) }
+        catch (e: ErrEx) { e.err } catch (e: DeepEx) { throw e } catch (e: LoopEx) { throw e } catch (_: StackOverflowError) { throw DeepEx() }
+        catch (_: OutOfMemoryError) { NUM } catch (_: Exception) { ERROR }
+
+    // ---------- hasil yang meluber ----------
+
+    /** Rumus yang mungkin meluber dan belum dihitung; null = lembar belum dipindai sejak [clear]. */
+    private class Pend(val r: Int, val c: Int, var done: Boolean = false)
+    private class Region(val r: Int, val c: Int, val a: Arr)
+    private var pending: ArrayList<Pend>? = null
+    private val regions = ArrayList<Region>()
+    private var probing = 0
+    private var settling = false
+
+    private fun pend(): ArrayList<Pend> = pending ?: ArrayList<Pend>().also { l -> pending = l; src.spillers { r, c -> l.add(Pend(r, c)) } }
+
+    /** Hitung semua rumus yang bisa meluber lebih dulu, supaya sel kosong di sekitarnya tahu isinya. */
+    private fun settleSpills() {
+        if (settling || depth > 0) return
+        val l = pend(); if (l.isEmpty()) return
+        settling = true
+        try { for (p in l) if (!p.done) { try { cellValue(p.r, p.c) } catch (_: DeepEx) { reset() }; p.done = true } } finally { settling = false }
+        l.clear()
+    }
+
+    private fun spilled(r: Int, c: Int): Any? {
+        val l = pend()
+        if (l.isNotEmpty()) for (p in l) {
+            if (p.r > r) break
+            if (p.done || p.c > c) continue
+            // di tengah hitungan: tebak dulu luberannya; bila ternyata bergantung pada sel yang sedang dihitung, lewati
+            if (key(p.r, p.c) in visiting) continue
+            probing++
+            try { cellValue(p.r, p.c); p.done = true } catch (_: LoopEx) {} finally { probing-- }
         }
+        for (g in regions) if (r >= g.r && c >= g.c && r < g.r + g.a.h && c < g.c + g.a.w) return g.a.at(r - g.r, c - g.c)
+        return null
+    }
 
-        private fun ws() { while (p < s.length && s[p].isWhitespace()) p++ }
-        private fun peek(t: String): Boolean { ws(); return s.startsWith(t, p) }
-        private fun eat(t: String): Boolean { if (peek(t)) { p += t.length; return true }; return false }
+    private fun spill(r: Int, c: Int, a: Arr): Any? {
+        if (r + a.h > FormulaRefs.MAX_ROWS || c + a.w > FormulaRefs.MAX_COLS) return SPILL
+        for (i in 0 until a.h) for (j in 0 until a.w) if ((i > 0 || j > 0) && !src.open(r + i, c + j)) return SPILL
+        for (g in regions) if ((g.r != r || g.c != c) && r < g.r + g.a.h && g.r < r + a.h && c < g.c + g.a.w && g.c < c + a.w) return SPILL
+        regions.removeAll { it.r == r && it.c == c }
+        regions.add(Region(r, c, a))
+        return a.at(0, 0)
+    }
 
-        private fun compare(): Node {
-            var a = concat()
-            while (true) {
-                val op = listOf("<>", "<=", ">=", "=", "<", ">").firstOrNull { peek(it) } ?: return a
-                p += op.length
-                a = Bin(op, a, concat())
-            }
-        }
-
-        private fun concat(): Node {
-            var a = add()
-            while (eat("&")) a = Bin("&", a, add())
-            return a
-        }
-
-        private fun add(): Node {
-            var a = mul()
-            while (true) {
-                a = when {
-                    eat("+") -> Bin("+", a, mul())
-                    eat("-") -> Bin("-", a, mul())
-                    else -> return a
-                }
-            }
-        }
-
-        private fun mul(): Node {
-            var a = pow()
-            while (true) {
-                a = when {
-                    eat("*") -> Bin("*", a, pow())
-                    eat("/") -> Bin("/", a, pow())
-                    else -> return a
-                }
-            }
-        }
-
-        private fun pow(): Node {
-            var a = unary()
-            while (eat("^")) a = Bin("^", a, unary())
-            return a
-        }
-
-        private fun unary(): Node = when {
-            eat("-") -> Un('-', unary())
-            eat("+") -> unary()
-            else -> {
-                var a = primary()
-                while (eat("%")) a = Un('%', a)
-                a
-            }
-        }
-
-        private fun primary(): Node {
-            ws()
-            if (p >= s.length) throw IllegalArgumentException("kosong")
-            val ch = s[p]
-            if (ch == '(') { p++; val n = compare(); if (!eat(")")) throw IllegalArgumentException(")"); return n }
-            if (ch == '"') {
-                p++
-                val sb = StringBuilder()
-                while (p < s.length) {
-                    if (s[p] == '"') { if (p + 1 < s.length && s[p + 1] == '"') { sb.append('"'); p += 2; continue }; p++; return Str(sb.toString()) }
-                    sb.append(s[p]); p++
-                }
-                throw IllegalArgumentException("kutip")
-            }
-            if (ch.isDigit()) area(null)?.let { return it }   // 2:5 = baris utuh
-            if (ch.isDigit() || ch == '.') {
-                val st = p
-                while (p < s.length && (s[p].isDigit() || s[p] == '.')) p++
-                if (p < s.length && (s[p] == 'E' || s[p] == 'e') && p + 1 < s.length && (s[p + 1].isDigit() || s[p + 1] == '-' || s[p + 1] == '+')) {
-                    p += 2; while (p < s.length && s[p].isDigit()) p++
-                }
-                return Num(s.substring(st, p).toDoubleOrNull() ?: throw IllegalArgumentException("angka"))
-            }
-            if (ch == '#') {
-                val code = listOf("#REF!", "#DIV/0!", "#VALUE!", "#NAME?", "#N/A", "#NUM!").firstOrNull { s.startsWith(it, p, true) }
-                    ?: throw IllegalArgumentException("#")
-                p += code.length
-                return ErrN(FErr(code))
-            }
-            if (ch == '\'' || ch.isDigit() || ch == '$' || ch == '_' || ch.isLetter()) sheetName()?.let { sh ->
-                return area(sh) ?: throw IllegalArgumentException("rujukan lembar")
-            }
-            if (ch == '$' || ch == '_' || ch.isLetter()) {
-                area(null)?.let { return it }
-                val st = p
-                if (ch == '$') throw IllegalArgumentException("$")
-                while (p < s.length && (s[p].isLetterOrDigit() || s[p] == '.' || s[p] == '_')) p++
-                val name = s.substring(st, p).uppercase()
-                if (eat("(")) {
-                    val args = ArrayList<Node>()
-                    if (!eat(")")) {
-                        while (true) {
-                            ws()
-                            // argumen kosong (mis. VLOOKUP(a,b,2,)) = FALSE/0
-                            args.add(if (peek(",") || peek(")")) Bool(false) else compare())
-                            if (eat(",") || eat(";")) continue
-                            if (eat(")")) break
-                            throw IllegalArgumentException("argumen")
-                        }
-                    }
-                    return Call(name, args)
-                }
-                return when (name) { "TRUE" -> Bool(true); "FALSE" -> Bool(false); else -> NameN(s.substring(st, p)) }
-            }
-            throw IllegalArgumentException("karakter $ch")
-        }
-
-        /** Awalan lembar ("Data!" / "'Data 1'!") pada posisi sekarang; null bila bukan (posisi tidak bergeser). */
-        private fun sheetName(): String? {
-            val st = p
-            val n = StringBuilder()
-            if (s[p] == '\'') {
-                p++
-                while (p < s.length) { if (s[p] == '\'') { if (p + 1 < s.length && s[p + 1] == '\'') { n.append('\''); p += 2; continue }; break }; n.append(s[p]); p++ }
-                p++
-            } else while (p < s.length && (s[p].isLetterOrDigit() || s[p] == '_' || s[p] == '.')) { n.append(s[p]); p++ }
-            if (n.isNotEmpty() && p < s.length && s[p] == '!' && n.none { it == '[' || it == ':' }) { p++; return n.toString() }
-            p = st
-            return null
-        }
-
-        /** Sel, rentang, kolom utuh (A:C), atau baris utuh (2:5) pada posisi sekarang; null bila bukan. */
-        private fun area(sheet: String?): Node? {
-            val st = p
-            ref()?.let { a ->
-                if (p < s.length && s[p] == ':') {
-                    p++
-                    val b = ref() ?: throw IllegalArgumentException("rentang")
-                    return RangeN(a.first, a.second, b.first, b.second, sheet)
-                }
-                return RefN(a.first, a.second, sheet)
-            }
-            p = st
-            val m = WHOLE.matchAt(s, p)
-            if (m != null && (m.range.last + 1 >= s.length || s[m.range.last + 1].let { !it.isLetterOrDigit() && it != '_' && it != '(' && it != '!' && it != '.' })) {
-                p = m.range.last + 1
-                val a = m.groupValues[1]; val b = m.groupValues[2]
-                return if (a[0].isLetter()) RangeN(0, FormulaRefs.colIndex(a), FormulaRefs.MAX_ROWS - 1, FormulaRefs.colIndex(b), sheet)
-                else RangeN(a.toInt() - 1, 0, b.toInt() - 1, FormulaRefs.MAX_COLS - 1, sheet)
-            }
-            if (sheet != null && s.startsWith("#REF!", p)) { p += 5; return ErrN(REF) }
-            p = st
-            return null
-        }
-
-        /** Rujukan sel A1 / $A$1 pada posisi sekarang; null bila bukan. */
-        private fun ref(): Pair<Int, Int>? {
-            ws()
-            val st = p
-            if (p < s.length && s[p] == '$') p++
-            val ls = p
-            while (p < s.length && s[p].isLetter()) p++
-            val letters = s.substring(ls, p)
-            if (letters.isEmpty() || letters.length > 3) { p = st; return null }
-            if (p < s.length && s[p] == '$') p++
-            val ds = p
-            while (p < s.length && s[p].isDigit()) p++
-            if (p == ds || (p < s.length && (s[p] == '(' || s[p].isLetter() || s[p] == '_'))) { p = st; return null }
-            var col = 0
-            for (c in letters) col = col * 26 + (c.uppercaseChar() - 'A' + 1)
-            val row = s.substring(ds, p).toIntOrNull() ?: run { p = st; return null }
-            if (row < 1) { p = st; return null }
-            return (row - 1) to (col - 1)
-        }
+    /** Luberan yang menutupi sel (r, c), termasuk sel rumusnya; null = tidak ada. */
+    fun spillAt(r: Int, c: Int): CellRange? {
+        settleSpills()
+        for (g in regions) if (r >= g.r && c >= g.c && r < g.r + g.a.h && c < g.c + g.a.w) return CellRange(g.r, g.c, g.r + g.a.h - 1, g.c + g.a.w - 1)
+        return null
+    }
+    /** Semua luberan di lembar ini. */
+    fun spills(): List<CellRange> { settleSpills(); return if (regions.isEmpty()) emptyList() else regions.map { CellRange(it.r, it.c, it.r + it.a.h - 1, it.c + it.a.w - 1) } }
+    /** Sel asal isi luberan (untuk meniru format angkanya); null = tidak berasal langsung dari sel. */
+    internal fun spillOrigin(r: Int, c: Int): Triple<FormulaEngine, Int, Int>? {
+        for (g in regions) if (r >= g.r && c >= g.c && r < g.r + g.a.h && c < g.c + g.a.w) { val o = g.a.from ?: return null; return Triple(o.en, o.r1, o.c1 + (g.a.cols?.getOrNull(c - g.c) ?: (c - g.c))) }
+        return null
     }
 
     // ---------- evaluasi ----------
 
-    private fun eval(n: Node): Any? = when (n) {
+    internal fun eval(n: Node): Any? = when (n) {
         is Num -> n.v
         is Str -> n.v
         is Bool -> n.v
+        is Miss -> null
         is ErrN -> throw ErrEx(n.e)
-        is NameN -> throw ErrEx(if (src.hasName(n.name)) LATER else NAME)
+        is ArrN -> n.a
         is RefN -> { val v = engine(n.sheet).cellValue(n.r, n.c); if (v is FErr) throw ErrEx(v); v }
+        is RangeN, is TableN, is SpanN, is HashN -> ref(n)
+        is NameN -> named(n.name)
+        is UnN -> un(n)
+        is BinN -> bin(n)
+        is CallN -> call(n)
+        is InvokeN -> (eval(n.f) as? Lam ?: throw ErrEx(VALUE)).let { invoke(it, n.args.map { a -> if (a is Miss) Miss else ref(a) }) }
+    }
+
+    /** Seperti [eval], tapi rujukan satu sel tetap menjadi rujukan (SUM(A1), ROW(B7), OFFSET(A1,…)). */
+    internal fun ref(n: Node): Any? = when (n) {
+        is RefN -> RangeV(engine(n.sheet), n.r, n.c, n.r, n.c)
         is RangeN -> RangeV(engine(n.sheet), minOf(n.r1, n.r2), minOf(n.c1, n.c2), maxOf(n.r1, n.r2), maxOf(n.c1, n.c2))
-        is Un -> if (n.op == '-') -num(eval(n.a)) else num(eval(n.a)) / 100.0
-        is Bin -> bin(n)
-        is Call -> call(n.name, n.args)
+        is TableN -> table(n)
+        is SpanN -> {
+            val a = ref(n.a) as? RangeV ?: throw ErrEx(VALUE); val b = ref(n.b) as? RangeV ?: throw ErrEx(VALUE)
+            if (a.en !== b.en) throw ErrEx(VALUE)
+            RangeV(a.en, minOf(a.r1, b.r1), minOf(a.c1, b.c1), maxOf(a.r2, b.r2), maxOf(a.c2, b.c2))
+        }
+        is HashN -> {
+            val a = ref(n.a) as? RangeV ?: throw ErrEx(REF)
+            a.en.cellValue(a.r1, a.c1).let { if (it is FErr) throw ErrEx(it) }
+            val g = a.en.regions.firstOrNull { it.r == a.r1 && it.c == a.c1 } ?: throw ErrEx(REF)
+            RangeV(a.en, g.r, g.c, g.r + g.a.h - 1, g.c + g.a.w - 1)
+        }
+        else -> eval(n)
     }
 
     private fun engine(sheet: String?): FormulaEngine = if (sheet == null) this else src.sheet(sheet) ?: throw ErrEx(REF)
 
-    private fun bin(n: Bin): Any {
-        val a = scalar(eval(n.a)); val b = scalar(eval(n.b))
-        return when (n.op) {
-            "+" -> num(a) + num(b)
-            "-" -> num(a) - num(b)
-            "*" -> num(a) * num(b)
-            "/" -> { val d = num(b); if (d == 0.0) throw ErrEx(DIV0); num(a) / d }
-            "^" -> { val v = num(a).pow(num(b)); if (v.isNaN() || v.isInfinite()) throw ErrEx(NUM); v }
-            "&" -> str(a) + str(b)
-            else -> {
-                val cmp = compareValues(a, b)
-                when (n.op) { "=" -> cmp == 0; "<>" -> cmp != 0; "<" -> cmp < 0; ">" -> cmp > 0; "<=" -> cmp <= 0; else -> cmp >= 0 }
-            }
-        }
+    private fun named(name: String): Any? {
+        var e = env
+        while (e != null) { if (e.name.equals(name, true)) return if (e.value === Miss) null else e.value; e = e.up }
+        val d = src.name(name) ?: throw ErrEx(if (src.hasName(name)) LATER else NAME)
+        // isi nama tidak melihat nama sementara (LET) milik rumus yang memakainya
+        val pe = env; env = null
+        try { return ref(tree("=" + FxNames.toShow(d)).root) } finally { env = pe }
     }
 
-    /** Urutan Excel: angka < teks < logika; teks tanpa membedakan huruf besar/kecil; kosong = 0 / "". */
-    private fun compareValues(a: Any?, b: Any?): Int {
-        val x = a ?: (if (b is String) "" else 0.0)
-        val y = b ?: (if (a is String) "" else 0.0)
-        fun rank(v: Any) = when (v) { is Double -> 0; is String -> 1; else -> 2 }
+    private fun table(n: TableN): Any? {
+        val t = src.table(n.table, curR, curC) ?: throw ErrEx(LATER)
+        val s = n.spec
+        val a = if (s.a == null) t.left else t.col(s.a).let { if (it < 0) throw ErrEx(LATER) else it }
+        val b = if (s.b == null) (if (s.a == null) t.right else a) else t.col(s.b).let { if (it < 0) throw ErrEx(LATER) else it }
+        val l = minOf(a, b); val r = maxOf(a, b)
+        if (s.row) { if (curR !in t.top..t.bottom) throw ErrEx(VALUE); return RangeV(t.en, curR, l, curR, r) }
+        val top = if (s.head) (if (t.head < 0) throw ErrEx(REF) else t.head) else if (s.data) t.top else if (t.total < 0) throw ErrEx(REF) else t.total
+        val bottom = if (s.total && t.total >= 0) t.total else if (s.data) t.bottom else if (s.head) t.head else throw ErrEx(REF)
+        return RangeV(t.en, top, l, bottom, r)
+    }
+
+    internal fun many(v: Any?): Boolean = when (v) { is Arr -> v.h > 1 || v.w > 1 || v.tall > 1 || v.wide > 1; is RangeV -> !v.single; else -> false }
+    internal fun arr(v: Any?): Arr = when (v) { is Arr -> v; is RangeV -> v.arr(); is Lam -> throw ErrEx(CALC); else -> Arr(1, 1, arrayOf(v)) }
+
+    /** Satu hasil per sel; galat menjadi isi selnya, bukan menggagalkan seluruh larik. */
+    internal inline fun trap(f: () -> Any?): Any? = try { f() } catch (e: ErrEx) { if (e.err === LATER) throw e; e.err }
+
+    /** Bentuk gabungan beberapa larik: yang berukuran 1 diulang, sisanya harus sejajar (kelebihannya #N/A). */
+    internal inline fun spread(all: List<Arr>, f: (Int, Int) -> Any?): Arr {
+        var h = 1; var w = 1; var tall = 1; var wide = 1
+        for (a in all) { if (a.tall != 1) { h = maxOf(h, a.h); tall = maxOf(tall, a.tall) }; if (a.wide != 1) { w = maxOf(w, a.w); wide = maxOf(wide, a.wide) } }
+        if (h.toLong() * w > MAX_CELLS) throw ErrEx(NUM)
+        return Arr(h, w, Array(h * w) { i -> trap { f(i / w, i % w) } }, tall, wide)
+    }
+
+    private fun un(n: UnN): Any? {
+        if (n.op == '@') return cross(ref(n.a))
+        val a = eval(n.a)
+        fun one(x: Any?): Any? = when (n.op) { '-' -> -num(x); '%' -> num(x) / 100.0; else -> scalar(x) }
+        if (!many(a)) return one(a)
+        val x = arr(a)
+        return spread(listOf(x)) { i, j -> one(x.cast(i, j)) }
+    }
+
+    /** "@": sel rentang yang sebaris / sekolom dengan rumusnya. */
+    private fun cross(v: Any?): Any? = when {
+        v is Arr -> v.at(0, 0).also { if (it is FErr) throw ErrEx(it) }
+        v is RangeV && !v.single -> when {
+            v.c1 == v.c2 && curR in v.r1..v.r2 -> v.value(curR, v.c1)
+            v.r1 == v.r2 && curC in v.c1..v.c2 -> v.value(v.r1, curC)
+            curR in v.r1..v.r2 && curC in v.c1..v.c2 -> v.value(curR, curC)
+            else -> throw ErrEx(VALUE)
+        }
+        else -> scalar(v)
+    }
+
+    private fun bin(n: BinN): Any? {
+        val a = eval(n.a); val b = eval(n.b)
+        if (!many(a) && !many(b)) return op(n.op, scalar(a), scalar(b))
+        val x = arr(a); val y = arr(b)
+        return spread(listOf(x, y)) { i, j -> op(n.op, x.cast(i, j), y.cast(i, j)) }
+    }
+
+    private fun op(op: String, a: Any?, b: Any?): Any = when (op) {
+        "+" -> plus(num(a), num(b))
+        "-" -> plus(num(a), -num(b))
+        "*" -> fin(num(a) * num(b))
+        "/" -> { val x = num(a); val d = num(b); if (d == 0.0) throw ErrEx(DIV0); fin(x / d) }
+        "^" -> power(num(a), num(b))
+        "&" -> str(a) + str(b)
+        else -> {
+            if (a is FErr) throw ErrEx(a); if (b is FErr) throw ErrEx(b)
+            val cmp = compareValues(a, b)
+            when (op) { "=" -> cmp == 0; "<>" -> cmp != 0; "<" -> cmp < 0; ">" -> cmp > 0; "<=" -> cmp <= 0; else -> cmp >= 0 }
+        }
+    }
+    internal fun fin(v: Double): Double = if (v.isNaN() || v.isInfinite()) throw ErrEx(NUM) else v
+    internal fun power(a: Double, b: Double): Double { if (a == 0.0 && b == 0.0) throw ErrEx(NUM); if (a == 0.0 && b < 0) throw ErrEx(DIV0); return fin(a.pow(b)) }
+    /** Sisa pengurangan yang hanya galat pembulatan biner dianggap nol (1,1 - 1 - 0,1 = 0), seperti Excel. */
+    internal fun plus(a: Double, b: Double): Double { val r = a + b; return if (r != 0.0 && abs(r) < abs(a) * 3.5e-15) 0.0 else fin(r) }
+
+    /** Urutan Excel: angka < teks < logika; teks tanpa membedakan huruf besar/kecil; kosong = 0 / "" / FALSE. */
+    internal fun compareValues(a: Any?, b: Any?): Int {
+        val x = a ?: (if (b is String) "" else if (b is Boolean) false else 0.0)
+        val y = b ?: (if (a is String) "" else if (a is Boolean) false else 0.0)
+        if (x is Double && y is Double) return if (x == y || near(x, y)) 0 else x.compareTo(y)
+        fun rank(v: Any) = when (v) { is Double -> 0; is String -> 1; is Boolean -> 2; else -> 3 }
         val ra = rank(x); val rb = rank(y)
         if (ra != rb) return ra.compareTo(rb)
         return when (x) {
-            is Double -> x.compareTo(y as Double)
-            is String -> x.lowercase(Locale.ROOT).compareTo((y as String).lowercase(Locale.ROOT))
-            else -> (x as Boolean).compareTo(y as Boolean)
+            is String -> x.compareTo(y as String, true)
+            is Boolean -> x.compareTo(y as Boolean)
+            else -> 0
         }
     }
+    /** Sama sampai 15 angka bermakna. */
+    internal fun near(a: Double, b: Double) = abs(a - b) < abs(a) * 1.8e-15
 
-    private fun scalarOf(r: RangeV): Any? =
-        if (r.r1 == r.r2 && r.c1 == r.c2) r.at(r.r1, r.c1).also { if (it is FErr) throw ErrEx(it) } else throw ErrEx(VALUE)
+    internal fun scalar(v: Any?): Any? = when (v) {
+        is RangeV -> if (v.single) v.value(v.r1, v.c1) else throw ErrEx(VALUE)
+        is Arr -> if (v.h == 1 && v.w == 1) v.v[0].also { if (it is FErr) throw ErrEx(it) } else throw ErrEx(VALUE)
+        is FErr -> throw ErrEx(v)
+        is Lam -> throw ErrEx(CALC)
+        else -> v
+    }
 
-    private fun scalar(v: Any?): Any? = if (v is RangeV) scalarOf(v) else v
-
-    private fun num(v: Any?): Double = when (val x = scalar(v)) {
+    internal fun num(v: Any?): Double = when (val x = scalar(v)) {
         null -> 0.0
         is Double -> x
         is Boolean -> if (x) 1.0 else 0.0
-        is String -> if (x.isBlank()) 0.0 else src.number(x) ?: throw ErrEx(VALUE)
-        is FErr -> throw ErrEx(x)
+        is String -> if (x.isBlank()) (if (x.isEmpty()) throw ErrEx(VALUE) else 0.0) else src.number(x) ?: CellEntry.serialOf(x, src.dateBase()) ?: throw ErrEx(VALUE)
         else -> throw ErrEx(VALUE)
     }
 
-    private fun str(v: Any?): String = when (val x = scalar(v)) {
+    internal fun str(v: Any?): String = when (val x = scalar(v)) {
         null -> ""
         is Double -> fmtGeneral(x)
         is Boolean -> if (x) "TRUE" else "FALSE"
-        is FErr -> throw ErrEx(x)
         else -> x.toString()
     }
 
-    private fun bool(v: Any?): Boolean = when (val x = scalar(v)) {
+    internal fun bool(v: Any?): Boolean = when (val x = scalar(v)) {
         null -> false
         is Boolean -> x
         is Double -> x != 0.0
-        is String -> when (x.uppercase()) { "TRUE" -> true; "FALSE" -> false; else -> throw ErrEx(VALUE) }
-        is FErr -> throw ErrEx(x)
+        is String -> when (x.trim().uppercase(Locale.ROOT)) { "TRUE" -> true; "FALSE" -> false; else -> throw ErrEx(VALUE) }
         else -> throw ErrEx(VALUE)
     }
 
     /** Seperti Excel: paling banyak 15 angka bermakna (0,1+0,2 = 0,3, bukan 0,30000000000000004). */
-    private fun fmtGeneral(d: Double): String =
+    internal fun fmtGeneral(d: Double): String =
         if (d == floor(d) && abs(d) < 1e15) d.toLong().toString()
-        else java.math.BigDecimal(d).round(java.math.MathContext(15)).stripTrailingZeros().toPlainString()
+        else java.math.BigDecimal(d).round(java.math.MathContext(15)).stripTrailingZeros().let { b ->
+            if (abs(d) in 1e-9..1e20) b.toPlainString()
+            else { val u = b.unscaledValue().abs().toString(); val e = u.length - 1 - b.scale(); (if (b.signum() < 0) "-" else "") + u[0] + (if (u.length > 1) "." + u.substring(1) else "") + "E" + (if (e < 0) "-" else "+") + String.format(Locale.ROOT, "%02d", abs(e)) }
+        }
 
-    /** Rentang dipotong ke area yang berisi (A1:A1000000 tidak menelusuri sejuta sel kosong). */
-    private inline fun forEachCell(r: RangeV, f: (Int, Int, Any?) -> Unit) {
-        val bottom = r.lastRow; val right = r.lastCol
-        for (rr in r.r1..bottom) for (cc in r.c1..right) f(rr, cc, r.at(rr, cc))
+    // ---------- pemanggilan fungsi ----------
+
+    private fun call(n: CallN): Any? {
+        val f = n.fn; val a = n.args
+        if (f == null || env.has(n.name)) {
+            val v = try { named(n.name) } catch (e: ErrEx) { throw if (e.err === NAME && FxNames.known(n.name)) ErrEx(LATER) else e }
+            return invoke(v as? Lam ?: throw ErrEx(REF), a.map { if (it is Miss) Miss else ref(it) })
+        }
+        if (a.size < f.min || a.size > f.max) throw ErrEx(ERROR)
+        if (f.lazy) return f.run(FxArgs(this, a, NONE))
+        val v = arrayOfNulls<Any?>(a.size); var lift = false
+        for (i in a.indices) when (f.cls(i)) {
+            'v' -> v[i] = eval(a[i]).let { if (many(it)) { lift = true; it } else scalar(it) }
+            'e' -> v[i] = trap { eval(a[i]).let { if (many(it)) it else scalar(it) } }.also { if (many(it)) lift = true }
+            'x' -> v[i] = trap { ref(a[i]) }
+            else -> v[i] = ref(a[i])
+        }
+        if (!lift) return f.run(FxArgs(this, a, v))
+        // argumen satu nilai diberi larik: fungsinya dijalankan untuk tiap elemen
+        val at = a.indices.filter { f.cls(it).let { k -> k == 'v' || k == 'e' } && many(v[it]) }; val xs = at.map { arr(v[it]) }
+        return spread(xs) { i, j ->
+            val w = v.copyOf()
+            for (k in at.indices) { val x = xs[k].cast(i, j); if (x is FErr && f.cls(at[k]) == 'v') throw ErrEx(x); w[at[k]] = x }
+            when (val y = f.run(FxArgs(this, a, w))) { is Arr -> y.at(0, 0); is RangeV -> y.at(y.r1, y.c1); else -> y }
+        }
     }
 
-    /** Angka dari argumen agregat: di dalam rentang hanya sel angka; argumen langsung dikonversi. */
-    private fun numbers(args: List<Node>, out: ArrayList<Double> = ArrayList()): ArrayList<Double> {
-        for (a in args) {
-            // rujukan satu sel diperlakukan seperti rentang: teks di dalamnya diabaikan (SUM(A1) dengan A1 teks = 0)
-            if (a is RefN) { when (val x = engine(a.sheet).cellValue(a.r, a.c)) { is Double -> out.add(x); is FErr -> throw ErrEx(x) }; continue }
-            when (val v = eval(a)) {
-                is RangeV -> forEachCell(v) { _, _, x -> when (x) { is Double -> out.add(x); is FErr -> throw ErrEx(x) } }
-                null -> {}
-                else -> out.add(num(v))
+    internal fun invoke(l: Lam, args: List<Any?>): Any? {
+        if (args.size > l.params.size) throw ErrEx(VALUE)
+        val pe = env
+        var e = l.env; for ((i, p) in l.params.withIndex()) e = Env(p, if (i < args.size) args[i] else Miss, e)
+        env = e
+        try { return ref(l.body) } finally { env = pe }
+    }
+    /** LAMBDA yang harus menghasilkan satu nilai. */
+    internal fun invoke1(l: Lam, vararg args: Any?): Any? = trap { scalar(invoke(l, args.asList())) }
+}
+
+private val NONE = arrayOfNulls<Any?>(0)
+
+// ================= NILAI =================
+
+/** Rentang sebagai nilai argumen fungsi; [en] = mesin lembar tempat rentang itu berada. */
+internal class RangeV(val en: FormulaEngine, val r1: Int, val c1: Int, val r2: Int, val c2: Int) {
+    fun at(r: Int, c: Int): Any? = en.cellValue(r, c)
+    fun value(r: Int, c: Int): Any? = en.cellValue(r, c).also { if (it is FormulaEngine.FErr) throw FormulaEngine.ErrEx(it) }
+    val single get() = r1 == r2 && c1 == c2
+    val h get() = r2 - r1 + 1
+    val w get() = c2 - c1 + 1
+    /** Batas isi lembar (termasuk luberan): A1:A1000000 tidak menelusuri sejuta sel kosong. */
+    val lastRow get() = minOf(r2, en.src.rowCount() - 1)
+    val lastCol get() = minOf(c2, en.src.colCount() - 1)
+
+    fun arr(): Arr {
+        val hh = (lastRow - r1 + 1).coerceAtLeast(1); val ww = (lastCol - c1 + 1).coerceAtLeast(1)
+        if (hh.toLong() * ww > FormulaEngine.MAX_CELLS) throw FormulaEngine.ErrEx(FormulaEngine.NUM)
+        return Arr(hh, ww, Array(hh * ww) { at(r1 + it / ww, c1 + it % ww) }, h, w).also { it.from = this }
+    }
+}
+
+/**
+ * Larik [h]×[w]. [tall]×[wide] = ukuran sebenarnya bila dipotong ke isi lembar (A:A); selebihnya kosong. [from] & [cols] =
+ * rentang asal dan kolom asal tiap kolomnya: hasil FILTER/SORT tampil dengan format angka sumbernya.
+ */
+internal class Arr(val h: Int, val w: Int, val v: Array<Any?>, val tall: Int = h, val wide: Int = w) {
+    var from: RangeV? = null
+    var cols: IntArray? = null
+    fun at(i: Int, j: Int): Any? = v[i * w + j]
+    fun cast(i: Int, j: Int): Any? {
+        val a = if (tall == 1) 0 else i; val b = if (wide == 1) 0 else j
+        return if (a >= tall || b >= wide) FormulaEngine.NA else if (a >= h || b >= w) null else v[a * w + b]
+    }
+    fun like(o: Arr, pick: IntArray? = null): Arr { from = o.from; cols = if (pick == null) o.cols else IntArray(pick.size) { o.cols?.getOrNull(pick[it]) ?: pick[it] }; return this }
+}
+
+internal class Lam(val params: List<String>, val body: Node, val env: Env?)
+internal class Env(val name: String, val value: Any?, val up: Env?)
+
+// ================= POHON RUMUS =================
+
+internal sealed class Node
+internal class Num(val v: Double) : Node()
+internal class Str(val v: String) : Node()
+internal class Bool(val v: Boolean) : Node()
+internal class ErrN(val e: FormulaEngine.FErr) : Node()
+/** Argumen yang dikosongkan: IF(A1,,5). */
+internal data object Miss : Node()
+/** Tetapan larik {1,2;3,4}. */
+internal class ArrN(val a: Arr) : Node()
+internal class NameN(val name: String) : Node()
+internal class TableN(val table: String, val spec: TableSpec) : Node()
+internal class RefN(val r: Int, val c: Int, val sheet: String? = null) : Node()
+internal class RangeN(val r1: Int, val c1: Int, val r2: Int, val c2: Int, val sheet: String? = null) : Node()
+/** Rentang yang ujungnya hasil fungsi: A1:INDEX(A:A,9). */
+internal class SpanN(val a: Node, val b: Node) : Node()
+/** Seluruh luberan sebuah rumus: D2#. */
+internal class HashN(val a: Node) : Node()
+internal class UnN(val op: Char, val a: Node) : Node()
+internal class BinN(val op: String, val a: Node, val b: Node) : Node()
+internal class CallN(val name: String, val args: List<Node>) : Node() { val fn: FxLib.Fn? = FxLib.of(name) }
+/** Memanggil hasil LAMBDA langsung: LAMBDA(x,x*2)(5). */
+internal class InvokeN(val f: Node, val args: List<Node>) : Node()
+
+/** Bagian tabel yang dirujuk; [row] = baris rumusnya sendiri (@). */
+internal class TableSpec(val head: Boolean, val data: Boolean, val total: Boolean, val row: Boolean, val a: String?, val b: String?)
+
+internal class Tree(val root: Node)
+
+/** Bentuk hasil rumus, tanpa menghitungnya. */
+internal object FxShape {
+    /**
+     * [multi] = bisa menghasilkan lebih dari satu sel. [array] = harus ditulis sebagai rumus larik: di rumus biasa Excel
+     * memakai kebiasaan lama, rentang di tempat satu nilai berarti "sel yang sebaris" saja.
+     */
+    class Shape(val multi: Boolean, val array: Boolean)
+    private val PLAIN = Shape(false, false)
+    private val shapes = ConcurrentHashMap<String, Shape>()
+
+    fun spills(raw: String): Boolean = raw.length > 1 && raw[0] == '=' && of(raw).multi
+
+    /** Bentuk hanya bergantung pada susunannya, bukan nomor barisnya: sekolom rumus yang sama diperiksa sekali. */
+    fun of(raw: String): Shape = norm(raw).let { k -> shapes[k] ?: run {
+        val v = try { FormulaEngine.tree(k).root.let { n -> if (n is ErrN) PLAIN else Shape(multi(n), walk(n, VAL) { true }) } } catch (_: StackOverflowError) { PLAIN }
+        if (shapes.size > 20_000) shapes.clear()
+        shapes[k] = v; v
+    } }
+
+    /** Nomor baris disamakan (ujung rentang yang berbeda tetap berbeda); tetapan 0 dipertahankan (INDEX(A:B,0,2) = sekolom). */
+    fun norm(f: String): String {
+        val sb = StringBuilder(f.length); var i = 0; var span = false; var last = 0; var lastLen = -1
+        while (i < f.length) {
+            val ch = f[i]
+            if (ch == '"') { val k = f.indexOf('"', i + 1).let { if (it < 0) f.length else it + 1 }; sb.append(f, i, k); i = k; span = false; continue }
+            if (ch !in '0'..'9') { if (ch == ':') span = true else if (!ch.isLetter() && ch != '$') span = false; sb.append(ch); i++; continue }
+            var j = i; while (j < f.length && f[j] in '0'..'9') j++
+            val before = if (i > 0) f[i - 1] else ' '
+            val row = before == '$' || before.isLetter() || before == ':' || f.getOrNull(j) == ':'
+            sb.append(if (!row) (if (j == i + 1 && ch == '0' && f.getOrNull(j) != '.' && before != '.') '0' else '1') else if (span && !(lastLen == j - i && f.regionMatches(last, f, i, j - i))) '2' else '1')
+            last = i; lastLen = j - i; span = false; i = j
+        }
+        return sb.toString()
+    }
+
+    private fun multi(n: Node, env: Env? = null): Boolean = when (n) {
+        is Num, is Str, is Bool, is Miss, is ErrN, is RefN -> false
+        is ArrN -> n.a.h * n.a.w > 1
+        is NameN -> { var e = env; while (e != null && !e.name.equals(n.name, true)) e = e.up; e == null || e.value == true }
+        is TableN -> !n.spec.row || n.spec.a == null || n.spec.b != null
+        is RangeN -> n.r1 != n.r2 || n.c1 != n.c2
+        is SpanN, is HashN, is InvokeN -> true
+        is UnN -> n.op != '@' && multi(n.a, env)
+        is BinN -> multi(n.a, env) || multi(n.b, env)
+        is CallN -> call(n, env)
+    }
+
+    private fun call(n: CallN, env: Env?): Boolean {
+        val f = n.fn ?: return true; val a = n.args
+        fun m(i: Int) = i < a.size && multi(a[i], env)
+        return when (n.name) {
+            "LET" -> { var e = env; for (i in 0 until a.size - 1 step 2) e = Env((a[i] as? NameN)?.name ?: return true, multi(a[i + 1], e), e); a.isEmpty() || multi(a.last(), e) }
+            "LAMBDA" -> false
+            "IF", "IFERROR", "IFNA", "IFS", "SWITCH", "CHOOSE" -> a.any { multi(it, env) }
+            "INDEX" -> m(1) || m(2) || a.drop(1).any { it is Miss || (it is Num && it.v == 0.0) } || (a.size < 3 && !(a.firstOrNull() as? RangeN).let { it != null && (it.r1 == it.r2 || it.c1 == it.c2) })
+            "OFFSET" -> a.size > 3 || m(0) || m(1) || m(2)
+            "INDIRECT" -> m(0) || (a.firstOrNull() as? Str)?.v?.contains(':') == true
+            "XLOOKUP" -> m(0) || a.getOrNull(2).let { it !is RefN && !(it is RangeN && (it.r1 == it.r2 || it.c1 == it.c2)) }
+            else -> f.array || a.indices.any { f.cls(it).let { k -> k == 'v' || k == 'e' } && multi(a[it], env) }
+        }
+    }
+
+    private const val VAL = 0; private const val REFS = 1; private const val ARR = 2
+
+    /** Menelusuri rentang yang berada di tempat satu nilai; berhenti saat [hit] mengembalikan true. */
+    private fun walk(n: Node, ctx: Int, hit: (Node) -> Boolean): Boolean = when (n) {
+        is RangeN, is TableN, is SpanN, is HashN, is ArrN -> ctx == VAL && multi(n) && hit(n)
+        is UnN -> n.op != '@' && walk(n.a, if (ctx == ARR) ARR else VAL, hit)
+        is BinN -> (if (ctx == ARR) ARR else VAL).let { walk(n.a, it, hit) || walk(n.b, it, hit) }
+        is InvokeN -> ctx != ARR && hit(n)
+        is CallN -> {
+            val f = n.fn
+            if (f == null) ctx != ARR && hit(n)
+            else if (f.array && (ctx == VAL || (f.modern && ctx != ARR))) hit(n)       // FILTER, SORT, … selalu ditulis sebagai larik
+            else n.args.indices.any { i ->
+                val k = if (ctx == ARR || f.modern && f.array) ARR else when (f.cls(i)) { 'v', 'e' -> VAL; 'a' -> ARR; else -> REFS }
+                walk(n.args[i], k, hit)
             }
         }
+        else -> false
+    }
+
+    /**
+     * Rumus biasa dari berkas → rumus yang disunting: rentang di tempat satu nilai diberi "@", persis seperti yang
+     * ditampilkan Excel sekarang. [f] diawali "=".
+     */
+    fun modern(f: String): String {
+        if ((f.indexOf(':') < 0 && f.indexOf('[') < 0 && f.indexOf('(') < 0) || !of(f).array) return f
+        val root = FormulaEngine.tree(f).root
+        val at = ArrayList<Node>(); walk(root, VAL) { at.add(it); false }
+        val marks = try { FxParser(f.substring(1), true).also { it.parseAll() }.marks } catch (_: Exception) { return f }
+        val all = ArrayList<Node>(); marked(root, all)      // urutan kemunculannya sama dengan catatan pengurai
+        if (all.size != marks.size) return f
+        val sb = StringBuilder(f)
+        for (i in all.indices.reversed()) if (at.any { it === all[i] }) sb.insert(marks[i] + 1, '@')
+        return sb.toString()
+    }
+    /**
+     * Kebalikan [modern] saat menyimpan (tanpa "="): di rumus biasa "@" di tempat satu nilai memang bawaannya, jadi dilepas;
+     * di tempat lain (dan di rumus larik) ditulis sebagai fungsi SINGLE seperti yang dilakukan Excel.
+     */
+    fun plain(f: String, array: Boolean): String {
+        if (f.indexOf('@') < 0) return f
+        val x = FxParser(f, true); val root = try { x.parseAll() } catch (_: Exception) { return f }
+        if (x.singles.isEmpty()) return f
+        val bare = ArrayList<Node>(); if (!array) free(root, VAL, bare)
+        class Cut(val at: Int, val del: Int, val text: String)
+        val cuts = ArrayList<Cut>()
+        for (m in x.singles) if (bare.any { it === m.n }) cuts.add(Cut(m.from, 1, "")) else { cuts.add(Cut(m.from, 1, "_xlfn.SINGLE(")); cuts.add(Cut(m.to, 0, ")")) }
+        val sb = StringBuilder(f)
+        for (c in cuts.sortedWith(compareBy({ -it.at }, { it.del }))) sb.replace(c.at, c.at + c.del, c.text)
+        return sb.toString()
+    }
+    /** "@" yang berada di tempat satu nilai. */
+    private fun free(n: Node, ctx: Int, out: ArrayList<Node>) {
+        when (n) {
+            is UnN -> { if (n.op == '@' && ctx == VAL) out.add(n); free(n.a, if (n.op == '@') REFS else if (ctx == ARR) ARR else VAL, out) }
+            is BinN -> { val k = if (ctx == ARR) ARR else VAL; free(n.a, k, out); free(n.b, k, out) }
+            is InvokeN -> { free(n.f, ARR, out); for (a in n.args) free(a, ARR, out) }
+            is CallN -> { val f = n.fn; for ((i, a) in n.args.withIndex()) free(a, if (f == null || ctx == ARR || f.modern && f.array) ARR else when (f.cls(i)) { 'v', 'e' -> VAL; 'a' -> ARR; else -> REFS }, out) }
+            else -> {}
+        }
+    }
+
+    /** Nama sementara yang dibuat LET & LAMBDA di dalam [f] (huruf kecil). */
+    fun locals(f: String): Set<String> {
+        if (!f.contains("LET(", true) && !f.contains("LAMBDA(", true)) return emptySet()
+        val out = HashSet<String>()
+        fun go(n: Node) {
+            when (n) {
+                is UnN -> go(n.a); is HashN -> go(n.a); is BinN -> { go(n.a); go(n.b) }; is SpanN -> { go(n.a); go(n.b) }
+                is InvokeN -> { go(n.f); n.args.forEach { go(it) } }
+                is CallN -> { for ((i, a) in n.args.withIndex()) { if (a is NameN && i < n.args.size - 1 && (n.name == "LAMBDA" || n.name == "LET" && i % 2 == 0)) out.add(a.name.lowercase()); go(a) } }
+                else -> {}
+            }
+        }
+        try { go(FxParser(f).parseAll()) } catch (_: Exception) {}
         return out
     }
 
-    private fun argNum(args: List<Node>, i: Int, def: Double? = null): Double =
-        if (i < args.size) num(eval(args[i])) else def ?: throw ErrEx(VALUE)
-
-    private fun argStr(args: List<Node>, i: Int): String = if (i < args.size) str(eval(args[i])) else throw ErrEx(VALUE)
-
-    private fun range(n: Node): RangeV = when (val v = eval(n)) {
-        is RangeV -> v
-        else -> throw ErrEx(VALUE)
-    }
-
-    private fun roundTo(v: Double, digits: Int, mode: Int): Double {
-        val f = 10.0.pow(digits)
-        val x = v * f
-        val r = when (mode) {
-            0 -> Math.round(abs(x)).toDouble() * kotlin.math.sign(x)
-            1 -> kotlin.math.ceil(abs(x) - 1e-9) * kotlin.math.sign(x)
-            else -> floor(abs(x) + 1e-9) * kotlin.math.sign(x)
-        }
-        return r / f
-    }
-
-    /** Kriteria SUMIF/COUNTIF: ">100", "<>x", "=teks", "teks*" (wildcard), atau nilai langsung. */
-    private fun criteria(c: Any?): (Any?) -> Boolean {
-        if (c is Double) return { v -> v is Double && v == c }
-        if (c is Boolean) return { v -> v == c }
-        val s = c?.toString() ?: ""
-        val op = listOf("<>", "<=", ">=", "=", "<", ">").firstOrNull { s.startsWith(it) } ?: ""
-        val rest = s.substring(op.length)
-        val n = src.number(rest)
-        if (n != null) return { v ->
-            val x = when (v) { is Double -> v; is String -> src.number(v); else -> null }
-            when (op) {
-                "", "=" -> x == n
-                "<>" -> x != n
-                "<" -> x != null && x < n
-                ">" -> x != null && x > n
-                "<=" -> x != null && x <= n
-                else -> x != null && x >= n
-            }
-        }
-        val rx = Regex(wildcard(rest), RegexOption.IGNORE_CASE)
-        return { v ->
-            val t = when (v) { null -> ""; is Double -> fmtGeneral(v); is Boolean -> if (v) "TRUE" else "FALSE"; else -> v.toString() }
-            when (op) {
-                "<>" -> !rx.matches(t)
-                "", "=" -> if (rest.isEmpty() && op == "=") t.isEmpty() else rx.matches(t)
-                else -> { val cmp = t.lowercase().compareTo(rest.lowercase()); when (op) { "<" -> cmp < 0; ">" -> cmp > 0; "<=" -> cmp <= 0; else -> cmp >= 0 } }
-            }
+    private fun marked(n: Node, out: ArrayList<Node>) {
+        when (n) {
+            is RangeN, is TableN -> out.add(n)
+            is UnN -> marked(n.a, out)
+            is HashN -> marked(n.a, out)
+            is BinN -> { marked(n.a, out); marked(n.b, out) }
+            is SpanN -> { marked(n.a, out); marked(n.b, out) }
+            is InvokeN -> { marked(n.f, out); for (a in n.args) marked(a, out) }
+            is CallN -> { if (n.fn?.array == true) out.add(n); for (a in n.args) marked(a, out) }
+            else -> {}
         }
     }
+}
 
-    /** Pola Excel (* = apa saja, ? = satu huruf, ~ = karakter berikutnya apa adanya) → regex. */
-    private fun wildcard(p: String): String {
-        val sb = StringBuilder("^")
-        var i = 0
-        while (i < p.length) {
-            val ch = p[i]
-            when {
-                ch == '~' && i + 1 < p.length -> { sb.append(Regex.escape(p[i + 1].toString())); i++ }
-                ch == '*' -> sb.append(".*")
-                ch == '?' -> sb.append('.')
-                else -> sb.append(Regex.escape(ch.toString()))
-            }
-            i++
-        }
-        return sb.append('$').toString()
+// ================= PENGURAI =================
+
+/** Teks rumus (tanpa "=") → pohon. [note] = catat letak tiap rentang & rujukan tabel ([marks], urut kemunculan). */
+internal class FxParser(private val s: String, private val note: Boolean = false) {
+    private var p = 0
+    val marks = ArrayList<Int>()
+    /** Tiap "@": simpulnya, letaknya, dan akhir yang dikenainya. */
+    class Single(val n: UnN, val from: Int, val to: Int)
+    val singles = ArrayList<Single>()
+
+    fun parseAll(): Node {
+        val n = compare()
+        ws()
+        if (p < s.length) throw IllegalArgumentException("sisa: ${s.substring(p)}")
+        return n
     }
 
-    private fun call(name: String, a: List<Node>): Any? {
-        when (name) {
-            "IF" -> return if (bool(eval(a.getOrElse(0) { throw ErrEx(VALUE) }))) (if (a.size > 1) scalar(eval(a[1])) else true)
-                else (if (a.size > 2) scalar(eval(a[2])) else false)
-            "IFERROR" -> return try { scalar(eval(a[0])).also { if (it is FErr) throw ErrEx(it) } } catch (_: ErrEx) { if (a.size > 1) scalar(eval(a[1])) else "" }
-            "ISERROR" -> {
-                val isErr = try { scalar(eval(a[0])) is FErr } catch (_: ErrEx) { true }
-                return isErr
+    private fun ws() { while (p < s.length && s[p].isWhitespace()) p++ }
+    private fun peek(t: String): Boolean { ws(); return s.startsWith(t, p) }
+    private fun eat(t: String): Boolean { if (peek(t)) { p += t.length; return true }; return false }
+
+    private fun compare(): Node {
+        var a = concat()
+        while (true) {
+            ws()
+            val op = when (s.getOrNull(p)) {
+                '<' -> if (s.startsWith("<>", p)) "<>" else if (s.startsWith("<=", p)) "<=" else "<"
+                '>' -> if (s.startsWith(">=", p)) ">=" else ">"
+                '=' -> "="
+                else -> return a
+            }
+            p += op.length
+            a = BinN(op, a, concat())
+        }
+    }
+
+    private fun concat(): Node {
+        var a = add()
+        while (eat("&")) a = BinN("&", a, add())
+        return a
+    }
+
+    private fun add(): Node {
+        var a = mul()
+        while (true) {
+            a = when {
+                eat("+") -> BinN("+", a, mul())
+                eat("-") -> BinN("-", a, mul())
+                else -> return a
             }
         }
-        return when (name) {
-            "SUM" -> numbers(a).sum()
-            "AVERAGE", "AVG" -> numbers(a).let { if (it.isEmpty()) throw ErrEx(DIV0) else it.sum() / it.size }
-            "MIN" -> numbers(a).minOrNull() ?: 0.0
-            "MAX" -> numbers(a).maxOrNull() ?: 0.0
-            "PRODUCT" -> numbers(a).fold(1.0) { x, y -> x * y }
-            "COUNT" -> {
-                var n = 0
-                for (x in a) when (val v = try { eval(x) } catch (_: ErrEx) { null }) {
-                    is RangeV -> forEachCell(v) { _, _, y -> if (y is Double) n++ }
-                    is Double -> n++
-                    is String -> if (src.number(v) != null) n++
-                }
-                n.toDouble()
+    }
+
+    private fun mul(): Node {
+        var a = pow()
+        while (true) {
+            a = when {
+                eat("*") -> BinN("*", a, pow())
+                eat("/") -> BinN("/", a, pow())
+                else -> return a
             }
-            "COUNTA" -> {
-                var n = 0
-                for (x in a) when (val v = eval(x)) { is RangeV -> forEachCell(v) { _, _, y -> if (y != null && y != "") n++ }; null -> {}; else -> n++ }
-                n.toDouble()
-            }
-            "COUNTBLANK" -> {
-                val r = range(a[0]); var filled = 0
-                forEachCell(r) { _, _, y -> if (y != null && y != "") filled++ }
-                ((r.r2 - r.r1 + 1).toDouble() * (r.c2 - r.c1 + 1)) - filled
-            }
-            "ABS" -> abs(argNum(a, 0))
-            "ROUND" -> roundTo(argNum(a, 0), argNum(a, 1, 0.0).toInt(), 0)
-            "ROUNDUP" -> roundTo(argNum(a, 0), argNum(a, 1, 0.0).toInt(), 1)
-            "ROUNDDOWN" -> roundTo(argNum(a, 0), argNum(a, 1, 0.0).toInt(), 2)
-            "INT" -> floor(argNum(a, 0))
-            "MOD" -> { val d = argNum(a, 1); if (d == 0.0) throw ErrEx(DIV0); val x = argNum(a, 0); x - d * floor(x / d) }
-            "POWER" -> argNum(a, 0).pow(argNum(a, 1))
-            "SQRT" -> { val x = argNum(a, 0); if (x < 0) throw ErrEx(NUM); kotlin.math.sqrt(x) }
-            "PI" -> Math.PI
-            "SUMIF", "AVERAGEIF", "COUNTIF" -> {
-                val r = range(a[0]); val test = criteria(scalar(eval(a[1])))
-                val sumR = if (name != "COUNTIF" && a.size > 2) range(a[2]) else r
-                var total = 0.0; var n = 0
-                forEachCell(r) { rr, cc, v ->
-                    if (test(v)) {
-                        n++
-                        if (name != "COUNTIF") { val t = sumR.at(sumR.r1 + (rr - r.r1), sumR.c1 + (cc - r.c1)); if (t is Double) total += t }
-                    }
-                }
-                when (name) { "COUNTIF" -> n.toDouble(); "SUMIF" -> total; else -> if (n == 0) throw ErrEx(DIV0) else total / n }
-            }
-            "AND" -> { var all = true; for (x in a) { when (val v = eval(x)) { is RangeV -> forEachCell(v) { _, _, y -> if (y is Boolean && !y || y is Double && y == 0.0) all = false }; else -> if (!bool(v)) all = false } }; all }
-            "OR" -> { var any = false; for (x in a) { when (val v = eval(x)) { is RangeV -> forEachCell(v) { _, _, y -> if (y is Boolean && y || y is Double && y != 0.0) any = true }; else -> if (bool(v)) any = true } }; any }
-            "NOT" -> !bool(eval(a[0]))
-            "TRUE" -> true
-            "FALSE" -> false
-            "CONCAT", "CONCATENATE" -> buildString {
-                for (x in a) when (val v = eval(x)) { is RangeV -> forEachCell(v) { _, _, y -> if (y is FErr) throw ErrEx(y); append(str(y)) }; else -> append(str(v)) }
-            }
-            "LEN" -> argStr(a, 0).length.toDouble()
-            "UPPER" -> argStr(a, 0).uppercase()
-            "LOWER" -> argStr(a, 0).lowercase()
-            "PROPER" -> argStr(a, 0).lowercase().split(" ").joinToString(" ") { w -> w.replaceFirstChar { it.titlecase() } }
-            "TRIM" -> argStr(a, 0).trim().replace(Regex(" +"), " ")
-            "LEFT" -> { val s = argStr(a, 0); s.take(argNum(a, 1, 1.0).toInt().coerceAtLeast(0)) }
-            "RIGHT" -> { val s = argStr(a, 0); s.takeLast(argNum(a, 1, 1.0).toInt().coerceAtLeast(0)) }
-            "MID" -> { val s = argStr(a, 0); val st = argNum(a, 1).toInt(); val n = argNum(a, 2).toInt()
-                if (st < 1 || n < 0) throw ErrEx(VALUE); if (st > s.length) "" else s.substring(st - 1, minOf(s.length, st - 1 + n)) }
-            "VALUE" -> num(eval(a[0]))
-            "VLOOKUP", "HLOOKUP" -> {
-                val key = scalar(eval(a[0])); val t = range(a[1]); val idx = argNum(a, 2).toInt()
-                val approx = if (a.size > 3) bool(eval(a[3])) else true
-                val vert = name == "VLOOKUP"
-                val n = if (vert) t.lastRow - t.r1 + 1 else t.lastCol - t.c1 + 1
-                if (idx < 1 || idx > (if (vert) t.c2 - t.c1 + 1 else t.r2 - t.r1 + 1)) throw ErrEx(REF)
-                var hit = -1
-                for (i in 0 until n) {
-                    val v = if (vert) t.at(t.r1 + i, t.c1) else t.at(t.r1, t.c1 + i)
-                    val cmp = if (v == null) 1 else compareValues(v, key)
-                    if (cmp == 0) { hit = i; break }
-                    if (approx) { if (cmp < 0 && v != null) hit = i else if (cmp > 0 && v != null) break }
-                }
-                if (hit < 0) throw ErrEx(NA)
-                if (vert) t.at(t.r1 + hit, t.c1 + idx - 1) else t.at(t.r1 + idx - 1, t.c1 + hit)
-            }
-            "INDEX" -> {
-                val t = range(a[0]); val r = argNum(a, 1).toInt(); val c = argNum(a, 2, 1.0).toInt()
-                val rr = if (t.r1 == t.r2 && a.size == 2) 1 else r
-                val cc = if (t.r1 == t.r2 && a.size == 2) r else c
-                if (rr < 1 || cc < 1 || t.r1 + rr - 1 > t.r2 || t.c1 + cc - 1 > t.c2) throw ErrEx(REF)
-                t.at(t.r1 + rr - 1, t.c1 + cc - 1)
-            }
-            "MATCH" -> {
-                val key = scalar(eval(a[0])); val t = range(a[1]); val type = argNum(a, 2, 1.0).toInt()
-                val vert = t.c1 == t.c2
-                val n = if (vert) t.lastRow - t.r1 + 1 else t.lastCol - t.c1 + 1
-                var hit = -1
-                for (i in 0 until n) {
-                    val v = if (vert) t.at(t.r1 + i, t.c1) else t.at(t.r1, t.c1 + i)
-                    if (v == null) continue
-                    val cmp = compareValues(v, key)
-                    when {
-                        type == 0 -> if (cmp == 0) { hit = i; break }
-                        type > 0 -> if (cmp <= 0) hit = i else break
-                        else -> if (cmp >= 0) hit = i else break
-                    }
-                }
-                if (hit < 0) throw ErrEx(NA)
-                (hit + 1).toDouble()
-            }
-            "TODAY" -> Calendar.getInstance().let { serial(it.get(Calendar.YEAR), it.get(Calendar.MONTH) + 1, it.get(Calendar.DAY_OF_MONTH)) - src.dateBase() }
-            "NOW" -> Calendar.getInstance().let {
-                serial(it.get(Calendar.YEAR), it.get(Calendar.MONTH) + 1, it.get(Calendar.DAY_OF_MONTH)) - src.dateBase() +
-                    (it.get(Calendar.HOUR_OF_DAY) * 3600 + it.get(Calendar.MINUTE) * 60 + it.get(Calendar.SECOND)) / 86400.0
-            }
-            "DATE" -> serial(argNum(a, 0).toInt(), argNum(a, 1).toInt(), argNum(a, 2).toInt()) - src.dateBase()
-            "YEAR" -> dateParts(argNum(a, 0) + src.dateBase())[0].toDouble()
-            "MONTH" -> dateParts(argNum(a, 0) + src.dateBase())[1].toDouble()
-            "DAY" -> dateParts(argNum(a, 0) + src.dateBase())[2].toDouble()
-            "ISBLANK" -> eval(a[0]).let { scalar(it) == null }
-            "ISNUMBER" -> try { scalar(eval(a[0])) is Double } catch (_: ErrEx) { false }
-            "ISTEXT" -> try { scalar(eval(a[0])) is String } catch (_: ErrEx) { false }
-            else -> throw ErrEx(if (FxNames.known(name)) LATER else NAME)
         }
+    }
+
+    private fun pow(): Node {
+        var a = unary()
+        while (eat("^")) a = BinN("^", a, unary())
+        return a
+    }
+
+    private fun unary(): Node = when {
+        eat("-") -> UnN('-', unary())
+        eat("+") -> UnN('+', unary())
+        eat("@") -> { val at = p - 1; UnN('@', unary()).also { if (note) singles.add(Single(it, at, p)) } }
+        else -> {
+            var a = tail(primary())
+            while (eat("%")) a = UnN('%', a)
+            a
+        }
+    }
+
+    /** Akhiran: luberan (D2#), pemanggilan hasil (LAMBDA(…)(5)), dan rentang yang ujungnya dihitung (A1:INDEX(…)). */
+    private fun tail(a0: Node): Node {
+        var a = a0
+        while (p < s.length) a = when {
+            s[p] == '#' && (a is RefN || a is NameN) && !s.startsWith("#REF!", p, true) -> { p++; HashN(a) }
+            s[p] == '(' && (a is CallN || a is InvokeN) -> { p++; InvokeN(a, args()) }
+            s[p] == ':' && (a is RefN || a is RangeN || a is CallN || a is NameN || a is TableN) -> {
+                p++; ws()
+                if (a is NameN) { var k = p; while (k < s.length && (s[k].isLetterOrDigit() || s[k] == '_' || s[k] == '.')) k++; if (s.getOrNull(k) == '!') throw IllegalArgumentException("Jan:Mar!A1") }
+                SpanN(a, primary())
+            }
+            else -> return a
+        }
+        return a
+    }
+
+    private fun args(): List<Node> {
+        val out = ArrayList<Node>()
+        if (eat(")")) return out
+        while (true) {
+            ws()
+            out.add(if (peek(",") || peek(")") || peek(";")) Miss else compare())
+            if (eat(",") || eat(";")) continue
+            if (eat(")")) return out
+            throw IllegalArgumentException("argumen")
+        }
+    }
+
+    private fun primary(): Node {
+        ws()
+        if (p >= s.length) throw IllegalArgumentException("kosong")
+        val ch = s[p]
+        if (ch == '(') { p++; val n = compare(); if (!eat(")")) throw IllegalArgumentException(")"); return n }
+        if (ch == '"') return Str(quoted())
+        if (ch == '{') return array()
+        if (ch == '[') return table("")
+        val from = p
+        if (ch.isDigit()) area(null, from)?.let { return it }   // 2:5 = baris utuh
+        if (ch.isDigit() || ch == '.') return Num(number())
+        if (ch == '#') return ErrN(error())
+        if (ch == '\'' || ch.isDigit() || ch == '$' || ch == '_' || ch.isLetter()) sheetName()?.let { sh ->
+            return area(sh, from) ?: throw IllegalArgumentException("rujukan lembar")
+        }
+        if (ch == '$' || ch == '_' || ch == '\\' || ch.isLetter()) {
+            area(null, from)?.let { return it }
+            val st = p
+            if (ch == '$') throw IllegalArgumentException("$")
+            while (p < s.length && (s[p].isLetterOrDigit() || s[p] == '.' || s[p] == '_' || s[p] == '\\' || s[p] == '?')) p++
+            val name = s.substring(st, p)
+            if (p < s.length && s[p] == '[') return table(name)
+            if (p < s.length && s[p] == '(') {
+                p++; val u = name.uppercase(Locale.ROOT)
+                if (note && FxLib.of(u)?.array == true) marks.add(from)
+                return CallN(u, args())
+            }
+            return when (name.uppercase(Locale.ROOT)) { "TRUE" -> Bool(true); "FALSE" -> Bool(false); else -> NameN(name) }
+        }
+        throw IllegalArgumentException("karakter $ch")
+    }
+
+    private fun quoted(): String {
+        p++
+        val sb = StringBuilder()
+        while (p < s.length) {
+            if (s[p] == '"') { if (p + 1 < s.length && s[p + 1] == '"') { sb.append('"'); p += 2; continue }; p++; return sb.toString() }
+            sb.append(s[p]); p++
+        }
+        throw IllegalArgumentException("kutip")
+    }
+
+    private fun number(): Double {
+        val st = p
+        while (p < s.length && (s[p].isDigit() || s[p] == '.')) p++
+        if (p < s.length && (s[p] == 'E' || s[p] == 'e') && p + 1 < s.length && (s[p + 1].isDigit() || ((s[p + 1] == '-' || s[p + 1] == '+') && p + 2 < s.length && s[p + 2].isDigit()))) {
+            p += 2; while (p < s.length && s[p].isDigit()) p++
+        }
+        return s.substring(st, p).toDoubleOrNull() ?: throw IllegalArgumentException("angka")
+    }
+
+    private fun error(): FormulaEngine.FErr {
+        val code = ERRS.firstOrNull { s.startsWith(it.code, p, true) } ?: throw IllegalArgumentException("#")
+        p += code.code.length
+        return code
+    }
+
+    /** {1,2;3,4}: koma = kolom, titik koma = baris. */
+    private fun array(): Node {
+        p++
+        val rows = ArrayList<ArrayList<Any?>>(); rows.add(ArrayList())
+        while (true) {
+            ws()
+            val neg = s.getOrNull(p) == '-'; if (neg || s.getOrNull(p) == '+') { p++; ws() }
+            val c = s.getOrNull(p) ?: throw IllegalArgumentException("{")
+            rows.last().add(when {
+                c == '"' -> quoted()
+                c == '#' -> error()
+                c.isDigit() || c == '.' -> number().let { if (neg) -it else it }
+                s.startsWith("TRUE", p, true) -> { p += 4; true }
+                s.startsWith("FALSE", p, true) -> { p += 5; false }
+                else -> throw IllegalArgumentException("{")
+            })
+            ws()
+            when (s.getOrNull(p++)) { ',', '\\' -> {}; ';' -> rows.add(ArrayList()); '}' -> break; else -> throw IllegalArgumentException("}") }
+        }
+        val w = rows[0].size; if (rows.any { it.size != w }) throw IllegalArgumentException("larik")
+        return ArrN(Arr(rows.size, w, Array(rows.size * w) { rows[it / w][it % w] }))
+    }
+
+    /** Tabel[…] pada kurung siku di posisi sekarang. */
+    private fun table(name: String): Node {
+        val st = p
+        if (note) marks.add(st - name.length)
+        var d = 0
+        while (p < s.length) { when (s[p]) { '\'' -> p++; '[' -> d++; ']' -> { d--; if (d == 0) break } }; p++ }
+        if (p >= s.length) throw IllegalArgumentException("]")
+        p++
+        return TableN(name, spec(s.substring(st + 1, p - 1).trim()))
+    }
+
+    private fun spec(t: String): TableSpec {
+        var head = false; var data = false; var total = false; var row = false
+        val cols = ArrayList<String>(2)
+        fun plain(x: String) = buildString { var i = 0; while (i < x.length) { if (x[i] == '\'' && i + 1 < x.length) i++; append(x[i]); i++ } }
+        fun item(x: String) {
+            when (x.trim().lowercase(Locale.ROOT)) {
+                "#all" -> { head = true; data = true; total = true }
+                "#data" -> data = true; "#headers" -> head = true; "#totals" -> total = true; "#this row" -> row = true
+                else -> cols.add(plain(x))
+            }
+        }
+        var b = t
+        if (b.startsWith("@")) { row = true; b = b.substring(1).trim() }
+        if (b.startsWith("[")) {
+            var i = 0
+            while (i < b.length) {
+                if (b[i] == '[') {
+                    var k = i + 1; while (k < b.length && b[k] != ']') { if (b[k] == '\'') k++; k++ }
+                    if (k >= b.length) throw IllegalArgumentException("]")
+                    item(b.substring(i + 1, k)); i = k + 1
+                } else { if (b[i] != ',' && b[i] != ':' && b[i] != ';' && !b[i].isWhitespace()) throw IllegalArgumentException("[") ; i++ }
+            }
+        } else if (b.isNotEmpty()) item(b)
+        if (cols.size > 2) throw IllegalArgumentException("kolom tabel")
+        if (!head && !data && !total && !row) data = true
+        return TableSpec(head, data, total, row, cols.getOrNull(0), cols.getOrNull(1))
+    }
+
+    /** Awalan lembar ("Data!" / "'Data 1'!") pada posisi sekarang; null bila bukan (posisi tidak bergeser). */
+    private fun sheetName(): String? {
+        val st = p
+        val n = StringBuilder()
+        if (s[p] == '\'') {
+            p++
+            while (p < s.length) { if (s[p] == '\'') { if (p + 1 < s.length && s[p + 1] == '\'') { n.append('\''); p += 2; continue }; break }; n.append(s[p]); p++ }
+            p++
+        } else while (p < s.length && (s[p].isLetterOrDigit() || s[p] == '_' || s[p] == '.')) { n.append(s[p]); p++ }
+        if (n.isNotEmpty() && p < s.length && s[p] == '!' && n.none { it == '[' || it == ':' }) { p++; return n.toString() }
+        p = st
+        return null
+    }
+
+    /** Sel, rentang, kolom utuh (A:C), atau baris utuh (2:5) pada posisi sekarang; null bila bukan. */
+    private fun area(sheet: String?, from: Int): Node? {
+        val st = p
+        ref()?.let { a ->
+            if (p < s.length && s[p] == ':') {
+                val back = p; p++
+                val b = ref()
+                if (b == null) { p = back; return RefN(a.first, a.second, sheet) }      // A1:INDEX(…)
+                if (note) marks.add(from)
+                return RangeN(a.first, a.second, b.first, b.second, sheet)
+            }
+            return RefN(a.first, a.second, sheet)
+        }
+        p = st
+        val m = WHOLE.matchAt(s, p)
+        if (m != null && (m.range.last + 1 >= s.length || s[m.range.last + 1].let { !it.isLetterOrDigit() && it != '_' && it != '(' && it != '!' && it != '.' && it != '[' })) {
+            p = m.range.last + 1
+            val a = m.groupValues[1]; val b = m.groupValues[2]
+            if (note) marks.add(from)
+            return if (a[0].isLetter()) RangeN(0, FormulaRefs.colIndex(a), FormulaRefs.MAX_ROWS - 1, FormulaRefs.colIndex(b), sheet)
+            else RangeN(a.toInt() - 1, 0, b.toInt() - 1, FormulaRefs.MAX_COLS - 1, sheet)
+        }
+        if (sheet != null && s.startsWith("#REF!", p)) { p += 5; return ErrN(FormulaEngine.REF) }
+        p = st
+        return null
+    }
+
+    /** Rujukan sel A1 / $A$1 pada posisi sekarang; null bila bukan. */
+    private fun ref(): Pair<Int, Int>? {
+        ws()
+        val st = p
+        if (p < s.length && s[p] == '$') p++
+        val ls = p
+        while (p < s.length && s[p] in 'A'..'Z' || p < s.length && s[p] in 'a'..'z') p++
+        val len = p - ls
+        if (len == 0 || len > 3) { p = st; return null }
+        var col = 0
+        for (i in ls until p) col = col * 26 + (s[i].uppercaseChar() - 'A' + 1)
+        if (p < s.length && s[p] == '$') p++
+        val ds = p
+        while (p < s.length && s[p].isDigit()) p++
+        if (p == ds || p - ds > 7 || col > FormulaRefs.MAX_COLS || (p < s.length && (s[p] == '(' || s[p].isLetter() || s[p] == '_' || s[p] == '.' || s[p] == '['))) { p = st; return null }
+        val row = s.substring(ds, p).toInt()
+        if (row < 1 || row > FormulaRefs.MAX_ROWS) { p = st; return null }
+        return (row - 1) to (col - 1)
+    }
+
+    private companion object {
+        val WHOLE = Regex("\\$?([A-Za-z]{1,3}|[0-9]{1,7}):\\$?((?<=[A-Za-z]:|[A-Za-z]:\\$)[A-Za-z]{1,3}|(?<=[0-9]:|[0-9]:\\$)[0-9]{1,7})")
+        val ERRS = with(FormulaEngine) { listOf(REF, DIV0, VALUE, NAME, NA, NUM, NULLS, SPILL, CALC) }
     }
 }

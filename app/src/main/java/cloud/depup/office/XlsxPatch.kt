@@ -20,28 +20,28 @@ object XlsxPatch {
     class Report(val inventory: XlsxInventory, val notes: List<String>)
 
     /**
-     * Simpan [sheets] (urutan editor) ke [out]. [src] = salinan berkas asal. [value] = hasil rumus sekarang. Melempar bila
+     * Simpan [sheets] (urutan editor) ke [out]. [src] = salinan berkas asal. [book] = hasil rumus sekarang. Melempar bila
      * gagal atau hasilnya tidak lolos pemeriksaan; [out] lama tetap utuh. Aman di thread latar selama lembar tidak diubah.
      * [edited] false = tidak ada yang diubah: berkasnya disalin persis. [checking] dipanggil saat pemeriksaan dimulai.
      */
-    fun save(src: File, out: File, sheets: List<SheetData>, value: (SheetData, Int, Int) -> Any?, currency: String = "Rp", edited: Boolean = true, checking: () -> Unit = {}): Report {
+    fun save(src: File, out: File, sheets: List<SheetData>, book: BookEngine, currency: String = "Rp", edited: Boolean = true, checking: () -> Unit = {}): Report {
         val tmp = File(out.parentFile, out.name + Durable.PART)
         try {
             val macro = out.extension.equals("xlsm", true)
             val same = !edited && XlsxPackage(src).use { it.fits(macro) }
-            val done = if (same) { src.copyTo(tmp, overwrite = true); XlsxPatcher.Written(emptyList(), emptyMap()) } else XlsxPackage(src).use { pk -> XlsxPatcher(pk, sheets, value, currency, macro).write(tmp) }
+            val done = if (same) { src.copyTo(tmp, overwrite = true); XlsxPatcher.Written(emptyList(), emptyMap()) } else XlsxPackage(src).use { pk -> XlsxPatcher(pk, sheets, book, currency, macro).write(tmp) }
             checking()
-            val inv = XlsxVerify.check(src, tmp, sheets, currency, done.tables)
+            val inv = XlsxVerify.check(src, tmp, sheets, currency, done.tables) { book.of(it).spills() }
             Durable.commit(tmp, out, Durable.validZip("[Content_Types].xml"))
             return Report(inv, done.notes)
         } catch (t: Throwable) { tmp.delete(); throw t }
     }
 
     /** Buku kerja baru (tanpa berkas asal): kerangka kosong yang lembarnya diganti lembar editor — jalur & pemeriksaan yang sama. */
-    fun create(out: File, sheets: List<SheetData>, value: (SheetData, Int, Int) -> Any?, currency: String = "Rp", checking: () -> Unit = {}): Report {
+    fun create(out: File, sheets: List<SheetData>, book: BookEngine, currency: String = "Rp", checking: () -> Unit = {}): Report {
         require(sheets.all { it.origin == null })
         val base = File(out.parentFile, out.name + ".base")
-        try { blank(base); return save(base, out, sheets, value, currency, checking = checking) } finally { base.delete() }
+        try { blank(base); return save(base, out, sheets, book, currency, checking = checking) } finally { base.delete() }
     }
 
     private fun blank(f: File) {
@@ -76,6 +76,8 @@ class XlsxKeepException(message: String) : java.io.IOException(message)
 internal object CellOut {
     /** Rumus bentuk berkas (tanpa "="). */
     class Fx(val body: String, val array: Boolean)
+    /** Isi yang berasal dari rumus larik di dekatnya. */
+    class Spill(val value: Any?)
 
     /** Batas isi satu sel Excel; lebih panjang dari ini Excel menawarkan perbaikan. */
     const val MAX_TEXT = 32_767
@@ -91,8 +93,9 @@ internal object CellOut {
         val k = cell.kept
         if (k != null && k.kind == FxKeep.TEXT || t.length > MAX_TEXT) return t.take(MAX_TEXT)
         if (t.length > 1 && t[0] == '=') {
-            val b = FxNames.toFile(t.substring(1))
-            return if (FxSyntax.valid(b)) Fx(b, k?.kind == FxKeep.ARRAY) else t
+            val array = k?.kind == FxKeep.ARRAY || FxShape.of(t).array
+            val b = FxNames.toFile(t.substring(1), array)
+            return if (FxSyntax.valid(b)) Fx(b, array) else t
         }
         if (t == "TRUE") return true
         if (t == "FALSE") return false

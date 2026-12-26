@@ -10,10 +10,13 @@ import java.util.Locale
  * Satu objek = satu thread (cache mesin & [NumberFormat] tidak boleh dipakai bersamaan): layar punya satu, tiap ekspor
  * membuat sendiri.
  */
-class BookEngine(
-    private val sheets: () -> List<SheetData>, private val currency: () -> String = { "Rp" }, private val names: () -> Set<String> = { emptySet() }, private val date1904: () -> Boolean = { false }
+open class BookEngine(
+    private val book: () -> List<SheetData>, private val currency: () -> String = { "Rp" }, private val names: () -> Set<String> = { emptySet() }, private val date1904: () -> Boolean = { false },
+    /** Isi nama buatan sendiri seperti di berkas asalnya: nama (huruf kecil) → rumus. */
+    private val defs: () -> Map<String, String> = { emptyMap() }
 ) {
     private val engines = HashMap<SheetData, FormulaEngine>()
+    private val named = HashMap<String, String?>()
 
     fun of(s: SheetData): FormulaEngine = engines.getOrPut(s) {
         FormulaEngine(object : FormulaEngine.Source {
@@ -21,17 +24,38 @@ class BookEngine(
             override fun rowCount() = s.rows.size
             override fun colCount() = s.cols
             override fun number(text: String) = SheetNumber.parse(text, currency())
-            override fun stored(r: Int, c: Int) = s.cell(r, c)?.kept?.let { FormulaEngine.Stored(it.value) }
-            override fun sheet(name: String) = sheets().firstOrNull { it.name.equals(name, true) }?.let { of(it) }
+            override fun stored(r: Int, c: Int) = s.cell(r, c)?.kept?.let { FormulaEngine.Stored(it.value, it.kind != FxKeep.FORMULA) }
+            override fun sheet(name: String) = book().firstOrNull { it.name.equals(name, true) }?.let { of(it) }
             override fun hasName(name: String) = name.lowercase() in names()
+            override fun name(name: String) = named.getOrPut(name.lowercase()) { defs()[name.lowercase()]?.let { placed(it) } }
+            override fun table(name: String, r: Int, c: Int) = if (name.isEmpty()) s.tableAt(r, c)?.let { tableOf(s, it) } else book().firstNotNullOfOrNull { o -> o.liveTables().firstOrNull { it.t.name.equals(name, true) }?.let { tableOf(o, it) } }
             override fun dateBase() = if (date1904()) 1462 else 0
+            override fun rowState(r: Int) = s.rowState(r)
+            override fun open(r: Int, c: Int) = s.cell(r, c)?.valStr.isNullOrEmpty() && (s.merges.isEmpty() || s.mergeAt(r, c) == null) && s.tableAt(r, c) == null
+            override fun spillers(add: (Int, Int) -> Unit) { for ((r, row) in s.rows.withIndex()) for (c in row.indices) if (row[c].spills) add(r, c) }
+            override fun title() = s.name
+            override fun order() = book().indexOf(s) + 1
+            override fun sheets() = book().size
         })
     }
 
-    fun value(s: SheetData, r: Int, c: Int): Any? = of(s).value(r, c)
+    /** Rujukan pada nama mengikuti baris, kolom, dan nama lembar yang sudah berubah sejak berkasnya dibuka. */
+    private fun placed(def: String): String {
+        val m = HashMap<String, Remap.Shift>(); for (s in book()) s.origin?.let { m[it.name.lowercase()] = Remap.Shift(s.rowMap, s.colMap, it.name, s.name) }
+        return Remap(m, emptyMap()).place(def, null)
+    }
+
+    private fun tableOf(s: SheetData, l: SheetData.LiveTable): FormulaEngine.Table {
+        val t = l.t; val bottom = if (t.endless) maxOf(s.rows.size - 1, l.at.top + t.header) else l.at.bottom; val total = if (t.endless) 0 else t.total
+        return FormulaEngine.Table(of(s), if (t.header > 0) l.at.top else -1, l.at.top + t.header, bottom - total, if (total > 0) bottom else -1, l.at.left, l.at.right) { n ->
+            val k = n.replace(GAPS, " ").trim(); if (t.header == 0) -1 else (l.at.left..l.at.right).firstOrNull { c -> text(s, l.at.top, c).replace(GAPS, " ").trim().equals(k, true) } ?: -1
+        }
+    }
+
+    open fun value(s: SheetData, r: Int, c: Int): Any? = of(s).value(r, c)
 
     /** Isi berubah: semua nilai terhitung dibuang. */
-    fun clear() { for (e in engines.values) e.clear() }
+    fun clear() { for (e in engines.values) e.clear(); named.clear() }
 
     // ---------- teks tampilan ----------
 
@@ -41,20 +65,38 @@ class BookEngine(
 
     /** Teks sel seperti di layar: rumus dihitung, format angka diterapkan. */
     fun text(s: SheetData, r: Int, c: Int): String {
-        val cell = s.cell(r, c) ?: return ""
-        val raw = cell.valStr
-        if (raw.isEmpty()) return ""
+        val cell = s.cell(r, c)
+        val raw = cell?.valStr
+        if (raw.isNullOrEmpty()) return spilled(s, r, c, cell)
         val isF = raw.length > 1 && raw[0] == '='
         val fmt = cell.style.numFmt; val code = cell.style.fmt
         if (cell.kept?.kind == FxKeep.TEXT) return raw
         if (!isF && fmt == CellNumFmt.GENERAL && code.isEmpty()) return plain(raw)
-        return when (val v = value(s, r, c)) {
-            null -> ""
-            // kode format asli berkas: mesin format yang sama dengan pratinjau
-            is Double -> if (code.isNotEmpty()) (try { NumFmt.format(v, code, date1904()).first } catch (_: Exception) { number(v, fmt) }) else number(v, fmt)
-            is Boolean -> if (v) "TRUE" else "FALSE"
-            else -> v.toString()
-        }
+        return show(value(s, r, c), fmt, code)
+    }
+
+    private fun show(v: Any?, fmt: Int, code: String): String = when (v) {
+        null -> ""
+        // kode format asli berkas: mesin format yang sama dengan pratinjau
+        is Double -> if (code.isNotEmpty()) (try { NumFmt.format(v, code, date1904()).first } catch (_: Exception) { number(v, fmt) }) else number(v, fmt)
+        is Boolean -> if (v) "TRUE" else "FALSE"
+        else -> v.toString()
+    }
+
+    /** Sel kosong yang ditempati hasil rumus di dekatnya (FILTER, SORT, …). */
+    private fun spilled(s: SheetData, r: Int, c: Int, cell: SheetCell?): String {
+        val v = value(s, r, c) ?: return ""
+        val st = spillStyle(s, r, c, cell)
+        return show(v, st.numFmt, st.fmt)
+    }
+
+    /** Format angka isi luberan: milik selnya sendiri, kalau tidak ada milik sel sumbernya, lalu milik rumusnya. */
+    fun spillStyle(s: SheetData, r: Int, c: Int, cell: SheetCell? = s.cell(r, c)): CellStyle {
+        fun has(x: CellStyle?) = x != null && (x.numFmt != CellNumFmt.GENERAL || x.fmt.isNotEmpty())
+        cell?.style?.let { if (has(it)) return it }
+        val e = of(s)
+        e.spillOrigin(r, c)?.let { (en, rr, cc) -> engines.entries.firstOrNull { it.value === en }?.key?.let { o -> for (k in rr until minOf(rr + 50, o.rows.size)) o.cell(k, cc)?.let { x -> if (x.valStr.isNotEmpty() && has(x.style)) return x.style } } }
+        val at = e.spillAt(r, c); return at?.let { s.cell(it.top, it.left)?.style }?.takeIf { has(it) } ?: cell?.style ?: CellStyle.DEFAULT
     }
 
     fun number(d: Double, fmt: Int): String = when (fmt) {
@@ -67,6 +109,8 @@ class BookEngine(
     }
 
     companion object {
+        private val GAPS = Regex("\\s+")
+
         /**
          * Angka desimal dari berkas tanpa format: ditulis seperti di Excel dan di pratinjau, paling banyak 11 angka
          * ("99.98999999999999" → "99.99", "1.2340" → "1.234"). Ketikan bergaya lokal ("1.500") tampil apa adanya.

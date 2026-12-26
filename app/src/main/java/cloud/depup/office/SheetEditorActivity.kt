@@ -76,7 +76,7 @@ class SheetEditorActivity : AppCompatActivity() {
      * Berkas aslinya sendiri disalin ke [SheetDrafts.source] supaya bisa disimpan kembali tanpa menghilangkan isinya.
      */
     private var origin: XlsxBook.Book? = null
-    private val engine = BookEngine({ sheets }, { currentCurrency }, { origin?.names.orEmpty() }, { origin?.date1904 == true })
+    private val engine = BookEngine({ sheets }, { currentCurrency }, { origin?.names.orEmpty() }, { origin?.date1904 == true }, { origin?.defs.orEmpty() })
     private val shown = HashMap<Long, String>()
 
     /** Gambar, grafik, dan bentuk dari berkas aslinya; null = buku kerja tanpa objek. */
@@ -2537,15 +2537,14 @@ class SheetEditorActivity : AppCompatActivity() {
         val keep = !plain && src.isFile && sheets.any { it.origin != null }
         val ext = if (keep) excelExt() else "xlsx"
         val xlsx = Files.namedOut(this, name, ext); val pdf = Files.namedOut(this, name, "pdf")
-        val book = if (keep) sheets.toList() else sheets.map { SheetOps.detached(it) }
+        val book = if (keep) sheets.toList() else sheets.map { s -> SheetOps.detached(s) { r, c -> valueOf(s, r, c) } }
         val money = currentCurrency; val lines = currentGridlines; val edited = openPrint != snap
-        val names = origin?.names.orEmpty(); val d1904 = origin?.date1904 == true
+        val names = origin?.names.orEmpty(); val defs = origin?.defs.orEmpty(); val d1904 = origin?.date1904 == true
         workSteps("Menyimpan Excel…", { say ->
             // mesin rumus sendiri: yang di layar tetap milik thread UI
-            val en = BookEngine({ book }, { money }, { names }, { d1904 })
-            val value = { s: SheetData, r: Int, c: Int -> en.value(s, r, c) }
+            val en = BookEngine({ book }, { money }, { names }, { d1904 }, { defs })
             val check = { say("Memeriksa hasilnya…") }
-            val rep = if (keep) XlsxPatch.save(src, xlsx, book, value, money, edited, check) else XlsxPatch.create(xlsx, book, value, money, check)
+            val rep = if (keep) XlsxPatch.save(src, xlsx, book, en, money, edited, check) else XlsxPatch.create(xlsx, book, en, money, check)
             say("Membuat salinan PDF…")
             Exported(rep, runCatching { printPdf(title, grids, pdf, lines) }.onFailure { pdf.delete() }.isSuccess)
         }) { res ->
