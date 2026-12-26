@@ -8,10 +8,16 @@ import java.io.File
 object DocDrafts : DraftStore("drafts", "docx")
 
 /** Draf editor Excel (JSON: semua sheet, isi mentah termasuk rumus, tebal & warna sel). */
-object SheetDrafts : DraftStore("sheet-drafts", "json") {
+object SheetDrafts : SourceDrafts("sheet-drafts")
+
+/** Draf pengisian formulir PDF (JSON: isian yang berubah, tempelan, tanda tangan). */
+object FormDrafts : SourceDrafts("form-drafts")
+
+/** Draf JSON yang didampingi salinan berkas aslinya. */
+open class SourceDrafts(dirName: String) : DraftStore(dirName, "json") {
     /**
      * Salinan berkas asli yang sedang disunting [id]: bahan untuk menyimpan kembali tanpa menghilangkan grafik, gambar,
-     * dan isi lain ([XlsxPatch]). Umurnya mengikuti editor; tetap ada setelah ekspor (editor masih terbuka).
+     * dan isi lain ([XlsxPatch], [FormSave]). Umurnya mengikuti editor; tetap ada setelah ekspor (editor masih terbuka).
      */
     fun source(ctx: Context, id: String): File = File(dir(ctx), "$id.src")
 
@@ -28,7 +34,7 @@ object SheetDrafts : DraftStore("sheet-drafts", "json") {
 }
 
 /**
- * Draf pemulihan editor (Word & Excel). Bila ada perubahan yang belum disimpan, editor menulis salinan lengkap dokumen
+ * Draf pemulihan editor (Word, Excel, formulir PDF). Bila ada perubahan yang belum disimpan, editor menulis salinan lengkap dokumen
  * (.docx utuh) ke penyimpanan PRIVAT aplikasi setiap kali aplikasi masuk latar — saat itulah Android biasa mematikan
  * aplikasi untuk menghemat memori. Kembali ke aplikasi: editor langsung pulih dari draf; aplikasi sempat ditutup dari
  * daftar terbaru: layar utama menawarkan memulihkannya.

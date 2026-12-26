@@ -8,6 +8,9 @@ import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 
+/** Layar yang mengatur sendiri letak isinya terhadap papan ketik; [onKeyboard] = tinggi papan ketik di atas bilah navigasi (px). */
+interface OwnsKeyboard { fun onKeyboard(px: Int) }
+
 /** Layar berkerangka kaca digambar sampai tepi layar: bilah status & navigasi sistem dibuat bening di atas isinya. */
 object Edge {
     private const val TAG = 0x7f0e_d9e1.toInt()
@@ -97,7 +100,10 @@ class DepupApp : Application() {
                         if (sc != null) {
                             // Layar berkerangka kaca: isi digambar sampai tepi atas & bawah layar (di balik bilah status
                             // dan navigasi); bilah kaca sendiri yang memberi jarak. Keyboard tetap mendorong isi ke atas.
-                            val imeUp = ime.bottom > bars.bottom
+                            // Layar [OwnsKeyboard] tetap setinggi layar dan menggeser bilahnya sendiri seirama papan ketik.
+                            val own = activity as? OwnsKeyboard
+                            own?.onKeyboard((ime.bottom - bars.bottom).coerceAtLeast(0))
+                            val imeUp = own == null && ime.bottom > bars.bottom
                             v.setPadding(bars.left, 0, bars.right, if (imeUp) ime.bottom else 0)
                             sc.setSystemInsets(bars.top, if (imeUp) 0 else bars.bottom)
                             Edge.mark(activity, true)
