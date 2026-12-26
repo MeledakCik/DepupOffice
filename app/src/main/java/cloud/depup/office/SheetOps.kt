@@ -6,11 +6,9 @@ package cloud.depup.office
  * mana yang masih berasal dari berkas.
  */
 object SheetOps {
-    /** Satu rumus yang ditulis ulang (untuk Urungkan/Ulangi). */
+    /** Satu rumus yang ditulis ulang, untuk Urungkan. Ulangi mengerjakan operasinya lagi: selnya bisa sudah objek lain. */
     class FormulaChange(private val cell: SheetCell, private val old: String, private val oldKeep: FxKeep?) {
-        private val new = cell.valStr; private val newKeep = cell.keep
         fun undo() { cell.valStr = old; cell.keep = oldKeep }
-        fun redo() { cell.valStr = new; cell.keep = newKeep }
     }
 
     fun insertRows(book: List<SheetData>, s: SheetData, at: Int, n: Int): List<FormulaChange> {

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Depup Solid: ikon solid membulat 24dp — garis 2,5 berujung bulat, sudut lingkaran, detail berupa lubang,
+     celah 1,5. Path mulus (garis + kurva Bezier). Dibuat oleh tools/icons/gen.py; warna lewat tint. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FF111111" android:fillType="evenOdd"
+        android:pathData="M9.7 10.601L9.703 20.572C9.74 21.04 10.131 21.401 10.601 21.4L18.883 21.397C20.294 21.326 21.401 20.161 21.4 18.749L21.397 10.528C21.36 10.06 20.969 9.699 20.499 9.7L10.528 9.703C10.06 9.74 9.699 10.131 9.7 10.601ZM11.9 18.496L11.903 12.54C11.934 12.176 12.239 11.898 12.604 11.9L18.56 11.903C18.924 11.934 19.202 12.239 19.2 12.604L19.197 18.56C19.166 18.924 18.861 19.202 18.496 19.2L12.54 19.197C12.176 19.166 11.898 18.861 11.9 18.496ZM18.749 2.6L5.117 2.603C3.706 2.674 2.599 3.839 2.6 5.251L2.603 18.883C2.674 20.294 3.839 21.401 5.251 21.4L7.372 21.397C7.84 21.36 8.201 20.969 8.2 20.499L8.204 8.499C8.229 8.327 8.377 8.2 8.55 8.2L20.572 8.197C21.04 8.16 21.401 7.769 21.4 7.299L21.397 5.117C21.326 3.706 20.161 2.599 18.749 2.6Z" />
+</vector>

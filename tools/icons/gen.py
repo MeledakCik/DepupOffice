@@ -937,6 +937,58 @@ def _():
     return unary_union([line([(7.6, 6.6), (3.0, 12), (7.6, 17.4)]), line([(16.4, 6.6), (21.0, 12), (16.4, 17.4)]), line([(13.5, 4.9), (10.5, 19.1)])])
 
 
+# ------------------------------------------------------------------ data di lembar: saring, urutkan, bekukan (Des 2026)
+def funnel():
+    return poly([(2.6, 3.4), (21.4, 3.4), (21.4, 6.2), (14.6, 13.6), (14.6, 18.6), (9.4, 21.4), (9.4, 13.6), (2.6, 6.2)], 1.3)
+
+
+@icon("filter")
+def _():
+    return funnel()
+
+
+@icon("filter_off")
+def _():
+    return gap(funnel(), line([(3.6, 3.0), (20.6, 20.6)]), GAP)
+
+
+def sort_bars(widths):
+    return [line([(12.6, y), (12.6 + w, y)]) for y, w in zip((5.0, 12.0, 19.0), widths)]
+
+
+@icon("sort_up")
+def _():
+    # panah ke bawah = arah membaca; batang makin panjang = makin besar
+    return unary_union([line([(6.2, 4.2), (6.2, 19.4)]), line([(2.9, 16.2), (6.2, 19.6), (9.5, 16.2)])] + sort_bars((1.6, 4.6, 7.6)))
+
+
+@icon("sort_down")
+def _():
+    return unary_union([line([(6.2, 4.2), (6.2, 19.4)]), line([(2.9, 16.2), (6.2, 19.6), (9.5, 16.2)])] + sort_bars((7.6, 4.6, 1.6)))
+
+
+@icon("freeze")
+def _():
+    # baris atas & kolom kiri padat (diam), sisanya bingkai (bergulir)
+    band = unary_union([rrect(2.6, 2.6, 21.4, 8.2, TR, TR, 0.9, 0.9), rrect(2.6, 2.6, 8.2, 21.4, TR, 0.9, 0.9, TR)])
+    body = rrect(9.7, 9.7, 21.4, 21.4, 0.9, 0.9, TR, 0.9)
+    return unary_union([band, body.difference(squircle(9.7 + 2.2, 9.7 + 2.2, 21.4 - 2.2, 21.4 - 2.2, 0.7))])
+
+
+@icon("refresh")
+def _():
+    a = arc(12, 12, 8.0, -52, 236)
+    return unary_union([line(a), line([(16.9, 1.9), (17.2, 6.1), (12.9, 6.4)])])
+
+
+@icon("calendar")
+def _():
+    body = knock(squircle(2.6, 4.4, 21.4, 21.4, TR), line([(6.6, 10.9), (17.4, 10.9)], 2.0))
+    pins = unary_union([line([(7.6, 3.2), (7.6, 5.6)]), line([(16.4, 3.2), (16.4, 5.6)])])
+    dots = [circle(x, y, 1.15) for x, y in ((8.0, 15.4), (12.0, 15.4), (16.0, 15.4))]
+    return unary_union([gap(body, pins, 1.1).difference(unary_union(dots))])
+
+
 # ------------------------------------------------------------------ ikon gambar Ival (kurva asli, apa adanya)
 class RawPath(str):
     """Path SVG jadi (sudah mulus) — tidak dibulatkan / di-fit ulang."""

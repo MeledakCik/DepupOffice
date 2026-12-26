@@ -70,6 +70,33 @@ data class SheetFilter(val at: CellRange, val rules: Map<Int, FilterRule> = empt
     val active get() = rules.isNotEmpty()
     fun with(col: Int, r: FilterRule?) = copy(rules = if (r == null) rules - col else rules + (col to r))
 
+    /** Satu baris teks untuk draf pemulihan; kebalikannya [decode]. Pemisahnya tidak bisa muncul di isi berkas .xlsx. */
+    fun encode(): String = buildString {
+        fun put(vararg x: Any?) { x.forEachIndexed { i, v -> if (i > 0) append(US); append(v?.toString().orEmpty()) } }
+        put(at.top, at.left, at.bottom, at.right, if (table != null) "t$table" else "", plain.joinToString(","), sort?.let { "${it.first},${if (it.second) 1 else 0}" })
+        for ((k, r) in rules) { append(RS); when (r) {
+            is FilterRule.Values -> put(k, "v", if (r.blank) 1 else 0, r.dates.joinToString(",") { "${it.year}-${it.month}-${it.day}" }, *r.texts.toTypedArray())
+            is FilterRule.Custom -> put(k, "c", if (r.and) 1 else 0, r.a.op, r.a.value, *(r.b?.let { arrayOf(it.op, it.value) } ?: emptyArray()))
+            is FilterRule.Top -> put(k, "t", if (r.top) 1 else 0, if (r.percent) 1 else 0, r.n)
+            is FilterRule.Dynamic -> put(k, "d", r.type)
+            is FilterRule.Color -> put(k, "w", r.rgb, if (r.font) 1 else 0)
+            is FilterRule.Foreign -> put(k, "x", r.xml)
+        } }
+    }
+
+    companion object {
+        private const val US = '\u001F'; private const val RS = '\u001E'
+        fun decode(t: String): SheetFilter? = try {
+            val p = t.split(RS); val h = p[0].split(US); val rules = LinkedHashMap<Int, FilterRule>()
+            for (q in p.drop(1)) { val x = q.split(US); rules[x[0].toInt()] = when (x[1]) {
+                "v" -> FilterRule.Values(x.drop(4).toCollection(LinkedHashSet()), x[2] == "1", x[3].split(',').filter { it.isNotEmpty() }.map { d -> d.split('-').map { it.toInt() }.let { FilterDate(it[0], it[1], it[2]) } }.toSet())
+                "c" -> FilterRule.Custom(FilterCond(x[3], x[4]), if (x.size > 6) FilterCond(x[5], x[6]) else null, x[2] == "1")
+                "t" -> FilterRule.Top(x[2] == "1", x[3] == "1", x[4].toInt()); "d" -> FilterRule.Dynamic(x[2]); "w" -> FilterRule.Color(x[2].toInt(), x[3] == "1"); else -> FilterRule.Foreign(x[2])
+            } }
+            SheetFilter(CellRange(h[0].toInt(), h[1].toInt(), h[2].toInt(), h[3].toInt()), rules, h[4].takeIf { it.isNotEmpty() }?.drop(1), h[5].split(',').filter { it.isNotEmpty() }.map { it.toInt() }.toSet(), h[6].takeIf { it.isNotEmpty() }?.split(',')?.let { it[0].toInt() to (it[1] == "1") })
+        } catch (_: Exception) { null }
+    }
+
     /** null = baris judulnya terhapus. */
     fun shifted(rowAxis: Boolean, at: Int, n: Int): SheetFilter? {
         val m = if (n > 0) LineMap.IDENTITY.insert(at, n) else LineMap.IDENTITY.delete(at, -n)
@@ -128,6 +155,20 @@ object SheetFilters {
         while (t < b && !filled(s, t, l, g)) t++; while (b > t && !filled(s, b, l, g)) b--
         while (l < g && (t..b).none { s.cell(it, l)?.valStr?.isNotEmpty() == true }) l++; while (g > l && (t..b).none { s.cell(it, g)?.valStr?.isNotEmpty() == true }) g--
         return CellRange(t, l, b, g).takeIf { it.rows > 1 }
+    }
+
+    /**
+     * Baris pertama [g] tampaknya judul: semuanya teks, dan berbeda dari baris di bawahnya (tebal, berwarna, atau di atas angka
+     * dan tanggal). Dipakai saat data diurutkan tanpa saringan supaya judulnya tidak ikut teracak.
+     */
+    fun headed(s: SheetData, en: BookEngine, g: CellRange): Boolean {
+        if (g.rows < 2) return false
+        val cols = (g.left..g.right).filter { s.cell(g.top, it)?.valStr?.isNotEmpty() == true }; if (cols.isEmpty() || cols.any { en.value(s, g.top, it) !is String }) return false
+        if (cols.size > 1 && cols.size < g.cols / 2) return false
+        val a = cols.map { s.look(g.top, it) }; val b = cols.map { s.look(g.top + 1, it) }
+        if (a.all { it.bold } && !b.all { it.bold }) return true
+        if (a.all { it.fill != 0 } && a.map { it.fill } != b.map { it.fill }) return true
+        return cols.any { c -> (g.top + 1..minOf(g.bottom, g.top + 6)).any { en.value(s, it, c) is Double } }
     }
 
     // ---------- mencocokkan ----------
@@ -245,9 +286,12 @@ object SheetFilters {
 
     // ---------- menerapkan ----------
 
+    /** Baris yang disembunyikan saringan [all] di lembar [s], tanpa mengubah lembarnya. */
+    fun veil(s: SheetData, en: BookEngine, all: List<SheetFilter>, today: Double = today()): BitSet { val v = BitSet(); for (f in all) if (f.active) v.or(hidden(s, en, f, today)); return v }
+
     /** Hitung ulang baris yang disembunyikan semua saringan lembar ini. true = ada yang berubah. */
     fun apply(s: SheetData, en: BookEngine, today: Double = today()): Boolean {
-        val v = BitSet(); for (f in s.filters) if (f.active) v.or(hidden(s, en, f, today))
+        val v = veil(s, en, s.filters, today)
         val was = s.rowH.veil ?: BitSet()
         if (v == was) return false
         s.rowH.veil = v; return true
@@ -306,6 +350,15 @@ object SheetFilters {
     }
     val MONTHS = listOf("Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember")
 
+    /** Isi sel (r, c) sebagai satu baris daftar. */
+    fun itemOf(s: SheetData, en: BookEngine, r: Int, c: Int): FilterItem {
+        val t = en.text(s, r, c).trim(); if (t.isEmpty()) return FilterItem("(Kosong)", 1, FilterItem.BLANK)
+        val v = en.value(s, r, c); date(s, en, r, c, v)?.let { d -> val p = FormulaEngine.dateParts(d); return FilterItem(p[2].toString(), 1, FilterItem.DATE, date = FilterDate(p[0], p[1], p[2])) }
+        return FilterItem(t, 1, if (v is Double) FilterItem.NUMBER else if (v is String) FilterItem.TEXT else FilterItem.OTHER, setOf(t))
+    }
+    /** Aturan "hanya [x]". */
+    fun only(x: FilterItem): FilterRule = if (x.date != null) FilterRule.Values(emptySet(), dates = setOf(x.date)) else if (x.kind == FilterItem.BLANK) FilterRule.Values(emptySet(), blank = true) else FilterRule.Values(setOf(x.label))
+
     /** Ujung-ujung daftar (tanpa anak) secara berurutan. */
     fun leaves(items: List<FilterItem>): List<FilterItem> { val out = ArrayList<FilterItem>(); fun go(x: FilterItem) { if (x.kids.isEmpty()) out.add(x) else x.kids.forEach { go(it) } }; items.forEach { go(it) }; return out }
 
@@ -329,6 +382,23 @@ object SheetFilters {
         fun go(x: FilterItem) { if (x.date == null) return; val l = leaves(listOf(x)); if (l.all { it in on }) dates.add(x.date) else x.kids.forEach { go(it) } }
         items.forEach { go(it) }
         return FilterRule.Values(all.filter { it in on && it.date == null && it.kind != FilterItem.BLANK }.mapTo(LinkedHashSet()) { it.label }, all.any { it.kind == FilterItem.BLANK && it in on }, dates)
+    }
+
+    /** Nama lengkap satu isi: tanggal ditulis utuh ("5 Januari 2026"). */
+    fun full(x: FilterItem): String = x.date?.let { d -> listOfNotNull(if (d.day > 0) d.day.toString() else null, if (d.month > 0) MONTHS[d.month - 1] else null, d.year.toString()).joinToString(" ") } ?: x.label
+
+    /** Tulisan tombol urut naik & turun menurut jenis kolomnya. */
+    fun sortWords(kind: Int): Pair<String, String> = when (kind) { NUMBER -> "Kecil ke besar" to "Besar ke kecil"; DATE -> "Terlama dulu" to "Terbaru dulu"; else -> "A ke Z" to "Z ke A" }
+
+    /** Nama warna yang bisa dibaca ("Hijau muda"), untuk daftar & pembaca layar. */
+    fun colorName(rgb: Int): String {
+        if (rgb == 0) return "Tanpa warna"
+        val r = (rgb shr 16 and 255) / 255.0; val g = (rgb shr 8 and 255) / 255.0; val b = (rgb and 255) / 255.0
+        val hi = maxOf(r, g, b); val lo = minOf(r, g, b); val l = (hi + lo) / 2; val d = hi - lo
+        if (d < 0.06) return if (l > 0.96) "Putih" else if (l < 0.08) "Hitam" else if (l > 0.75) "Abu-abu muda" else if (l < 0.35) "Abu-abu tua" else "Abu-abu"
+        val h = 60 * when (hi) { r -> ((g - b) / d + 6) % 6; g -> (b - r) / d + 2; else -> (r - g) / d + 4 }
+        val n = when { h < 14 || h >= 345 -> "Merah"; h < 40 -> if (l < 0.35) "Cokelat" else "Jingga"; h < 68 -> "Kuning"; h < 160 -> "Hijau"; h < 195 -> "Toska"; h < 255 -> "Biru"; h < 295 -> "Ungu"; else -> "Merah muda" }
+        return if (n == "Cokelat" || n == "Merah muda") n else if (l > 0.72) "$n muda" else if (l < 0.3) "$n tua" else n
     }
 
     /** Penjelasan singkat aturan, mis. "3 nilai", "lebih dari 100", "10 teratas". */
@@ -370,6 +440,145 @@ object SheetFilters {
         }
         return slots.indices.map { slots[it] to sorted[it].first }
     }
+}
+
+/** Daftar centang di lembar saringan: apa yang tercentang, terbuka, dan tercari — tanpa tampilannya. */
+class FilterPick(val items: List<FilterItem>, rule: FilterRule?) {
+    companion object { const val OFF = 0; const val ON = 1; const val SOME = 2 }
+    /** Satu baris daftar; [item] null = "Semua". */
+    class Row(val item: FilterItem?, val depth: Int)
+
+    val leaves = SheetFilters.leaves(items)
+    private val on: HashSet<FilterItem> = (SheetFilters.checked(items, rule) ?: leaves).toHashSet()
+    private val open = HashSet<FilterItem>()
+    private val kin = HashMap<FilterItem, List<FilterItem>>()
+    private fun kin(x: FilterItem) = if (x.kids.isEmpty()) listOf(x) else kin.getOrPut(x) { SheetFilters.leaves(listOf(x)) }
+
+    /** Kolom ini sedang disaring menurut daftar nilai: hasil pencarian boleh ditambahkan ke sana. */
+    val had = rule is FilterRule.Values
+    /** Hasil pencarian ditambahkan ke yang sudah tersaring, bukan menggantikannya. */
+    var add = false
+    var query = ""; private set
+    private var hits: List<FilterItem> = emptyList()
+    private val hitOn = HashSet<FilterItem>()
+    val searching get() = query.isNotEmpty()
+
+    init {
+        // satu tahun saja (atau satu bulan): langsung terbuka supaya tidak perlu diketuk berkali-kali
+        var l = items.filter { it.kids.isNotEmpty() }; while (l.size == 1) { open.add(l[0]); l = l[0].kids.filter { it.kids.isNotEmpty() } }
+        // kelompok yang tercentang sebagian juga terbuka
+        if (had) unfold(items)
+    }
+    private fun unfold(l: List<FilterItem>) { for (x in l) if (x.kids.isNotEmpty()) { if (state(x) == SOME) open.add(x); unfold(x.kids) } }
+
+    fun rows(): List<Row> {
+        val out = ArrayList<Row>()
+        if (searching) { if (hits.isNotEmpty()) out.add(Row(null, 0)); for (h in hits) out.add(Row(h, 0)); return out }
+        if (items.isEmpty()) return out
+        out.add(Row(null, 0)); fun go(l: List<FilterItem>, d: Int) { for (x in l) { out.add(Row(x, d)); if (x in open) go(x.kids, d + 1) } }
+        go(items, 0); return out
+    }
+    fun isOpen(x: FilterItem) = x in open
+    fun flip(x: FilterItem) { if (!open.remove(x)) open.add(x) }
+
+    fun state(x: FilterItem?): Int {
+        val set = if (searching) hitOn else on; val l = if (x == null) (if (searching) hits else leaves) else kin(x)
+        var n = 0; for (k in l) if (k in set) n++
+        return if (n == 0) OFF else if (n == l.size) ON else SOME
+    }
+    fun toggle(x: FilterItem?) {
+        val set = if (searching) hitOn else on; val l = if (x == null) (if (searching) hits else leaves) else kin(x)
+        if (state(x) == ON) set.removeAll(l.toSet()) else set.addAll(l)
+    }
+    /** Hanya [x] yang tercentang (tekan lama). */
+    fun only(x: FilterItem) { val set = if (searching) hitOn else on; set.clear(); set.addAll(kin(x)) }
+
+    /** Yang cocok dengan [q]; aman dipanggil di latar. */
+    fun find(q: String, stop: () -> Boolean = { false }): List<FilterItem> {
+        val k = q.trim().lowercase(); if (k.isEmpty()) return emptyList()
+        val out = ArrayList<FilterItem>(); for ((i, x) in leaves.withIndex()) { if (i and 1023 == 0 && stop()) return out; if (SheetFilters.full(x).lowercase().contains(k) || x.date != null && numeric(x.date).any { it.startsWith(k) || it.endsWith(k) && k.length >= 4 }) out.add(x) }
+        return out
+    }
+    private fun numeric(d: FilterDate) = listOf("${d.day}/${d.month}/${d.year}", String.format(Locale.ROOT, "%02d/%02d/%04d", d.day, d.month, d.year))
+    /** Tampilkan hasil [find]; semuanya tercentang dulu seperti di Excel. */
+    fun show(q: String, l: List<FilterItem>) { query = q.trim(); hits = if (searching) l else emptyList(); hitOn.clear(); hitOn.addAll(hits) }
+
+    private fun chosen(): Set<FilterItem> = if (!searching) on else if (add) on + hitOn else hitOn
+    val none get() = chosen().isEmpty()
+    /** Banyaknya baris yang akan tampak. */
+    fun count(): Int = chosen().sumOf { it.count }
+    fun marked(): Int = if (searching) hitOn.size else on.size
+    fun total(): Int = if (searching) hits.size else leaves.size
+    fun rule(): FilterRule.Values? = SheetFilters.rule(items, chosen())
+}
+
+/** Syarat yang sedang disusun di lembar saringan, dan aturannya. */
+class FilterDraft(val kind: Int) {
+    enum class Op { HAS, NOT, HEAD, TAIL, EQ, NE, GT, GE, LT, LE }
+    companion object {
+        const val TOP = "top"; const val BOTTOM = "bottom"; const val BLANK = "blank"; const val FILLED = "filled"; const val ABOVE = "aboveAverage"; const val BELOW = "belowAverage"
+
+        fun label(op: Op, kind: Int): String = when (op) {
+            Op.HAS -> "Berisi"; Op.NOT -> "Tidak berisi"; Op.HEAD -> "Diawali"; Op.TAIL -> "Diakhiri"
+            Op.EQ -> if (kind == SheetFilters.DATE) "Tepat pada" else "Sama dengan"; Op.NE -> "Bukan"
+            Op.GT -> if (kind == SheetFilters.DATE) "Sesudah" else "Lebih dari"; Op.GE -> if (kind == SheetFilters.DATE) "Mulai" else "Paling sedikit"
+            Op.LT -> if (kind == SheetFilters.DATE) "Sebelum" else "Kurang dari"; Op.LE -> if (kind == SheetFilters.DATE) "Sampai" else "Paling banyak"
+        }
+
+        /** Susun kembali dari aturan yang sedang berlaku. */
+        fun of(kind: Int, rule: FilterRule?): FilterDraft {
+            val d = FilterDraft(kind)
+            when (rule) {
+                is FilterRule.Top -> { d.quick = if (rule.top) TOP else BOTTOM; d.n = rule.n; d.percent = rule.percent }
+                is FilterRule.Dynamic -> d.quick = rule.type
+                is FilterRule.Custom -> {
+                    if (rule.b == null && rule.a.value.isBlank()) d.quick = if (rule.a.op == FilterCond.EQ) BLANK else FILLED
+                    else { read(rule.a).let { (o, v) -> d.a = o; d.av = v }; rule.b?.let { q -> read(q).let { (o, v) -> d.b = o; d.bv = v } }; d.and = rule.and }
+                }
+                else -> {}
+            }
+            return d
+        }
+        private fun read(c: FilterCond): Pair<Op, String> {
+            val v = c.value; val l = v.length > 1 && v.startsWith("*"); val r = v.length > 1 && v.endsWith("*")
+            return when (c.op) {
+                FilterCond.EQ -> if (l && r) Op.HAS to v.trim('*') else if (r) Op.HEAD to v.dropLast(1) else if (l) Op.TAIL to v.drop(1) else Op.EQ to v
+                FilterCond.NE -> if (l && r) Op.NOT to v.trim('*') else Op.NE to v
+                FilterCond.GT -> Op.GT to v; FilterCond.GE -> Op.GE to v; FilterCond.LT -> Op.LT to v; else -> Op.LE to v
+            }
+        }
+        private fun write(o: Op, v0: String): FilterCond { val v = v0.trim(); return when (o) {
+            Op.HAS -> FilterCond(FilterCond.EQ, "*$v*"); Op.NOT -> FilterCond(FilterCond.NE, "*$v*"); Op.HEAD -> FilterCond(FilterCond.EQ, "$v*"); Op.TAIL -> FilterCond(FilterCond.EQ, "*$v")
+            Op.EQ -> FilterCond(FilterCond.EQ, v); Op.NE -> FilterCond(FilterCond.NE, v); Op.GT -> FilterCond(FilterCond.GT, v); Op.GE -> FilterCond(FilterCond.GE, v); Op.LT -> FilterCond(FilterCond.LT, v); Op.LE -> FilterCond(FilterCond.LE, v)
+        } }
+    }
+
+    /** Pilihan siap pakai yang aktif; null = syarat sendiri ([a], [b]). */
+    var quick: String? = null
+    var n = 10; var percent = false
+    var a: Op = ops()[0]; var av = ""
+    var b: Op? = null; var bv = ""
+    var and = true
+
+    fun ops(): List<Op> = if (kind == SheetFilters.TEXT) listOf(Op.HAS, Op.NOT, Op.EQ, Op.NE, Op.HEAD, Op.TAIL) else listOf(Op.EQ, Op.NE, Op.GT, Op.GE, Op.LT, Op.LE)
+    /** Pilihan siap pakai untuk jenis kolom ini: (kunci, tulisan). */
+    fun quicks(): List<Pair<String, String>> = when (kind) {
+        SheetFilters.NUMBER -> listOf(TOP to "Teratas", BOTTOM to "Terbawah", ABOVE to "Di atas rata-rata", BELOW to "Di bawah rata-rata")
+        SheetFilters.DATE -> SheetFilters.PERIODS
+        else -> emptyList()
+    } + listOf(BLANK to "Kosong", FILLED to "Tidak kosong")
+    /** "Antara": paling sedikit … dan paling banyak …. */
+    fun between() { quick = null; a = Op.GE; b = Op.LE; and = true }
+
+    /** null = belum lengkap. Isian yang tidak bisa dibaca sebagai tanggal/angka di kolomnya dianggap belum lengkap. */
+    fun rule(): FilterRule? = when (val q = quick) {
+        null -> if (!good(a, av)) null else if (b != null && bv.isNotBlank()) { if (good(b!!, bv)) FilterRule.Custom(write(a, av), write(b!!, bv), and) else null } else FilterRule.Custom(write(a, av))
+        TOP, BOTTOM -> if (n < 1) null else FilterRule.Top(q == TOP, percent, n.coerceAtMost(if (percent) 100 else 500))
+        BLANK -> FilterRule.Values(emptySet(), blank = true)
+        FILLED -> FilterRule.Custom(FilterCond(FilterCond.NE, " "))
+        else -> FilterRule.Dynamic(q)
+    }
+    fun good(op: Op, v: String): Boolean = v.isNotBlank() && (kind == SheetFilters.TEXT || op in listOf(Op.HAS, Op.NOT, Op.HEAD, Op.TAIL) || (if (kind == SheetFilters.DATE) CellEntry.serialOf(v) != null else SheetNumber.parse(v.trim()) != null) || v.any { it == '*' || it == '?' })
 }
 
 /** Bentuk saringan & bekuan di dalam berkas .xlsx. */

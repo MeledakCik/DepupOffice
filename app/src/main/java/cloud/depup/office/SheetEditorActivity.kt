@@ -44,6 +44,8 @@ class SheetEditorActivity : AppCompatActivity() {
     companion object {
         private val NUMERIC = Regex("^[+\\-0-9.,]+$")
         const val EXTRA_URI = "uri"
+        /** Mulai sebanyak ini barisnya, menyaring & mengurutkan dihitung di latar. */
+        private const val MANY = 4_000
         const val EXTRA_TEMPLATE = "template"
         const val TEMPLATE_INVOICE = "invoice"
         const val TEMPLATE_PRESENSI = "presensi"
@@ -51,6 +53,7 @@ class SheetEditorActivity : AppCompatActivity() {
         /** Buka dari draf pemulihan [SheetDrafts] (id draf). */
         const val EXTRA_DRAFT = "draft"
         private const val STATE_DRAFT = "depup.sheetDraftId"
+        private const val FORMULA_HINT = "Ketik teks, angka, atau rumus (=SUM…)"
 
         /** Warna bawaan templat (tetap, tidak ikut tema — sama di layar, Excel, Word, PDF). */
         private const val HEAD_FILL = 0xFFE7E6E6.toInt()
@@ -78,6 +81,8 @@ class SheetEditorActivity : AppCompatActivity() {
     private var origin: XlsxBook.Book? = null
     private val engine = BookEngine({ sheets }, { currentCurrency }, { origin?.names.orEmpty() }, { origin?.date1904 == true }, { origin?.defs.orEmpty() })
     private val shown = HashMap<Long, String>()
+    /** Jenis isi sel yang tampak: 0 kosong, 1 teks, 2 angka, 3 benar/salah atau galat. */
+    private val kinds = HashMap<Long, Int>()
 
     /** Gambar, grafik, dan bentuk dari berkas aslinya; null = buku kerja tanpa objek. */
     private var art: SheetArt? = null
@@ -106,16 +111,20 @@ class SheetEditorActivity : AppCompatActivity() {
     // ================= TAMPILAN =================
 
     private lateinit var sheetTitleEt: EditText
-    private lateinit var formulaEt: EditText
+    private lateinit var formulaEt: GlassEdit
     private lateinit var activeCellPill: TextView
     private lateinit var gridBox: LinearLayout
+    /** Kisi beserta kontrol zoom-nya; bergantian dengan halaman dokumen. */
+    private lateinit var sheetPane: View
     private lateinit var grid: SheetGridView
     private lateinit var docView: SheetDocView
     private lateinit var docLoading: TextView
     private lateinit var contentFrame: FrameLayout
     private lateinit var topBarV: View
     private lateinit var formulaBarV: View
-    private lateinit var ribbonV: LinearLayout
+    private lateinit var ribbonV: FrameLayout
+    private lateinit var ribbonIn: LinearLayout
+    private lateinit var panel: FormulaPanel
     private lateinit var toolsRow: LinearLayout
     private lateinit var toolsScroll: View
     private lateinit var modeSheetBtn: TextView
@@ -133,10 +142,12 @@ class SheetEditorActivity : AppCompatActivity() {
         var h = 17
         for (s in sheets) {
             h = h * 31 + s.name.hashCode()
-            h = h * 31 + s.cols
-            for (row in s.rows) {
-                h = h * 31 + row.size
-                for (c in row) { h = h * 31 + c.valStr.hashCode(); h = h * 31 + c.style.hashCode() }
+            // sel, baris, dan kolom kosong di ujung (sisa ketikan yang diurungkan) bukan perubahan
+            val last = s.rows.indexOfLast { row -> row.any { !it.isBlank } }
+            for (r in 0..last) {
+                val row = s.rows[r]; val n = row.indexOfLast { !it.isBlank } + 1
+                h = h * 31 + n
+                for (k in 0 until n) { val c = row[k]; h = h * 31 + c.valStr.hashCode(); h = h * 31 + c.style.hashCode() }
             }
             h = h * 31 + s.colW.sizes.hashCode()
             h = h * 31 + s.rowH.sizes.hashCode()
@@ -145,6 +156,9 @@ class SheetEditorActivity : AppCompatActivity() {
             h = h * 31 + s.rowMap.hashCode()
             h = h * 31 + s.colMap.hashCode()
             h = h * 31 + s.objects.hashCode()
+            h = h * 31 + s.freeze.hashCode()
+            h = h * 31 + s.filters.hashCode()
+            h = h * 31 + s.rowH.veil.hashCode()
         }
         return h
     }
@@ -196,6 +210,8 @@ class SheetEditorActivity : AppCompatActivity() {
             arr.put(org.json.JSONObject().put("name", s.name).put("cols", s.cols).put("styles", styles).put("rows", rows)
                 .put("colW", cw).put("rowH", rh).put("merges", mg)
                 .put("units", SheetData.UNITS_VERSION).put("defW", s.colW.def.toDouble()).put("defH", s.rowH.def.toDouble())
+                .put("freeze", org.json.JSONArray().put(s.freeze.rows).put(s.freeze.cols).put(s.freeze.top).put(s.freeze.left))
+                .put("filters", org.json.JSONArray().also { a -> for (f in s.filters) a.put(f.encode()) }).put("veil", s.rowH.veilText())
                 .put("hidden", s.hidden).put("rowMap", s.rowMap.encode()).put("colMap", s.colMap.encode())
                 .put("from", if (from == null) null else org.json.JSONArray().put(from.index).put(from.name).put(from.rows).put(from.cols))
                 .put("objects", org.json.JSONArray().also { a -> for (o in moved) a.put(objectJson(o)) }))
@@ -264,12 +280,17 @@ class SheetEditorActivity : AppCompatActivity() {
             o.optJSONObject("rowH")?.let { m -> m.keys().forEach { k -> k.toIntOrNull()?.let { s.rowH.set(it, m.optDouble(k).toFloat() * kh) } } }
             o.optJSONArray("merges")?.let { m -> for (k in 0 until m.length()) m.getJSONArray(k).let { a -> s.merges.add(CellRange(a.getInt(0), a.getInt(1), a.getInt(2), a.getInt(3))) } }
             s.hidden = o.optBoolean("hidden")
+            o.optJSONArray("freeze")?.let { a -> s.freeze = Freeze(a.optInt(0), a.optInt(1), a.optInt(2), a.optInt(3)) }
+            o.optJSONArray("filters")?.let { a -> s.filters = (0 until a.length()).mapNotNull { SheetFilter.decode(a.optString(it)) } }
+            s.rowH.veilOf(o.optString("veil"))
             // jejak ke berkas asal; tabel, komentar, objek, dan format kosong dibaca lagi dari salinannya
             val from = o.optJSONArray("from"); val twin = from?.let { f -> book?.sheets?.firstOrNull { it.origin!!.index == f.optInt(0) } }
             if (from != null && twin != null) {
                 s.origin = SheetOrigin(from.optInt(0), from.optString(1), from.optInt(2), from.optInt(3))
                 s.rowMap = LineMap.decode(o.optString("rowMap")); s.colMap = LineMap.decode(o.optString("colMap"))
-                s.tables = twin.tables; s.notes = twin.notes; s.arrays = twin.arrays; s.blanks = twin.blanks
+                s.tables = twin.tables; s.notes = twin.notes; s.arrays = twin.arrays; s.blanks = twin.blanks; s.hadFilter = twin.hadFilter
+                // draf dari versi sebelum ada saringan & bekuan: pakai milik berkasnya bila letaknya belum bergeser
+                if (!o.has("filters") && s.rowMap.identity && s.colMap.identity) { s.freeze = twin.freeze; s.filters = twin.filters }
                 val moved = o.optJSONArray("objects")
                 val now = (0 until (moved?.length() ?: 0)).mapNotNull { k -> objectFrom(moved!!.getJSONArray(k), twin.objects) }
                 s.objects = twin.objects.map { t -> now.firstOrNull { it.part == t.part && it.index == t.index } ?: t }
@@ -321,6 +342,7 @@ class SheetEditorActivity : AppCompatActivity() {
         currentAutoSum = SheetSettings.autoSum(this)
 
         onBackPressedDispatcher.addCallback(this, PreviewBack(this) { if (docMode) setDocMode(false) else askClose() })
+        onBackPressedDispatcher.addCallback(this, typeBack)
         val sid = savedInstanceState?.getString(STATE_DRAFT)
         val want = sid ?: intent.getStringExtra(EXTRA_DRAFT)
         if (sid != null) draftId = sid
@@ -475,29 +497,29 @@ class SheetEditorActivity : AppCompatActivity() {
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(C.SURFACE2) }
         root.add(topBar(initialTitle).also { topBarV = it })
         root.add(formulaBar().also { formulaBarV = it })
-        root.add(ribbon().also { ribbonV = it })
+        ribbonIn = ribbon()
+        panel = FormulaPanel(this, panelHost).apply { visibility = View.GONE }
+        ribbonV = FrameLayout(this).apply { setBackgroundColor(C.SURFACE2); addView(ribbonIn, FrameLayout.LayoutParams(MATCH, WRAP)); addView(panel, FrameLayout.LayoutParams(MATCH, MATCH)) }
+        root.add(ribbonV)
+        // daftar fungsi dibaca di latar: siap sebelum rumus pertama diketik
+        if (!FxCatalog.ready) Thread({ try { FxCatalog.load(assets.open(FxCatalog.FILE).bufferedReader().use { it.readText() }) } catch (_: Throwable) {} }, "fx-catalog").start()
 
         contentFrame = FrameLayout(this)
         val pad = vbox().apply { setPadding(dp(10), dp(8), dp(10), dp(8)) }
         gridBox = vbox()
-        val cardGrid = FrameLayout(this).apply {
-            background = raised(C.SURFACE, 12, 2f)
-            setPadding(dp(2), dp(2), dp(2), dp(2))
-            clipToOutline = true
-            outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
-        }
         grid = SheetGridView(this, gridSource)
         @Suppress("ClickableViewAccessibility")
         grid.setOnTouchListener { _, e -> if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN) { dismissEditMenu(); noteCard?.hide() }; false }
-        cardGrid.addView(grid, FrameLayout.LayoutParams(MATCH, WRAP))
-        cardGrid.addView(zoomBar(), FrameLayout.LayoutParams(WRAP, WRAP, Gravity.BOTTOM or Gravity.END).apply {
-            bottomMargin = dp(60); marginEnd = dp(10)   // di atas kapsul ringkasan seleksi
-        })
+        val cardGrid = SheetCard(this, raised(C.SURFACE, 12, 2f), grid, dp(12).toFloat(), dp(2))
+        grid.onCard = { cardGrid.cut = it }
         // teks sistem diperbesar (aksesibilitas) → lembar mulai lebih besar juga
         grid.setZoom(resources.configuration.fontScale.coerceIn(1f, 2f))
         gridBox.add(cardGrid, w = MATCH, h = WRAP)
         pad.add(gridBox, w = MATCH, h = WRAP)
-        contentFrame.addView(pad, FrameLayout.LayoutParams(MATCH, MATCH))
+        // zoom melayang di sudut layar, bukan di sudut kartunya: tabel pendek atau yang sedang disaring tidak tertutup
+        val pane = FrameLayout(this).apply { addView(pad, FrameLayout.LayoutParams(MATCH, MATCH)); addView(zoomBar(), FrameLayout.LayoutParams(WRAP, WRAP, Gravity.BOTTOM or Gravity.END).apply { bottomMargin = dp(70); marginEnd = dp(22) }) }
+        sheetPane = pane
+        contentFrame.addView(pane, FrameLayout.LayoutParams(MATCH, MATCH))
         docView = SheetDocView(this).apply { visibility = View.GONE }
         contentFrame.addView(docView, FrameLayout.LayoutParams(MATCH, MATCH))
         docLoading = tv("Menyiapkan halaman…", 13f, C.TEXT, true).apply {
@@ -512,8 +534,9 @@ class SheetEditorActivity : AppCompatActivity() {
         statusTv = tv("", 12f, C.TEXT, true).apply {
             background = shape(C.SURFACE, 100, C.LINE, 1)
             elevation = dp(4).toFloat()
-            setPadding(dp(14), dp(7), dp(14), dp(7))
-            maxLines = 1
+            setPadding(dp(16), dp(7), dp(16), dp(7))
+            maxLines = 2
+            gravity = Gravity.CENTER
             ellipsize = android.text.TextUtils.TruncateAt.END
             visibility = View.GONE
         }
@@ -564,6 +587,7 @@ class SheetEditorActivity : AppCompatActivity() {
             ribbonV.visibility = if (docMode) View.GONE else View.VISIBLE
         }
         toolsScroll.visibility = if (land && imeShown) View.GONE else View.VISIBLE
+        panel.compact = land && imeShown
     }
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
@@ -678,16 +702,19 @@ class SheetEditorActivity : AppCompatActivity() {
             setOnClickListener { showGoTo() }
         }
         cap.add(activeCellPill, w = WRAP)
-        val fxBtn = tv("fx", 14f, C.ACCENT, true).apply {
+        val fxBtn = tv("fx", 14f, C.INFO_TEXT, true).apply {
             setPadding(dp(8), dp(4), dp(8), dp(4))
             background = shape(C.BLUE_BG, 100)
             isClickable = true
             isFocusable = true
-            contentDescription = "Asisten rumus"
-            setOnClickListener { showFormulaAssistantSheet() }
+            contentDescription = "Semua fungsi rumus"
+            setOnClickListener { showFunctions() }
         }
         cap.add(fxBtn, w = WRAP, side = 4)
-        formulaEt = field("Ketik teks, angka, atau rumus (=SUM…)", multi = false).apply {
+        formulaEt = GlassEdit(this).apply {
+            hint = FORMULA_HINT
+            setHintTextColor(C.MUTED)
+            minHeight = dp(48)
             textSize = 13f
             typeface = Fonts.body(this@SheetEditorActivity)
             setTextColor(C.TEXT)
@@ -704,32 +731,39 @@ class SheetEditorActivity : AppCompatActivity() {
             setOnEditorActionListener { _, action, ev ->
                 val enterKey = ev != null && ev.keyCode == android.view.KeyEvent.KEYCODE_ENTER && ev.action == android.view.KeyEvent.ACTION_DOWN
                 if (action == EditorInfo.IME_ACTION_NEXT || action == EditorInfo.IME_ACTION_DONE || enterKey) {
-                    commitTyping()
-                    val r = selRange().bottom + 1
-                    while (sh.rows.size <= r) sh.rows.add(mutableListOf())
-                    grid.structureChanged()
-                    selectCell(r, activeCol, true)
+                    if (confirmTyping()) stepDown()
                     true
                 } else false
             }
             addTextChangedListener(object : android.text.TextWatcher {
-                override fun afterTextChanged(s: android.text.Editable?) {
-                    if (updatingFormula) return
-                    val r = activeRow; val c = activeCol
-                    if (r < 0 || c < 0) return
-                    beginTyping()
-                    while (sh.rows.size <= r) sh.rows.add(mutableListOf())
-                    sh.type(r, c, s?.toString().orEmpty())
-                    if (c >= sh.cols) sh.cols = c + 1
-                    refreshCells()
-                }
+                override fun afterTextChanged(s: android.text.Editable?) { if (!updatingFormula) { beginTyping().text = s?.toString().orEmpty(); typed() } }
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) { if (!pickingNow) pickLen = -1 }
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) { if (!pickingNow) { pickLen = -1; pickAt = null } }
             })
+            onSel = { if (!updatingFormula && !pickingNow) { if (pickLen >= 0 && selectionStart != pickStart + pickLen) endPick(); showHint() } }
+            setOnKeyListener { _, code, e ->
+                val down = e.action == android.view.KeyEvent.ACTION_DOWN
+                when {
+                    code == android.view.KeyEvent.KEYCODE_ESCAPE && typing != null -> { if (down) cancelTyping(); true }
+                    code == android.view.KeyEvent.KEYCODE_F4 && typing != null -> { if (down) panelHost.key("$"); true }
+                    else -> false
+                }
+            }
         }
         cap.add(formulaEt, w = 0, weight = 1f, side = 2)
+        // selama mengetik: batal dan simpan
+        fun round(icon: Int, desc: String, fg: Int, bg: Int, go: () -> Unit) = icon(icon, fg, 18).apply { scaleType = android.widget.ImageView.ScaleType.CENTER; background = rippleBg(100, bg); contentDescription = desc; tooltipText = desc; isClickable = true; visibility = View.GONE; setOnClickListener { go() }; springPress(0.85f) }
+        cancelBtn = round(R.drawable.ic_close, "Batalkan ketikan", C.MUTED, C.SURFACE2) { cancelTyping() }
+        okBtn = round(R.drawable.ic_check, "Simpan ketikan", C.ON_TEAL, C.TEAL) { if (confirmTyping()) hideKeyboard() }
+        cap.addView(cancelBtn, LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(6) })
+        cap.addView(okBtn, LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(3) })
         return bar
     }
+
+    private lateinit var cancelBtn: View
+    private lateinit var okBtn: View
+
+    private fun hideKeyboard() { (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(formulaEt.windowToken, 0); formulaEt.clearFocus() }
 
     // ================= PITA ALAT (RIBBON) =================
     // Senada dengan editor Word: tab = kontrol segmen kapsul dengan pil yang meluncur; tab Beranda = tombol ikon di
@@ -1002,11 +1036,15 @@ class SheetEditorActivity : AppCompatActivity() {
                 tool("Hapus kolom", R.drawable.ic_minus) { deleteCols() }
                 sep()
                 tool("Σ AutoSum") { autoSum() }
-                tool("fx Rumus") { showFormulaAssistantSheet() }
+                tool("Rumus", R.drawable.ic_fx, "Semua fungsi rumus") { showFunctions() }
             }
             2 -> {
-                tool("Urutkan A→Z") { sortSelection(true) }
-                tool("Urutkan Z→A") { sortSelection(false) }
+                tool("Saring", R.drawable.ic_filter, "Pasang atau lepas tombol saring", key = "filter") { toggleFilter() }
+                tool("Hapus saringan", R.drawable.ic_filter_off, "Tampilkan lagi semua baris yang tersaring", key = "unfilter") { clearFilters() }
+                tool("Terapkan ulang", R.drawable.ic_refresh, "Saring ulang setelah isinya berubah", key = "refilter") { reapplyFilters() }
+                sep()
+                tool("Urutkan A→Z", R.drawable.ic_sort_up) { sortSelection(true) }
+                tool("Urutkan Z→A", R.drawable.ic_sort_down) { sortSelection(false) }
                 sep()
                 tool("Isi ke bawah", R.drawable.ic_down) { fill(true) }
                 tool("Isi ke kanan", R.drawable.ic_next) { fill(false) }
@@ -1015,6 +1053,8 @@ class SheetEditorActivity : AppCompatActivity() {
                 tool("Pergi ke sel") { showGoTo() }
             }
             else -> {
+                tool("Bekukan", R.drawable.ic_freeze, "Baris dan kolom yang tetap terlihat saat digulir", key = "freeze") { showFreeze() }
+                sep()
                 tool("Lebar kolom…") { askSize(true) }
                 tool("Tinggi baris…") { askSize(false) }
                 tool("Pas otomatis") { autoFitSelection() }
@@ -1065,6 +1105,9 @@ class SheetEditorActivity : AppCompatActivity() {
         mark("al", st.align == HAlign.LEFT); mark("ac", st.align == HAlign.CENTER); mark("ar", st.align == HAlign.RIGHT)
         mark("wrap", st.wrap)
         mark("merge", sh.mergeAt(activeRow, activeCol) != null)
+        mark("filter", sh.filters.any { it.table == null } || SheetFilters.at(sh, activeRow, activeCol) != null)
+        mark("freeze", !sh.freeze.none)
+        val busy = sh.filters.any { it.active }; for (k in listOf("unfilter", "refilter")) toggles[k]?.let { t -> val a = if (busy) 1f else 0.4f; if (t.alpha != a) t.animate().alpha(a).setDuration(Motion.FAST).start() }
         toggles["size"]?.text = sizeLabel()
         fillSwatch?.background = shape(if (st.fill != 0) st.fill else C.LINE, 100)
         colorSwatch?.background = shape(if (st.color != 0) st.color else C.TEXT, 100)
@@ -1090,7 +1133,6 @@ class SheetEditorActivity : AppCompatActivity() {
         (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(formulaEt.windowToken, 0)
         formulaEt.clearFocus()
         paintMode(true)
-        val sheetPane = gridBox.parent as View
         val job = ++docJob
         if (!on) {
             docLoading.animate().cancel(); docLoading.visibility = View.GONE
@@ -1196,7 +1238,8 @@ class SheetEditorActivity : AppCompatActivity() {
     // ================= NILAI & TAMPILAN SEL =================
 
     /** Isi berubah: semua nilai terhitung dibuang. */
-    private fun invalidateValues() { engine.clear(); shown.clear(); art?.stale() }
+    private fun invalidateValues() { engine.clear(); forgetShown(); art?.stale() }
+    private fun forgetShown() { shown.clear(); kinds.clear() }
 
     private fun key(r: Int, c: Int): Long = (r.toLong() shl 32) or (c.toLong() and 0xFFFFFFFFL)
 
@@ -1208,6 +1251,7 @@ class SheetEditorActivity : AppCompatActivity() {
     private val gridSource = object : SheetGridView.Source {
         override fun sheet() = sh
         override fun text(r: Int, c: Int): String {
+            typing?.let { if (it.r == r && it.c == c && it.s === sh) return it.text }
             val k = key(r, c)
             shown[k]?.let { return it }
             val t = display(sh, r, c)
@@ -1215,19 +1259,35 @@ class SheetEditorActivity : AppCompatActivity() {
             return t
         }
         override fun align(r: Int, c: Int): Int {
+            if (isTyping(r, c)) return HAlign.LEFT
             val a = sh.cell(r, c)?.style?.align ?: HAlign.AUTO
             if (a != HAlign.AUTO) return a
-            if (sh.cell(r, c)?.valStr.isNullOrEmpty()) return HAlign.LEFT
-            return when (valueOf(sh, r, c)) { is Double -> HAlign.RIGHT; is Boolean, is FormulaEngine.FErr -> HAlign.CENTER; else -> HAlign.LEFT }
+            return when (kindOf(r, c)) { 2 -> HAlign.RIGHT; 3 -> HAlign.CENTER; else -> HAlign.LEFT }
         }
-        override fun numeric(r: Int, c: Int) = sh.cell(r, c)?.valStr?.isNotEmpty() == true && valueOf(sh, r, c) is Double
-        override fun selection() = selRange()
-        override fun activeRow() = activeRow
-        override fun activeCol() = activeCol
+        override fun numeric(r: Int, c: Int) = kindOf(r, c) == 2 && !isTyping(r, c)
+        override fun selection() = if (away) NOWHERE else selRange()
+        override fun activeRow() = if (away) -1 else activeRow
+        override fun activeCol() = if (away) -1 else activeCol
         override fun gridlines() = currentGridlines
         override fun select(kind: Int, ar: Int, ac: Int, r: Int, c: Int, phase: Int, menu: Boolean) = onGridSelect(kind, ar, ac, r, c, phase, menu)
-        override fun doubleTap(r: Int, c: Int) { selectCell(r, c, false); startEditing() }
+        override fun doubleTap(r: Int, c: Int) { if (picking()) onGridSelect(SheetGridView.KIND_CELLS, r, c, r, c, SheetGridView.PHASE_END, false) else { selectCell(r, c, false); startEditing() } }
         override fun resized(col: Boolean, index: Int, from: Float, sizeDp: Float, done: Boolean) = onResized(col, index, from, sizeDp, done)
+        override fun filters(): List<SheetGridView.Heads> {
+            val s = sh; if (headsOf !== s || headsFor !== s.filters || headsRows != s.rows.size) { headsOf = s; headsFor = s.filters; headsRows = s.rows.size; heads = if (s.filters.isEmpty()) emptyList() else SheetGridView.heads(s) }
+            return heads
+        }
+        override fun filterTap(r: Int, c: Int) = openFilter(r, c)
+        override fun filterHint(r: Int, c: Int): String = SheetFilters.buttonAt(sh, r, c)?.let { (f, k) -> "Saring ${display(sh, r, c).ifBlank { "kolom " + CellRange.colName(c) }}" + (f.rules[k]?.let { ", sedang disaring: ${SheetFilters.describe(it)}" } ?: "") } ?: "Saring"
+        override fun refs() = if (typing != null) marks else spillMark
+        override fun knobs() = typing == null
+    }
+    private var headsOf: SheetData? = null; private var headsFor: List<SheetFilter>? = null; private var headsRows = 0
+    private var heads: List<SheetGridView.Heads> = emptyList()
+    private val NOWHERE = CellRange(-1, -1, -1, -1)
+
+    private fun isTyping(r: Int, c: Int) = typing?.let { it.r == r && it.c == c && it.s === sh } == true
+    private fun kindOf(r: Int, c: Int): Int = kinds.getOrPut(key(r, c)) {
+        if (sh.cell(r, c)?.valStr.isNullOrEmpty() && engine.spillAt(sh, r, c) == null) 0 else when (valueOf(sh, r, c)) { null -> 0; is Double -> 2; is Boolean, is FormulaEngine.FErr -> 3; else -> 1 }
     }
 
     // ================= SELEKSI =================
@@ -1274,35 +1334,43 @@ class SheetEditorActivity : AppCompatActivity() {
     }
 
     // --- menyisipkan rujukan saat mengetik rumus ---
+    // Rujukan yang baru dipilih tetap "hidup": ketukan berikutnya menggantinya dan bulatannya bisa ditarik, sampai ada yang diketik.
     private var pickStart = -1
     private var pickLen = -1
+    /** Sel yang dipilih (bukan baris/kolom utuh), untuk bulatannya. */
+    private var pickAt: CellRange? = null
     private var pickingNow = false
+    private fun endPick() { pickLen = -1; if (pickAt != null) { pickAt = null; inkRefs(typing); grid.invalidate() } }
 
+    /** Kursor berada di tempat yang menunggu sebuah rujukan ("=", "=SUM(", "=A1+"). */
     private fun picking(): Boolean {
-        if (!formulaEt.hasFocus()) return false
-        val t = formulaEt.text
-        if (!t.startsWith("=")) return false
+        val t = typing?.text ?: return false
+        if (!t.startsWith("=") || !formulaEt.hasFocus()) return false
         if (pickLen >= 0) return true
-        val at = formulaEt.selectionStart
-        if (at <= 0) return false
-        return t[at - 1] in "=(+-*/^,;:&<>"
+        var at = formulaEt.selectionStart.coerceAtMost(t.length); while (at > 0 && t[at - 1] == ' ') at--
+        return at > 0 && t[at - 1] in "=(+-*/^,;:&<>" && !FxScan.of(t, at).inText
     }
 
     private fun onGridSelect(kind: Int, ar: Int, ac: Int, r: Int, c: Int, phase: Int, menu: Boolean) {
-        if (kind == SheetGridView.KIND_CELLS && picking()) {
-            // mengetik rumus: ketuk / seret sel = sisipkan rujukannya (A1 atau A1:B5)
-            val ref = CellRange(ar, ac, r, c).norm().ref()
+        if (kind != SheetGridView.KIND_ALL && picking()) {
+            // mengetik rumus: ketuk / seret sel, baris, atau kolom = sisipkan rujukannya (A1, A1:B5, 2:9, A:C)
+            val g = CellRange(ar, ac, r, c).norm()
+            val ref = (if (away) FormulaRefs.prefix(sh.name) else "") + when (kind) { SheetGridView.KIND_COLS -> CellRange.colName(g.left) + ":" + CellRange.colName(g.right); SheetGridView.KIND_ROWS -> "${g.top + 1}:${g.bottom + 1}"; else -> (sh.mergeAt(g.top, g.left)?.takeIf { it.top == g.top && it.left == g.left && it.bottom == g.bottom && it.right == g.right }?.let { CellRange(it.top, it.left, it.top, it.left) } ?: g).ref() }
             val t = formulaEt.text
             if (pickLen < 0) { pickStart = formulaEt.selectionStart.coerceIn(0, t.length); pickLen = 0 }
             val end = (pickStart + pickLen).coerceAtMost(t.length)
+            pickLen = ref.length; pickAt = if (kind == SheetGridView.KIND_CELLS) g else null
             pickingNow = true
-            t.replace(pickStart, end, ref)
-            pickingNow = false
-            pickLen = ref.length
+            if (t.substring(pickStart, end) != ref) t.replace(pickStart, end, ref)
             formulaEt.setSelection((pickStart + pickLen).coerceAtMost(formulaEt.text.length))
-            if (phase == SheetGridView.PHASE_END) pickLen = -1
+            pickingNow = false
+            showHint()
             return
         }
+        // sel yang sedang diketik diketuk lagi: tetap mengetik
+        if (typing != null && !away && kind == SheetGridView.KIND_CELLS && ar == r && ac == c && ar == activeRow && ac == activeCol) return
+        // ketukan di lembar lain saat rumusnya tidak menunggu rujukan: selesai mengetik, kembali ke lembar asalnya
+        if (away) { if (phase == SheetGridView.PHASE_END) commitTyping(); return }
         val wasSingleSame = selRange().isSingle && activeRow == ar && activeCol == ac && ar == r && ac == c
         when (kind) {
             SheetGridView.KIND_COLS -> { setActive(0, ac); selR = (sh.rows.size - 1).coerceAtLeast(0); selC = c }
@@ -1327,17 +1395,23 @@ class SheetEditorActivity : AppCompatActivity() {
     }
 
     private fun syncFormulaBar() {
-        if (!::formulaEt.isInitialized) return
+        if (!::formulaEt.isInitialized || typing != null) return
         val raw = CellEntry.edit(sh.cell(activeRow, activeCol), dateBase())      // tanggal tampil "25/12/2026", bukan 46381
+        val spill = engine.spillAt(sh, activeRow, activeCol)
         updatingFormula = true
         formulaEt.setText(raw)
         formulaEt.setSelection(formulaEt.text.length)
+        formulaEt.hint = if (raw.isEmpty() && spill != null) "Hasil rumus di ${CellRange.a1(spill.top, spill.left)}" else FORMULA_HINT
         updatingFormula = false
+        spillMark = if (spill == null) emptyList() else listOf(SheetGridView.RefMark(spill, 0xFF15703A.toInt()))
         pickLen = -1
         val sel = selRange()
         val oneCell = sel.isSingle || sh.mergeAt(activeRow, activeCol)?.let { it.top == sel.top && it.left == sel.left && it.bottom == sel.bottom && it.right == sel.right } == true
         activeCellPill.morphText(if (oneCell) CellRange.a1(activeRow, activeCol) else "${sel.rows}B × ${sel.cols}K")
     }
+
+    /** Luberan rumus yang memuat sel aktif, disorot lembut. */
+    private var spillMark: List<SheetGridView.RefMark> = emptyList()
 
     private fun startEditing() {
         formulaEt.requestFocus()
@@ -1350,15 +1424,14 @@ class SheetEditorActivity : AppCompatActivity() {
         if (!::statusTv.isInitialized) return
         val s = selClamped()
         val oneMerged = s != null && sh.mergeAt(s.top, s.left)?.let { it.top == s.top && it.left == s.left && it.bottom == s.bottom && it.right == s.right } == true
-        if (docMode || s == null) { showStatus(null); return }
-        if (s.isSingle || oneMerged) { showStatus(cellHint(s.top, s.left)); return }
+        if (docMode || s == null || typing != null) { showStatus(null); return }
+        if (s.isSingle || oneMerged) { showStatus(cellHint(s.top, s.left) ?: tallyText()); return }
         val cells = s.rows.toLong() * s.cols
         if (cells > 400_000) { showStatus("${s.ref()} · ${nf0.format(cells)} sel"); return }
         var sum = 0.0; var n = 0; var filled = 0
-        for (r in s.top..s.bottom) {
-            val row = sh.rows.getOrNull(r) ?: continue
-            for (c in s.left..minOf(s.right, row.size - 1)) {
-                if (row[c].valStr.isEmpty()) continue
+        eachRow(sh, s) { r ->
+            for (c in s.left..s.right) {
+                if (kindOf(r, c) == 0) continue
                 filled++
                 val v = valueOf(sh, r, c)
                 if (v is Double) { sum += v; n++ }
@@ -1368,18 +1441,29 @@ class SheetEditorActivity : AppCompatActivity() {
             else "Hitung $filled")
     }
 
+    /** "34 dari 240 baris" selama lembar ini disaring; null = tidak ada yang disaring. */
+    private fun tallyText(): String? {
+        if (sh.filters.none { it.active }) return null
+        val f = SheetFilters.at(sh, activeRow, activeCol)?.takeIf { it.active } ?: sh.filters.first { it.active }
+        val (n, all) = SheetFilters.tally(sh, f); return "${nf0.format(n)} dari ${nf0.format(all)} baris"
+    }
+
+    /** Operasi pada seleksi hanya mengenai baris yang tampak di saringan, seperti di Excel. */
+    private inline fun eachRow(s: SheetData, rg: CellRange, f: (Int) -> Unit) { val v = s.rowH.veil; for (r in rg.top..rg.bottom) if (v == null || !v.get(r)) f(r) }
+    private fun veiled(s: SheetData, rg: CellRange): Boolean { val v = s.rowH.veil ?: return false; val k = v.nextSetBit(rg.top); return k in rg.top..rg.bottom }
+
     /** Penjelasan singkat untuk sel yang hasilnya tidak dihitung di sini; null = sel biasa. */
     private fun cellHint(r: Int, c: Int): String? {
-        val cell = sh.cell(r, c) ?: return null
-        if (cell.valStr.length < 2 || cell.valStr[0] != '=') return null
-        val k = cell.kept
-        if (k?.kind == FxKeep.TEXT) return null
+        val cell = sh.cell(r, c)
+        if (cell == null || cell.valStr.isEmpty()) return engine.spillAt(sh, r, c)?.let { "Bagian dari hasil rumus di ${CellRange.a1(it.top, it.left)}" }
+        if (cell.valStr.length < 2 || cell.valStr[0] != '=' || cell.kept?.kind == FxKeep.TEXT) return null
         val v = valueOf(sh, r, c)
         return when {
             v === FormulaEngine.LATER -> "Dihitung saat dibuka di Excel"
-            k != null -> "Hasil dari Excel · dihitung ulang saat dibuka di Excel"
-            v === FormulaEngine.ERROR && !formulaEt.hasFocus() -> "Rumus belum lengkap, disimpan sebagai teks"
-            else -> null
+            engine.of(sh).isBorrowed(r, c) || cell.kept != null && cell.kept?.kind != FxKeep.FORMULA -> "Hasil dari Excel · dihitung ulang saat dibuka di Excel"
+            v === FormulaEngine.ERROR -> (FxHint.problem(cell.valStr, origin?.names.orEmpty()) ?: "Rumus belum lengkap") + " · disimpan sebagai teks"
+            v is FormulaEngine.FErr -> "$v · " + (if (v == FormulaEngine.NAME) FxHint.unknown(cell.valStr, origin?.names.orEmpty()) else null).let { it ?: FxHint.error(v) }
+            else -> engine.spillAt(sh, r, c)?.let { "Hasilnya mengisi ${it.ref()}" }
         }
     }
 
@@ -1410,14 +1494,32 @@ class SheetEditorActivity : AppCompatActivity() {
     private fun renderGrid() {
         invalidateValues()
         if (!::grid.isInitialized) return
+        grow(sh); keepSelection()
+        grid.structureChanged()
+        landed()
+        grid.ensureVisible(activeRow, activeCol, animate = false)
+    }
+    /** Seleksi tetap di dalam lembar, dan tidak tertinggal di baris yang tersaring. */
+    private fun keepSelection() {
         activeRow = activeRow.coerceIn(0, (sh.rows.size - 1).coerceAtLeast(0))
         activeCol = activeCol.coerceIn(0, (sh.cols - 1).coerceAtLeast(0))
         selR = selR.coerceIn(0, (sh.rows.size - 1).coerceAtLeast(0))
         selC = selC.coerceIn(0, (sh.cols - 1).coerceAtLeast(0))
-        grid.structureChanged()
-        grid.layer?.refresh()
-        grid.ensureVisible(activeRow, activeCol, animate = false)
-        syncFormulaBar(); refreshRibbon(); updateStatus()
+        if (sh.rowH.veil?.get(activeRow) != true) return
+        val n = sh.rowH.next(activeRow, sh.rows.size); val to = if (n < sh.rows.size) n else (activeRow downTo 0).firstOrNull { sh.rowH.size(it) > 0f } ?: activeRow
+        if (selR == activeRow) selR = to; activeRow = to
+    }
+    private fun landed() { grid.layer?.refresh(); syncFormulaBar(); refreshRibbon(); updateStatus() }
+
+    /** Arah gerak baris/kolom untuk satu perubahan: nomor baru → nomor lama (lihat [SheetGridView.flow]). */
+    private class Flow(val rows: Boolean, val source: ((Int) -> Int)? = null, val strips: Boolean = false)
+
+    /** Jalankan [change] pada lembar [s] lalu tampilkan; dengan [flow] baris atau kolomnya mengalir ke tempat barunya. */
+    private fun moving(s: SheetData, flow: Flow?, change: () -> Unit) {
+        val i = sheets.indexOf(s); if (i >= 0 && i != cur) { cur = i; updateSheetBar(); forgetShown(); grid.structureChanged() }
+        if (flow == null || docMode) { change(); renderGrid(); return }
+        grid.flow(flow.rows, flow.source, flow.strips) { change(); invalidateValues(); grow(s); keepSelection() }
+        landed()
     }
 
     /** Isi atau gaya sel berubah: hitung ulang nilai & gambar ulang. */
@@ -1464,12 +1566,12 @@ class SheetEditorActivity : AppCompatActivity() {
         put(was)
         val moved = kotlin.math.abs(was.box(s).let { it[2] - it[0] } - now.box(s).let { it[2] - it[0] }) < 1 && kotlin.math.abs(was.box(s).let { it[3] - it[1] } - now.box(s).let { it[3] - it[1] }) < 1
         commitTyping()
-        val before = StructState(s, false)
-        put(now); val e = now.box(s); val lastR = s.rowH.indexAt(e[3]); val lastC = s.colW.indexAt(e[2])
-        if (lastC >= s.cols) s.cols = lastC + 1
-        while (s.rows.size <= lastR) s.rows.add(mutableListOf())
-        val after = StructState(s, false)
-        undo.push(UndoStack.Edit((if (moved) "Pindahkan " else "Ubah ukuran ") + objectWord(was), { before.apply(s); afterObject(s, key); grid.layer?.glide(now) }, { after.apply(s); afterObject(s, key); grid.layer?.glide(was) }))
+        // yang dicatat hanya objeknya dan ukuran lembarnya; isi selnya tidak ikut berubah
+        fun size(list: List<SheetObject>, rows: Int, cols: Int) { s.objects = list; s.cols = cols; while (s.rows.size > rows) s.rows.removeAt(s.rows.size - 1); while (s.rows.size < rows) s.rows.add(mutableListOf()) }
+        val list0 = s.objects; val h0 = s.rows.size; val w0 = s.cols
+        put(now); val e = now.box(s); size(s.objects, maxOf(h0, s.rowH.indexAt(e[3]) + 1), maxOf(w0, s.colW.indexAt(e[2]) + 1))
+        val list1 = s.objects; val h1 = s.rows.size; val w1 = s.cols
+        undo.push(UndoStack.Edit((if (moved) "Pindahkan " else "Ubah ukuran ") + objectWord(was), { size(list0, h0, w0); afterObject(s, key); grid.layer?.glide(now) }, { size(list1, h1, w1); afterObject(s, key); grid.layer?.glide(was) }))
         grid.structureChanged()
     }
 
@@ -1571,27 +1673,176 @@ class SheetEditorActivity : AppCompatActivity() {
 
     // ================= URUNGKAN / ULANGI =================
 
-    private var typing: SheetData? = null
-    private var typingR = 0
-    private var typingC = 0
-    private var typingBefore: SheetCell? = null
+    /**
+     * Sel yang sedang diketik. Isinya baru masuk ke lembar saat ketikan selesai: mengetik tidak menghitung ulang apa pun, bisa
+     * dibatalkan, dan rumus yang belum utuh tidak sempat merusak hasil rumus lain.
+     */
+    private class Typing(val s: SheetData, val r: Int, val c: Int, val was: String) { var text = was }
+    private var typing: Typing? = null
+    /** Lembar lain sedang dibuka untuk memilih rujukan rumus. */
+    private val away get() = typing?.let { it.s !== sh } == true
 
-    private fun beginTyping() {
-        if (typing != null && (typing !== sh || typingR != activeRow || typingC != activeCol)) commitTyping()
-        if (typing == null) { typing = sh; typingR = activeRow; typingC = activeCol; typingBefore = sh.cell(activeRow, activeCol)?.copy() }
+    private fun beginTyping(): Typing = typing ?: Typing(sh, activeRow, activeCol, CellEntry.edit(sh.cell(activeRow, activeCol), dateBase())).also { typing = it; warned = null; typeBack.isEnabled = true; typeKeys(true) }
+
+    /** Isi bilah rumus berubah: selnya menampilkan ketikan itu, rujukannya diwarnai, petunjuk & hasil sementara menyusul. */
+    private fun typed() {
+        val t = typing ?: return; val fx = t.text.startsWith("=")
+        inkRefs(t); showPanel(fx)
+        if (fx) { if (!pickingNow && !putting) showHint(); formulaEt.removeCallbacks(peek); formulaEt.postDelayed(peek, (90L + peekMs * 5).coerceAtMost(1200L)) }
+        grid.invalidate()
+    }
+
+    private fun showHint() { if (panelOn) typing?.let { panel.update(it.text, formulaEt.selectionStart.coerceAtLeast(0), pickAt) } }
+
+    private class RefInk(c: Int) : android.text.style.ForegroundColorSpan(c)
+    private var marks: List<SheetGridView.RefMark> = emptyList()
+
+    /** Rujukan yang sama berwarna sama di bilah rumus dan di lembarnya. */
+    private fun inkRefs(t: Typing?) {
+        val e = formulaEt.text; for (x in e.getSpans(0, e.length, RefInk::class.java)) e.removeSpan(x)
+        marks = emptyList(); if (t == null || !t.text.startsWith("=")) return
+        val scan = FxScan.of(t.text); val ids = HashMap<String, Int>(); val out = ArrayList<SheetGridView.RefMark>()
+        class Item(val from: Int, val to: Int, val s: SheetData?, val at: CellRange)
+        val all = ArrayList<Item>()
+        for (r in scan.refs) all.add(Item(r.from, r.to, if (r.sheet == null) t.s else sheets.firstOrNull { it.name.equals(r.sheet, true) }, r.at))
+        for (w in scan.words) engine.area(t.s, w.text, t.r, t.c)?.let { (s, g) -> all.add(Item(w.from, w.to, s, g)) }
+        for (x in all.sortedBy { it.from }) {
+            val i = ids.getOrPut("${sheets.indexOf(x.s)}!${x.at.top},${x.at.left},${x.at.bottom},${x.at.right}") { ids.size }
+            e.setSpan(RefInk(RefColors.text(i)), x.from.coerceAtMost(e.length), x.to.coerceAtMost(e.length), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            if (x.s === sh) out.add(SheetGridView.RefMark(x.at, RefColors.cell(i), pickAt != null && x.from == pickStart))
+        }
+        marks = out
+    }
+
+    // --- panel rumus menggantikan pita alat selama rumus diketik ---
+    private var panelOn = false
+    private fun showPanel(on: Boolean) {
+        if (panelOn == on) return
+        panelOn = on; if (on) panel.reset()
+        val a = if (on) ribbonIn else panel; val b = if (on) panel else ribbonIn; val gone = if (on) View.INVISIBLE else View.GONE       // pita alat tetap memegang tingginya
+        a.animate().cancel(); b.animate().cancel()
+        if (!Motion.on() || !ribbonV.isShown) { a.visibility = gone; a.alpha = 1f; a.translationY = 0f; b.visibility = View.VISIBLE; b.alpha = 1f; b.translationY = 0f; return }
+        val d = dp(10).toFloat()
+        a.animate().alpha(0f).translationY(if (on) -d else d).setDuration(Motion.FAST).setInterpolator(Motion.STANDARD).withEndAction { a.visibility = gone; a.alpha = 1f; a.translationY = 0f }.start()
+        b.visibility = View.VISIBLE; b.alpha = 0f; b.translationY = if (on) d else -d
+        b.animate().alpha(1f).translationY(0f).setDuration(Motion.MED).setInterpolator(Motion.ENTER).withEndAction(null).start()
+    }
+    /** Tombol batal & simpan di ujung bilah rumus muncul berpegas selama mengetik. */
+    private fun typeKeys(on: Boolean) = listOf(cancelBtn, okBtn).forEachIndexed { i, v ->
+        v.animate().cancel()
+        if (on) { v.visibility = View.VISIBLE; v.alpha = 1f; v.scaleX = 1f; v.scaleY = 1f; v.boing(0.5f, i * 40L) }
+        else if (v.visibility == View.VISIBLE) { if (!Motion.on()) v.visibility = View.GONE else v.animate().scaleX(0.5f).scaleY(0.5f).alpha(0f).setDuration(110L).withEndAction { v.visibility = View.GONE; v.scaleX = 1f; v.scaleY = 1f; v.alpha = 1f }.start() }
+    }
+
+    /** Lama hitungan sementara terakhir (ms): rumus yang berat dihitung lebih jarang. */
+    private var peekMs = 0L
+    private val peek = Runnable { peekNow() }
+    private fun peekNow() {
+        val t = typing ?: return; if (!t.text.startsWith("=") || isFinishing) return
+        val f = FxEdit.close(t.text) ?: t.text
+        FxHint.unknown(f, origin?.names.orEmpty())?.let { panel.result(null, it, true, FxHint.fix(t.text, origin?.names.orEmpty())); return }
+        if (f.length < 2 || FxHint.problem(f, origin?.names.orEmpty()) != null) { panel.result(null, null, false); return }
+        val at = android.os.SystemClock.uptimeMillis()
+        val self = FxScan.of(f).refs.any { (it.sheet == null || it.sheet.equals(t.s.name, true)) && it.at.contains(t.r, t.c) }
+        val p = engine.peek(t.s, t.r, t.c, FxNames.neat(f), typedStyle(t.s, t.r, t.c, f) ?: t.s.cell(t.r, t.c)?.style ?: CellStyle.DEFAULT)
+        peekMs = android.os.SystemClock.uptimeMillis() - at
+        panel.result((if (p.rows * p.cols > 1) "${p.rows} × ${p.cols} sel: " else "= ") + p.text, p.error?.let { FxHint.error(it) } ?: if (self) "Rentangnya memuat sel ini sendiri" else null, false)
+    }
+
+    /** Format angka untuk rumus [f] di sel yang belum berformat (tanggal, mata uang, persen ikut sel yang dirujuk). */
+    private fun typedStyle(s: SheetData, r: Int, c: Int, f: String): CellStyle? {
+        val st = styleOf(s, r, c); if (st.numFmt != CellNumFmt.GENERAL || st.fmt.isNotEmpty()) return null
+        val x = FxFormat.guess(f) { n, rr, cc -> (if (n == null) s else sheets.firstOrNull { it.name.equals(n, true) })?.cell(rr, cc)?.takeIf { it.valStr.isNotEmpty() }?.style } ?: return null
+        return st.copy(numFmt = x.numFmt, fmt = x.fmt)
+    }
+    private fun styleOf(s: SheetData, r: Int, c: Int): CellStyle = s.cell(r, c)?.takeUnless { it.isBlank }?.style ?: s.hint(r, c)
+
+    /** Rumus yang salah dijelaskan dulu saat Enter / centang ditekan; ditekan sekali lagi = disimpan sebagai teks. */
+    private var warned: String? = null
+    private fun confirmTyping(): Boolean {
+        val t = typing ?: return true
+        if (t.text.length > 1 && t.text.startsWith("=") && warned != t.text) {
+            val bad = FxHint.problem(FxEdit.close(t.text) ?: t.text, origin?.names.orEmpty())
+            if (bad != null) { warned = t.text; formulaEt.removeCallbacks(peek); panel.result(null, bad, true, FxHint.fix(t.text, origin?.names.orEmpty())); (formulaEt.parent as View).shake(6); return false }
+        }
+        commitTyping(); return true
+    }
+
+    /** Kembali saat mengetik = selesai mengetik, bukan meninggalkan lembarnya. */
+    private val typeBack = object : androidx.activity.OnBackPressedCallback(false) { override fun handleOnBackPressed() { confirmTyping() } }
+
+    private fun endTyping() { typeBack.isEnabled = false; formulaEt.removeCallbacks(peek); inkRefs(null); showPanel(false); typeKeys(false); pickLen = -1; pickAt = null }
+
+    private fun cancelTyping() {
+        val t = typing ?: return
+        typing = null; endTyping(); comeBack(t); syncFormulaBar(); grid.invalidate(); updateStatus(); hideKeyboard()
+    }
+    /** Kembali ke lembar tempat rumusnya diketik. */
+    private fun comeBack(t: Typing) {
+        val i = sheets.indexOf(t.s); if (i < 0 || i == cur) return
+        val dir = if (i > cur) 1 else -1; cur = i; forgetShown(); grid.structureChanged(); grid.layer?.refresh(); updateSheetBar(true); grid.ensureVisible(activeRow, activeCol, animate = false); gridBox.cascadeIn(dyDp = 0, dxDp = 22 * dir)
     }
 
     /** Ketikan pada satu sel = satu langkah Urungkan. */
     private fun commitTyping() {
-        val s = typing ?: return
-        typing = null
-        val r = typingR; val c = typingC
-        val before = typingBefore
-        if ((before?.valStr ?: "") == (s.cell(r, c)?.valStr ?: "")) return
-        if (settle(s, r, c)) { refreshCells(); if (s === sh && activeRow == r && activeCol == c) syncFormulaBar() }
+        val t = typing ?: return
+        typing = null; endTyping(); comeBack(t)
+        val s = t.s; val r = t.r; val c = t.c
+        if (t.text == t.was) { syncFormulaBar(); grid.invalidate(); updateStatus(); return }
+        val before = s.cell(r, c)?.copy(); val rows = s.rows.size; val cols = s.cols
+        var text = t.text; val fx = text.length > 1 && text[0] == '='
+        if (fx) { FxEdit.close(text)?.let { text = FxNames.neat(it) } }
+        val cell = s.type(r, c, text); if (c >= s.cols) s.cols = c + 1
+        if (fx) typedStyle(s, r, c, text)?.let { cell.style = it } else settle(s, r, c)
         val after = s.cell(r, c)?.copy()
-        if ((before?.valStr ?: "") == (after?.valStr ?: "") && (before?.style ?: CellStyle.DEFAULT) == (after?.style ?: CellStyle.DEFAULT)) return    // tanggal yang sama diketik ulang
-        undo.push(UndoStack.Edit("Ketik", { putCell(s, r, c, before); afterEdit(s) }, { putCell(s, r, c, after); afterEdit(s) }))
+        if ((before?.valStr ?: "") != (after?.valStr ?: "") || (before?.style ?: CellStyle.DEFAULT) != (after?.style ?: CellStyle.DEFAULT)) {     // tanggal yang sama diketik ulang = tidak ada perubahan
+            undo.push(UndoStack.Edit("Ketik", { putCell(s, r, c, before); shrink(s, rows, cols); afterEdit(s) }, { putCell(s, r, c, after); if (c >= s.cols) s.cols = c + 1; invalidateValues(); grow(s); afterEdit(s) }))
+        }
+        invalidateValues()
+        if (grow(s) || s.rows.size != rows || s.cols != cols) grid.structureChanged() else grid.invalidate()
+        syncFormulaBar(); refreshRibbon(); updateStatus()
+    }
+
+    /** Baris & kolom kosong yang ditambahkan ketikan yang diurungkan ikut hilang. */
+    private fun shrink(s: SheetData, rows: Int, cols: Int) {
+        while (s.rows.size > rows && s.rows.last().all { it.isBlank }) s.rows.removeAt(s.rows.size - 1)
+        if (s.cols > cols && s.rows.none { row -> (cols until row.size).any { !row[it].isBlank } }) s.cols = cols
+    }
+
+    /** Hasil yang meluber melewati tepi lembar tetap terlihat: lembarnya bertambah. */
+    private fun grow(s: SheetData): Boolean {
+        var more = false
+        for (g in engine.of(s).spills()) { while (s.rows.size <= minOf(g.bottom, 200_000)) { s.rows.add(mutableListOf()); more = true }; if (g.right >= s.cols) { s.cols = g.right + 1; more = true } }
+        return more
+    }
+
+    /** Enter: turun ke baris tampak berikutnya. */
+    private fun stepDown() {
+        val r = sh.rowH.next(selRange().bottom + 1, sh.rows.size)
+        while (sh.rows.size <= r) sh.rows.add(mutableListOf())
+        grid.structureChanged()
+        selectCell(r, activeCol, true)
+    }
+
+    private var putting = false
+    private val panelHost = object : FormulaPanel.Host {
+        // petunjuk menunggu kursornya di tempat yang benar
+        private fun put(t: FxEdit.Text) { putting = true; formulaEt.setText(t.text); putting = false; formulaEt.setSelection(t.caret.coerceAtMost(formulaEt.text.length)); showHint() }
+        private val caret get() = formulaEt.selectionStart.coerceAtLeast(0)
+        override fun fix(x: FxHint.Fix) { val t = typing?.text ?: return; val at = formulaEt.selectionStart; if (x.to <= t.length) put(FxEdit.Text(t.replaceRange(x.from, x.to, x.name), if (at >= x.to) at + x.name.length - (x.to - x.from) else at.coerceAtMost(x.from + x.name.length))) }
+        override fun insertFunction(name: String) { SheetSettings.addRecentFx(this@SheetEditorActivity, name); put(FxEdit.insert(typing?.text ?: "=", caret, name)) }
+        override fun insertWord(word: String) { put(FxEdit.replace(typing?.text ?: "=", caret, word)) }
+        override fun key(k: String) {
+            val f = typing?.text ?: return
+            when (k) {
+                "$" -> FxEdit.lock(f, caret)?.let { put(it) } ?: formulaEt.text.insert(caret, k)
+                "←" -> formulaEt.setSelection((caret - 1).coerceAtLeast(0)); "→" -> formulaEt.setSelection((caret + 1).coerceAtMost(f.length))
+                else -> { val a = caret; val b = formulaEt.selectionEnd.coerceAtLeast(a); formulaEt.text.replace(a, b, k) }
+            }
+        }
+        override fun catalog() = showFunctions()
+        override fun words(prefix: String): List<Pair<String, String>> = origin?.titles.orEmpty().filter { it.startsWith(prefix, true) }.take(4).map { it to "rentang bernama" } +
+            sheets.flatMap { s -> s.liveTables().map { it.t.name to "tabel di ${s.name}" } }.filter { it.first.startsWith(prefix, true) }.take(4)
     }
 
     /** Ketikan selesai: "Rp 15.000", "12%", dan "25/12/2026" menjadi angka berformat seperti di Excel ([CellEntry]). */
@@ -1662,36 +1913,46 @@ class SheetEditorActivity : AppCompatActivity() {
     }
 
     /** Keadaan struktur lembar (untuk sisip/hapus baris & kolom, ukuran, gabungan). */
-    private class StructState(s: SheetData, private val deep: Boolean) {
-        private val rows: List<MutableList<SheetCell>> = if (deep) s.rows.map { ArrayList(it) } else ArrayList(s.rows)
+    private class StructState(s: SheetData, deep: Boolean) {
+        // objek barisnya tetap yang sama: langkah sebelum dan sesudahnya memegang objek itu juga
+        private val rows: List<MutableList<SheetCell>> = ArrayList(s.rows)
+        private val cells: List<List<SheetCell>>? = if (deep) s.rows.map { ArrayList(it) } else null
         private val cols = s.cols
         private val colW = java.util.TreeMap(s.colW.sizes)
         private val rowH = java.util.TreeMap(s.rowH.sizes)
         private val merges = ArrayList(s.merges)
         private val rowMap = s.rowMap; private val colMap = s.colMap; private val objects = s.objects
+        private val freeze = s.freeze; private val filters = s.filters; private val veil = s.rowH.veil
         fun apply(s: SheetData) {
-            s.rows.clear()
-            if (deep) rows.forEach { s.rows.add(ArrayList(it)) } else s.rows.addAll(rows)
+            s.rows.clear(); s.rows.addAll(rows)
+            cells?.forEachIndexed { i, c -> rows[i].clear(); rows[i].addAll(c) }
             s.cols = cols
             s.colW.sizes.clear(); s.colW.sizes.putAll(colW); s.colW.touch()
             s.rowH.sizes.clear(); s.rowH.sizes.putAll(rowH); s.rowH.touch()
             s.merges.clear(); s.merges.addAll(merges)
             s.rowMap = rowMap; s.colMap = colMap; s.objects = objects
+            s.freeze = freeze; s.filters = filters; s.rowH.veil = veil
         }
     }
 
-    /** Perubahan struktur dengan satu langkah Urungkan. [block] mengembalikan rumus yang ditulis ulang (di semua sheet). */
-    private fun structural(label: String, deep: Boolean, s: SheetData = sh, block: () -> List<SheetOps.FormulaChange>) {
+    /**
+     * Perubahan struktur dengan satu langkah Urungkan. [block] mengembalikan rumus yang ditulis ulang (di semua sheet).
+     * [go] / [back] = gerak baris atau kolomnya saat dikerjakan / diurungkan.
+     */
+    private fun structural(label: String, deep: Boolean, s: SheetData = sh, go: Flow? = null, back: Flow? = null, block: () -> List<SheetOps.FormulaChange>) {
         commitTyping()
-        val before = StructState(s, deep)
-        val fx = block()
-        val after = StructState(s, deep)
-        undo.push(UndoStack.Edit(label, {
-            before.apply(s); fx.forEach { it.undo() }; afterEdit(s)
-        }, {
-            after.apply(s); fx.forEach { it.redo() }; afterEdit(s)
+        var before = StructState(s, deep); var fx: List<SheetOps.FormulaChange> = emptyList(); val h = s.rows.size; val w = s.cols
+        val run = {
+            val rules = s.filters.sumOf { it.rules.size }
+            fx = block()
+            // kolom atau judul yang disaring ikut terhapus: baris yang disembunyikannya muncul lagi
+            if (s.filters.sumOf { it.rules.size } < rules) { engine.clear(); SheetFilters.apply(s, engine) }
+        }
+        moving(s, go) { run() }
+        // diulangi = dikerjakan lagi, bukan memasang keadaan lama: sel yang dibuat lagi oleh langkah sebelumnya objeknya sudah lain
+        undo.push(UndoStack.Edit(label, { moving(s, back) { before.apply(s); fx.asReversed().forEach { it.undo() } } }, {
+            moving(s, go) { while (s.rows.size < h) s.rows.add(mutableListOf()); if (s.cols < w) s.cols = w; before = StructState(s, deep); run() }
         }))
-        renderGrid()
     }
 
     // ================= FORMAT =================
@@ -1700,10 +1961,7 @@ class SheetEditorActivity : AppCompatActivity() {
     private fun applyStyle(label: String, f: (CellStyle) -> CellStyle) {
         val rg = selClamped() ?: return
         editRegion(label, rg) {
-            for (r in rg.top..rg.bottom) for (c in rg.left..rg.right) {
-                val st = f(styleAt(r, c))
-                sh.ensure(r, c).style = st
-            }
+            eachRow(sh, rg) { r -> for (c in rg.left..rg.right) sh.ensure(r, c).style = f(styleAt(r, c)) }
         }
         grid.pulseActive(0.9f)
     }
@@ -1732,7 +1990,7 @@ class SheetEditorActivity : AppCompatActivity() {
     private fun fitRowsOfSelection() {
         val rg = selClamped() ?: return
         if (rg.rows > 500) return
-        for (r in rg.top..rg.bottom) {
+        eachRow(sh, rg) { r ->
             val fit = grid.fitRow(r)
             if (fit > sh.rowH.size(r) || (sh.rowH.sizes.containsKey(r) && fit < sh.rowH.size(r))) sh.rowH.set(r, fit)
         }
@@ -1751,7 +2009,7 @@ class SheetEditorActivity : AppCompatActivity() {
     private fun clearContents() {
         val rg = selClamped() ?: return
         editRegion("Hapus isi", rg) {
-            for (r in rg.top..rg.bottom) { val row = sh.rows[r]; for (c in rg.left..minOf(rg.right, row.size - 1)) row[c].valStr = "" }
+            eachRow(sh, rg) { r -> val row = sh.rows[r]; for (c in rg.left..minOf(rg.right, row.size - 1)) row[c].valStr = "" }
         }
     }
 
@@ -1796,28 +2054,35 @@ class SheetEditorActivity : AppCompatActivity() {
     private fun insertRows(at: Int, n: Int) {
         val count = n.coerceIn(1, 10_000)
         val pos = at.coerceIn(0, sh.rows.size)
-        structural(if (count == 1) "Sisipkan baris" else "Sisipkan $count baris", false) { SheetOps.insertRows(sheets, sh, pos, count) }
+        structural(if (count == 1) "Sisipkan baris" else "Sisipkan $count baris", false, go = added(true, pos, count), back = Flow(true, { if (it < pos) it else it + count })) { SheetOps.insertRows(sheets, sh, pos, count) }
         selectCell(pos, activeCol)
     }
 
+    /** Gerak saat [n] baris/kolom baru membuka di [at]. */
+    private fun added(rows: Boolean, at: Int, n: Int) = Flow(rows, { if (it < at) it else if (it < at + n) -1 - at else it - n })
+
     private fun deleteRows() {
         val rg = selClamped() ?: return
-        if (rg.rows >= sh.rows.size) { toast("Minimal harus ada 1 baris"); return }
-        structural(if (rg.rows == 1) "Hapus baris" else "Hapus ${rg.rows} baris", false) { SheetOps.deleteRows(sheets, sh, rg.top, rg.rows) }
+        // baris yang tersaring tidak ikut terhapus: yang tampak dihapus sekelompok demi sekelompok dari bawah
+        val runs = ArrayList<IntArray>(); eachRow(sh, rg) { r -> if (runs.isNotEmpty() && runs.last()[1] == r - 1) runs.last()[1] = r else runs.add(intArrayOf(r, r)) }
+        val n = runs.sumOf { it[1] - it[0] + 1 }; if (n == 0) return
+        if (n >= sh.rows.size) { toast("Minimal harus ada 1 baris"); return }
+        val m = runs.asReversed().fold(LineMap.IDENTITY) { k, x -> k.delete(x[0], x[1] - x[0] + 1) }
+        structural(if (n == 1) "Hapus baris" else "Hapus $n baris", false, go = Flow(true, { m.toOld(it) }), back = Flow(true, { k -> m.toNew(k).let { if (it >= 0) it else -1 - m.atOrAfter(k) } })) { runs.asReversed().flatMap { SheetOps.deleteRows(sheets, sh, it[0], it[1] - it[0] + 1) } }
         selectCell(rg.top.coerceAtMost(sh.rows.size - 1), activeCol)
     }
 
     private fun insertCols(at: Int, n: Int) {
         val count = n.coerceIn(1, 1000)
         val pos = at.coerceIn(0, sh.cols)
-        structural(if (count == 1) "Sisipkan kolom" else "Sisipkan $count kolom", true) { SheetOps.insertCols(sheets, sh, pos, count) }
+        structural(if (count == 1) "Sisipkan kolom" else "Sisipkan $count kolom", true, go = added(false, pos, count), back = Flow(false, { if (it < pos) it else it + count })) { SheetOps.insertCols(sheets, sh, pos, count) }
         selectCell(activeRow, pos)
     }
 
     private fun deleteCols() {
         val rg = selClamped() ?: return
         if (rg.cols >= sh.cols) { toast("Minimal harus ada 1 kolom"); return }
-        structural(if (rg.cols == 1) "Hapus kolom" else "Hapus ${rg.cols} kolom", true) { SheetOps.deleteCols(sheets, sh, rg.left, rg.cols) }
+        structural(if (rg.cols == 1) "Hapus kolom" else "Hapus ${rg.cols} kolom", true, go = Flow(false, { if (it < rg.left) it else it + rg.cols }), back = added(false, rg.left, rg.cols)) { SheetOps.deleteCols(sheets, sh, rg.left, rg.cols) }
         selectCell(activeRow, rg.left.coerceAtMost(sh.cols - 1))
     }
 
@@ -1855,7 +2120,7 @@ class SheetEditorActivity : AppCompatActivity() {
             .setPositiveButton("Terapkan") { _, _ ->
                 val v = et.text.toString().replace(',', '.').toFloatOrNull() ?: return@setPositiveButton
                 val dpV = (if (col) SheetUnits.ofChars(v) else SheetUnits.ofPt(v)).coerceIn(0f, if (col) 800f else 400f)
-                structural(if (col) "Lebar kolom" else "Tinggi baris", false) {
+                structural(if (col) "Lebar kolom" else "Tinggi baris", false, go = Flow(!col), back = Flow(!col)) {
                     for (i in (if (col) rg.left..rg.right else rg.top..rg.bottom)) axis.set(i, dpV)
                     emptyList()
                 }
@@ -1864,9 +2129,9 @@ class SheetEditorActivity : AppCompatActivity() {
 
     private fun autoFitSelection() {
         val rg = selClamped() ?: return
-        structural("Pas otomatis", false) {
+        structural("Pas otomatis", false, go = Flow(false), back = Flow(false)) {
             if (rg.cols <= 200) for (c in rg.left..rg.right) sh.colW.set(c, grid.fitColumn(c))
-            if (rg.rows <= 500) for (r in rg.top..rg.bottom) sh.rowH.set(r, grid.fitRow(r))
+            if (rg.rows <= 500) eachRow(sh, rg) { r -> sh.rowH.set(r, grid.fitRow(r)) }
             emptyList()
         }
     }
@@ -1874,67 +2139,167 @@ class SheetEditorActivity : AppCompatActivity() {
     private fun hide(col: Boolean) {
         val rg = selClamped() ?: return
         if (col && rg.cols >= sh.cols || !col && rg.rows >= sh.rows.size) { toast("Tidak bisa menyembunyikan semuanya"); return }
-        structural(if (col) "Sembunyikan kolom" else "Sembunyikan baris", false) {
-            for (i in (if (col) rg.left..rg.right else rg.top..rg.bottom)) (if (col) sh.colW else sh.rowH).set(i, 0f)
+        structural(if (col) "Sembunyikan kolom" else "Sembunyikan baris", false, go = Flow(!col), back = Flow(!col)) {
+            if (col) for (c in rg.left..rg.right) sh.colW.set(c, 0f) else eachRow(sh, rg) { r -> sh.rowH.set(r, 0f) }
             emptyList()
         }
         toast(if (col) "Kolom disembunyikan. Tampilkan lagi lewat Tampilan → Tampilkan semua." else "Baris disembunyikan. Tampilkan lagi lewat Tampilan → Tampilkan semua.")
     }
 
-    private fun unhide() {
-        val hidden = sh.colW.sizes.count { it.value <= 0f } + sh.rowH.sizes.count { it.value <= 0f }
-        if (hidden == 0) { toast("Tidak ada kolom/baris tersembunyi"); return }
-        structural("Tampilkan semua", false) {
-            sh.colW.sizes.entries.removeAll { it.value <= 0f }; sh.colW.touch()
-            sh.rowH.sizes.entries.removeAll { it.value <= 0f }; sh.rowH.touch()
+    /** Tampilkan lagi yang disembunyikan sendiri: di dalam [rg], atau di seluruh lembar. Yang tersaring tetap tersaring. */
+    private fun unhide(rg: CellRange? = null) {
+        fun has(a: Axis, from: Int, to: Int) = a.sizes.any { it.value <= 0f && it.key in from..to }
+        val cols = if (rg == null) has(sh.colW, 0, Int.MAX_VALUE) else has(sh.colW, rg.left, rg.right); val rows = if (rg == null) has(sh.rowH, 0, Int.MAX_VALUE) else has(sh.rowH, rg.top, rg.bottom)
+        if (!cols && !rows) { toast(if (sh.rowH.veil != null) "Baris lain disembunyikan saringan. Buka tab Data, lalu Hapus saringan." else "Tidak ada kolom/baris tersembunyi"); return }
+        structural(if (rg == null) "Tampilkan semua" else "Tampilkan", false, go = Flow(rows), back = Flow(rows)) {
+            if (cols) { sh.colW.sizes.entries.removeAll { it.value <= 0f && (rg == null || it.key in rg.left..rg.right) }; sh.colW.touch() }
+            if (rows) { sh.rowH.sizes.entries.removeAll { it.value <= 0f && (rg == null || it.key in rg.top..rg.bottom) }; sh.rowH.touch() }
             emptyList()
         }
     }
 
+    // ================= BEKUKAN =================
+
+    private fun showFreeze() { commitTyping(); SheetFreezeUi.show(this, sh.freeze, activeRow, activeCol) { setFreeze(it) } }
+
+    private fun setFreeze(f: Freeze) {
+        commitTyping()
+        val s = sh; val was = s.freeze; if (f == was) return
+        fun put(x: Freeze) { val i = sheets.indexOf(s); if (i >= 0 && i != cur) { cur = i; updateSheetBar(); renderGrid() }; s.freeze = x; grid.freezeChanged(); refreshRibbon() }
+        put(f)
+        undo.push(UndoStack.Edit(if (f.none) "Lepas bekuan" else "Bekukan", { put(was) }, { put(f) }))
+        val less = listOfNotNull(if (grid.heldRows() < f.rows) "${grid.heldRows()} dari ${f.rows} baris" else null, if (grid.heldCols() < f.cols) "${grid.heldCols()} dari ${f.cols} kolom" else null)
+        toast(if (f.none) "Bekuan dilepas" else if (less.isNotEmpty()) "Layar ini hanya muat menahan ${less.joinToString(" dan ")}. Di Excel semuanya tetap ditahan."
+            else listOfNotNull(if (f.rows > 0) "${f.rows} baris" else null, if (f.cols > 0) "${f.cols} kolom" else null).joinToString(" dan ") + " sekarang tetap terlihat saat digulir")
+    }
+
+    // ================= SARING =================
+
+    private fun freshEngine() = BookEngine({ sheets }, { currentCurrency }, { origin?.names.orEmpty() }, { origin?.date1904 == true }, { origin?.defs.orEmpty() })
+
+    /** Lembar besar dihitung di latar dengan mesinnya sendiri (layar menahan sentuhan, penandanya baru tampil bila lama); yang kecil langsung. */
+    private fun <T> compute(rows: Int, say: String, job: (BookEngine) -> T, done: (T) -> Unit) {
+        if (rows < MANY) done(job(engine)) else work(say, { job(freshEngine()) }) { r -> r.onSuccess(done).onFailure { fail(it) } }
+    }
+
+    /** Ganti saringan lembar [s] dengan satu langkah Urungkan; baris yang tersaring menutup, yang kembali membuka. */
+    private fun refilter(label: String, s: SheetData, now: List<SheetFilter>, then: () -> Unit = {}) {
+        commitTyping()
+        compute(now.sumOf { f -> if (f.active) SheetFilters.range(s, f)?.rows ?: 0 else 0 }, "Menyaring…", { SheetFilters.veil(s, it, now) }) { v1 ->
+            val f0 = s.filters; val v0 = s.rowH.veil
+            moving(s, Flow(true)) { s.filters = now; s.rowH.veil = v1 }
+            undo.push(UndoStack.Edit(label, { moving(s, Flow(true)) { s.filters = f0; s.rowH.veil = v0 } }, { moving(s, Flow(true)) { s.filters = now; s.rowH.veil = v1 } }))
+            then()
+        }
+    }
+
+    /** Pasang tombol saring di judul data (atau tabel) tempat sel aktif berada; sudah ada = dilepas dan semua barisnya tampil lagi. */
+    private fun toggleFilter() {
+        commitTyping()
+        val s = sh; val t = s.tableAt(activeRow, activeCol)
+        val now = if (t != null) s.filters.firstOrNull { it.table == t.t.name } else s.filters.firstOrNull { it.table == null }
+        if (now != null) { refilter("Lepas saringan", s, s.filters - now); return }
+        val f = if (t != null) { if (t.t.header == 0) { toast("Tabel ini tidak punya baris judul"); return }; SheetFilter(t.at, table = t.t.name) } else newFilter() ?: return
+        refilter("Saring", s, s.filters + f) {
+            SheetFilters.range(s, f)?.let { g -> grid.ensureVisible(g.top, activeCol.coerceIn(g.left, g.right)) }
+            toast("Ketuk tombol di judul kolom untuk memilih yang ditampilkan")
+        }
+    }
+
+    /** Saringan baru untuk seleksi, atau untuk data yang menyambung di sekitar sel aktif; null = tidak ada datanya (pengguna sudah diberi tahu). */
+    private fun newFilter(): SheetFilter? {
+        val s = sh; val sel = selClamped() ?: return null
+        var g = if (sel.rows > 1 && !(sel.cols == 1 && sel.rows < 3)) sel else SheetFilters.region(s, activeRow, activeCol)
+        g = g?.let { q ->
+            // baris kosong di tepi seleksi (mis. sekolom penuh) tidak ikut
+            val full = { r: Int -> (q.left..q.right).any { s.cell(r, it)?.valStr?.isNotEmpty() == true } }
+            var a = q.top; var b = q.bottom; while (b > a && !full(b)) b--; while (a < b && !full(a)) a++
+            if (b > a) CellRange(a, q.left, b, q.right) else null
+        }
+        if (g == null) { toast("Pilih sel di dalam data yang ingin disaring, dengan judul di baris pertamanya"); return null }
+        if (s.liveTables().any { it.at.intersects(g) }) { toast("Bagian itu menyentuh Tabel Excel. Pilih sel di dalam tabelnya untuk menyaringnya."); return null }
+        return SheetFilter(g)
+    }
+
+    private fun openFilter(r: Int, c: Int) {
+        if (typing != null) { commitTyping(); return }
+        val s = sh; val (f, k) = SheetFilters.buttonAt(s, r, c) ?: return
+        dismissEditMenu(); noteCard?.hide(); hideKeyboard()
+        SheetFilterUi(this, s, SheetFilters.extended(s, f), k, display(s, r, c).ifBlank { "Kolom ${CellRange.colName(c)}" }, c, ::freshEngine,
+            { desc -> SheetFilters.range(s, SheetFilters.extended(s, f))?.let { sortRows(it, true, c, desc, f) } }, { rule -> setRule(s, f, k, rule) }).open()
+    }
+
+    private fun setRule(s: SheetData, f: SheetFilter, k: Int, rule: FilterRule?) {
+        val h = SheetFilters.extended(s, f).with(k, rule)
+        refilter(if (rule == null) "Hapus saringan" else "Saring", s, s.filters.map { if (it === f) h else it }) {
+            if (rule != null) SheetFilters.tally(s, h).let { (n, all) -> if (n == 0) toast("Tidak ada baris yang cocok. Ubah lewat tombol saring di judulnya.") else grid.announceForAccessibility("${nf0.format(n)} dari ${nf0.format(all)} baris tampil") }
+        }
+    }
+
+    /** Semua baris tampil lagi; tombol saringnya tetap ada. */
+    private fun clearFilters() {
+        if (sh.filters.none { it.active }) { toast("Tidak ada baris yang sedang disaring"); return }
+        refilter("Hapus saringan", sh, sh.filters.map { if (it.active) it.copy(rules = emptyMap()) else it })
+    }
+
+    /** Isi sudah berubah sejak disaring: hitung ulang mana yang tampil, termasuk baris baru di bawahnya. */
+    private fun reapplyFilters() {
+        if (sh.filters.none { it.active }) { toast("Tidak ada saringan yang aktif"); return }
+        val s = sh; val v = s.rowH.veil
+        refilter("Terapkan ulang saringan", s, s.filters.map { SheetFilters.extended(s, it) }) { toast(if (v == s.rowH.veil) "Saringan sudah sesuai dengan isinya" else "Saringan diterapkan ulang: ${tallyText()}") }
+    }
+
+    /** Tampilkan hanya baris yang isinya sama dengan sel aktif. */
+    private fun filterByCell() {
+        val s = sh; val r = activeRow; val c = activeCol
+        val f0 = SheetFilters.at(s, r, c); val f = f0 ?: (if (s.filters.any { it.table == null }) { toast("Sel ini di luar data yang disaring"); return } else newFilter() ?: return)
+        val g = SheetFilters.range(s, f) ?: return; if (c !in g.left..g.right || r !in g.top + 1..g.bottom) { toast("Pilih sel isi, bukan judulnya"); return }
+        val x = SheetFilters.itemOf(s, engine, r, c)
+        val h = f.with(c - g.left, SheetFilters.only(x)); val head = display(s, g.top, c).ifBlank { "kolom ${CellRange.colName(c)}" }
+        refilter("Saring", s, if (f0 == null) s.filters + h else s.filters.map { if (it === f0) h else it }) { toast("Menampilkan baris dengan $head: ${SheetFilters.full(x)}") }
+    }
+
     // ================= DATA =================
 
-    /** Urutkan baris dalam seleksi (atau seluruh tabel bila satu sel/kolom dipilih) menurut kolom sel aktif. */
+    /** Urutkan baris dalam seleksi, atau data di sekitar sel aktif bila satu sel/kolom dipilih, menurut kolom sel aktif. */
     private fun sortSelection(asc: Boolean) {
-        val sel = selClamped() ?: return
-        val whole = sel.cols == 1
-        var top = if (whole) 0 else sel.top
-        val bottom = if (whole) sh.rows.size - 1 else sel.bottom
-        val left = if (whole) 0 else sel.left
-        val right = if (whole) sh.cols - 1 else sel.right
-        // baris judul (semua sel berisi tebal) tidak ikut diurutkan
-        val first = sh.rows.getOrNull(top)
-        if (first != null && first.any { it.valStr.isNotEmpty() } && first.filter { it.valStr.isNotEmpty() }.all { it.isBold } && bottom > top) top++
-        if (bottom <= top) { toast("Tidak ada data untuk diurutkan"); return }
-        val col = activeCol.coerceIn(left, right)
-        val rg = CellRange(top, left, bottom, right)
-        val keys = (top..bottom).map { r -> r to valueOf(sh, r, col) }
-        val cmp = Comparator<Pair<Int, Any?>> { a, b ->
-            val x = a.second; val y = b.second
-            // kosong selalu di akhir
-            if (x == null || x == "") return@Comparator if (y == null || y == "") 0 else 1
-            if (y == null || y == "") return@Comparator -1
-            val rank = { v: Any -> when (v) { is Double -> 0; is String -> 1; is Boolean -> 2; else -> 3 } }
-            val ra = rank(x); val rb = rank(y)
-            val c = if (ra != rb) ra.compareTo(rb) else when (x) {
-                is Double -> x.compareTo(y as Double)
-                is String -> x.lowercase(Locale.ROOT).compareTo((y as String).lowercase(Locale.ROOT))
-                is Boolean -> x.compareTo(y as Boolean)
-                else -> 0
+        commitTyping()
+        val s = sh; val sel = selClamped() ?: return
+        val f = SheetFilters.at(s, activeRow, activeCol)
+        if (f != null && sel.cols == 1) { SheetFilters.range(s, SheetFilters.extended(s, f))?.let { sortRows(it, true, activeCol, !asc, f) }; return }
+        val g = if (sel.cols > 1 && sel.rows > 1) sel else SheetFilters.region(s, activeRow, activeCol)
+        if (g == null) { toast("Tidak ada data untuk diurutkan"); return }
+        sortRows(g, SheetFilters.headed(s, engine, g), activeCol.coerceIn(g.left, g.right), !asc, null)
+    }
+
+    /** Urutkan baris [g] menurut kolom [c]; [head] = baris pertamanya judul. Yang tersaring diam di tempatnya. */
+    private fun sortRows(g: CellRange, head: Boolean, c: Int, desc: Boolean, f: SheetFilter?) {
+        commitTyping()
+        val s = sh; val body = CellRange(if (head) g.top + 1 else g.top, g.left, g.bottom, g.right)
+        if (body.rows < 2) { toast("Tidak ada data untuk diurutkan"); return }
+        if (s.merges.any { it.intersects(body) }) { toast("Ada sel gabungan di datanya. Pisahkan dulu, lalu urutkan lagi."); return }
+        val name = if (head) display(s, g.top, c).ifBlank { "kolom ${CellRange.colName(c)}" } else "kolom ${CellRange.colName(c)}"
+        // urutannya, isi sebelumnya, dan isi barunya dihitung dulu; lembarnya sendiri baru disentuh sesudahnya
+        class Plan(val order: List<Pair<Int, Int>>, val rg: CellRange, val before: Snap, val after: Snap)
+        compute(body.rows, "Mengurutkan ${nf0.format(body.rows)} baris…", { en ->
+            val order = SheetFilters.order(s, en, CellRange(body.top - 1, g.left, g.bottom, g.right), c, desc).filter { it.first != it.second }
+            if (order.isEmpty()) null else {
+                val rg = CellRange(order.minOf { it.first }, g.left, order.maxOf { it.first }, g.right); val before = snapshot(s, rg); val cells = before.cells.copyOf()
+                for ((dst, src) in order) { val row = before.cells[src - rg.top]; cells[dst - rg.top] = Array(row.size) { k -> row[k]?.let { x -> SheetCell().also { it.copyOf(x, dst - src, 0, moved = true) } } } }
+                Plan(order, rg, before, Snap(rg.top, cells, before.rowCount, before.cols))
             }
-            if (asc) c else -c
-        }
-        val order = keys.sortedWith(cmp).map { it.first }
-        editRegion(if (asc) "Urutkan A→Z" else "Urutkan Z→A", rg) {
-            val copies = order.map { r -> (left..right).map { c -> sh.cell(r, c)?.copy() } }
-            copies.forEachIndexed { i, cells ->
-                val dst = top + i; val src = order[i]
-                cells.forEachIndexed { j, cell ->
-                    val c = left + j
-                    if (cell == null) sh.cell(dst, c)?.take(null) else sh.ensure(dst, c).copyOf(cell, dst - src, 0, moved = true)
-                }
+        }) { p ->
+            val f0 = s.filters; val f1 = if (f == null) f0 else f0.map { if (it === f) SheetFilters.extended(s, f).copy(sort = c - g.left to desc) else it }
+            if (p == null) {
+                if (f1 != f0) { s.filters = f1; undo.push(UndoStack.Edit("Urutkan", { s.filters = f0; afterEdit(s) }, { s.filters = f1; afterEdit(s) })) }
+                grid.invalidate(); toast("Sudah urut menurut $name"); return@compute
             }
+            val to = p.order.toMap(); val from = HashMap<Int, Int>(p.order.size * 2); for ((a, b) in p.order) from[b] = a
+            val go = Flow(true, { to[it] ?: it }, strips = true); val back = Flow(true, { from[it] ?: it }, strips = true)
+            moving(s, go) { restore(s, p.after, p.rg); s.filters = f1 }
+            undo.push(UndoStack.Edit(if (desc) "Urutkan Z→A" else "Urutkan A→Z", { moving(s, back) { restore(s, p.before, p.rg); s.filters = f0 } }, { moving(s, go) { restore(s, p.after, p.rg); s.filters = f1 } }))
+            toast("${if (desc) "Diurutkan Z ke A" else "Diurutkan A ke Z"} menurut $name")
         }
-        toast((if (asc) "Diurutkan A→Z" else "Diurutkan Z→A") + " menurut kolom ${CellRange.colName(col)}")
     }
 
     /** Isi ke bawah / kanan (Ctrl+D / Ctrl+R): baris/kolom pertama seleksi disalin, rumus ikut bergeser. */
@@ -1944,13 +2309,20 @@ class SheetEditorActivity : AppCompatActivity() {
             toast(if (down) "Pilih beberapa baris dulu (tekan lama lalu geser ke bawah)" else "Pilih beberapa kolom dulu (tekan lama lalu geser ke kanan)"); return
         }
         editRegion(if (down) "Isi ke bawah" else "Isi ke kanan", rg) {
-            for (r in rg.top..rg.bottom) for (c in rg.left..rg.right) {
-                val sr = if (down) rg.top else r; val sc = if (down) c else rg.left
-                if (r == sr && c == sc) continue
-                sh.ensure(r, c).copyOf(sh.cell(sr, sc), r - sr, c - sc)
+            var top = -1       // baris tampak pertama = sumbernya
+            eachRow(sh, rg) { r ->
+                if (top < 0) top = r
+                for (c in rg.left..rg.right) {
+                    val sr = if (down) top else r; val sc = if (down) c else rg.left
+                    if (r != sr || c != sc) sh.ensure(r, c).copyOf(sh.cell(sr, sc), r - sr, c - sc)
+                }
             }
         }
     }
+
+    /** Jumlah [ref]; di data yang sedang disaring memakai SUBTOTAL supaya hanya baris yang tampak yang dihitung, seperti di Excel. */
+    private fun total(ref: String, rg: CellRange, code: Int = 9): String = if (veiled(sh, rg)) "=SUBTOTAL($code,$ref)" else "=${SUBTOTALS[code]}($ref)"
+    private val SUBTOTALS = mapOf(9 to "SUM", 1 to "AVERAGE", 2 to "COUNT", 4 to "MAX", 5 to "MIN")
 
     private fun autoSum() {
         val sel = selClamped() ?: return
@@ -1961,7 +2333,8 @@ class SheetEditorActivity : AppCompatActivity() {
                 while (sh.rows.size <= target) sh.rows.add(mutableListOf())
                 for (c in sel.left..sel.right) {
                     val name = CellRange.colName(c)
-                    sh.type(target, c, "=SUM($name${sel.top + 1}:$name${sel.bottom + 1})").let { it.style = it.style.copy(bold = true) }
+                    val f = total("$name${sel.top + 1}:$name${sel.bottom + 1}", sel)
+                    sh.type(target, c, f).let { it.style = (typedStyle(sh, target, c, f) ?: it.style).copy(bold = true) }
                 }
             }
             selectCell(target, sel.left)
@@ -1973,35 +2346,50 @@ class SheetEditorActivity : AppCompatActivity() {
         if (top + 1 > activeRow - 1) { toast("Tidak ada angka di atas sel ini"); return }
         val name = CellRange.colName(activeCol)
         editRegion("AutoSum", CellRange(activeRow, activeCol, activeRow, activeCol)) {
-            sh.type(activeRow, activeCol, "=SUM($name${top + 2}:$name$activeRow)")
+            val f = total("$name${top + 2}:$name$activeRow", CellRange(top + 1, activeCol, activeRow - 1, activeCol)); val x = sh.type(activeRow, activeCol, f); typedStyle(sh, activeRow, activeCol, f)?.let { x.style = it }
         }
         syncFormulaBar()
     }
 
     // ================= PAPAN KLIP =================
 
-    private class Clip(val cells: List<List<SheetCell?>>, val top: Int, val left: Int, val text: String)
+    /** [rows] = baris asal tiap baris yang disalin (bisa melompati yang tersaring). */
+    private class Clip(val cells: List<List<SheetCell?>>, val rows: List<Int>, val left: Int, val text: String)
+
+    /** Sel bernilai tetap untuk isi luberan di (r, c); null = bukan luberan atau rumusnya sendiri. */
+    private fun spilledCell(r: Int, c: Int): SheetCell? {
+        if (engine.spillAt(sh, r, c) == null) return null
+        val t = when (val v = valueOf(sh, r, c)) { null -> return null; is Double -> SheetNumber.text(SheetNumber.file(v)); is Boolean -> if (v) "TRUE" else "FALSE"; else -> v.toString() }
+        return SheetCell(t, engine.spillStyle(sh, r, c))
+    }
     private var clip: Clip? = null
 
     private fun copy(cut: Boolean) {
         val rg = selClamped() ?: return
         commitTyping()
         if (rg.rows.toLong() * rg.cols > 2_000_000) { toast("Seleksi terlalu besar untuk disalin"); return }
-        val cells = (rg.top..rg.bottom).map { r -> (rg.left..rg.right).map { c -> sh.cell(r, c)?.copy() } }
-        val text = (rg.top..rg.bottom).joinToString("\n") { r -> (rg.left..rg.right).joinToString("\t") { c -> display(sh, r, c) } }
-        clip = Clip(cells, rg.top, rg.left, text)
+        val rows = ArrayList<Int>(); eachRow(sh, rg) { rows.add(it) }      // yang tersaring tidak ikut tersalin
+        if (rows.isEmpty()) { toast("Baris yang dipilih sedang tidak ditampilkan saringan"); return }
+        // isi hasil rumus yang meluber disalin sebagai nilainya
+        val cells = rows.map { r -> (rg.left..rg.right).map { c -> sh.cell(r, c)?.takeUnless { it.valStr.isEmpty() }?.copy() ?: spilledCell(r, c) ?: sh.cell(r, c)?.copy() } }
+        val text = rows.joinToString("\n") { r -> (rg.left..rg.right).joinToString("\t") { c -> display(sh, r, c) } }
+        clip = Clip(cells, rows, rg.left, text)
         try {
             (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Sel spreadsheet", text))
         } catch (_: Exception) {}
         if (cut) {
             editRegion("Potong", rg) {
-                for (r in rg.top..rg.bottom) for (c in rg.left..rg.right) sh.cell(r, c)?.take(null)
+                eachRow(sh, rg) { r -> for (c in rg.left..rg.right) sh.cell(r, c)?.take(null) }
             }
-            toast("${rg.rows * rg.cols} sel dipotong — pilih sel tujuan lalu Tempel")
-        } else toast("${rg.rows * rg.cols} sel disalin")
+            toast("${rows.size * rg.cols} sel dipotong — pilih sel tujuan lalu Tempel")
+        } else toast("${rows.size * rg.cols} sel disalin" + if (rows.size < rg.rows) ", hanya baris yang tampak" else "")
     }
 
+    /** Baris tujuan [n] baris tempelan mulai [r]: yang tersaring dilewati supaya isinya tidak tertimpa diam-diam. */
+    private fun slots(r: Int, n: Int): IntArray { val v = sh.rowH.veil; val out = IntArray(n); var k = r; for (i in 0 until n) { while (v != null && v.get(k)) k++; out[i] = k++ }; return out }
+
     private fun paste() {
+        if (typing != null) commitTyping()
         val sys = try {
             (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()
         } catch (_: Exception) { null }
@@ -2010,11 +2398,11 @@ class SheetEditorActivity : AppCompatActivity() {
         if (c != null && (sys == null || sys == c.text)) {
             // dari editor ini: isi + format, rumus ikut bergeser
             val h = c.cells.size; val w = c.cells.maxOf { it.size }
-            val rg = CellRange(r0, c0, r0 + h - 1, c0 + w - 1)
+            val at = slots(r0, h); val rg = CellRange(r0, c0, at.last(), c0 + w - 1)
             editRegion("Tempel", rg) {
                 while (sh.rows.size <= rg.bottom) sh.rows.add(mutableListOf())
                 if (rg.right >= sh.cols) sh.cols = rg.right + 1
-                c.cells.forEachIndexed { i, row -> row.forEachIndexed { j, cell -> sh.ensure(r0 + i, c0 + j).copyOf(cell, r0 - c.top, c0 - c.left) } }
+                c.cells.forEachIndexed { i, row -> row.forEachIndexed { j, cell -> sh.ensure(at[i], c0 + j).copyOf(cell, at[i] - c.rows[i], c0 - c.left) } }
             }
             activeRow = r0; activeCol = c0; selR = rg.bottom; selC = rg.right
             syncFormulaBar(); grid.invalidate(); updateStatus()
@@ -2024,11 +2412,11 @@ class SheetEditorActivity : AppCompatActivity() {
         // teks dari aplikasi lain: baris = baris baru, tab = kolom (tabel dari web/Excel/Sheets)
         val data = sys.replace("\r\n", "\n").trimEnd('\n').split('\n').map { it.split('\t') }
         val w = data.maxOf { it.size }
-        val rg = CellRange(r0, c0, r0 + data.size - 1, c0 + w - 1)
+        val at = slots(r0, data.size); val rg = CellRange(r0, c0, at.last(), c0 + w - 1)
         editRegion("Tempel", rg) {
             while (sh.rows.size <= rg.bottom) sh.rows.add(mutableListOf())
             if (rg.right >= sh.cols) sh.cols = rg.right + 1
-            data.forEachIndexed { i, row -> row.forEachIndexed { j, v -> sh.type(r0 + i, c0 + j, v); settle(sh, r0 + i, c0 + j) } }
+            data.forEachIndexed { i, row -> row.forEachIndexed { j, v -> sh.type(at[i], c0 + j, v); settle(sh, at[i], c0 + j) } }
         }
         activeRow = r0; activeCol = c0; selR = rg.bottom; selC = rg.right
         syncFormulaBar(); grid.invalidate(); updateStatus()
@@ -2048,6 +2436,14 @@ class SheetEditorActivity : AppCompatActivity() {
         val rg = selRange()
         val merged = sh.merges.any { it.intersects(rg) }
         fun act(f: () -> Unit) = { dismissEditMenu(true); f() }
+        // baris / kolom utuh: sembunyikan, tampilkan yang tersembunyi di antaranya, bekukan sampai di sini
+        val cols = rg.top <= 0 && rg.bottom >= sh.rows.size - 1 && rg.cols < sh.cols; val rows = rg.left <= 0 && rg.right >= sh.cols - 1 && rg.rows < sh.rows.size
+        val lost = if (cols) sh.colW.sizes.any { it.value <= 0f && it.key in rg.left..rg.right } else rows && sh.rowH.sizes.any { it.value <= 0f && it.key in rg.top..rg.bottom }
+        val whole = if (!cols && !rows) emptyList() else listOf(listOfNotNull(
+            if (lost) SelectionGlass.Item("Tampilkan", act { unhide(rg) }) else null,
+            SelectionGlass.Item("Sembunyikan", act { hide(cols) }),
+            SelectionGlass.Item("Bekukan sampai sini", act { setFreeze(if (cols) Freeze(sh.freeze.rows, rg.right + 1, sh.freeze.top) else Freeze(rg.bottom + 1, sh.freeze.cols, left = sh.freeze.left)) })
+        ))
         val pages = listOf(
             listOf(
                 SelectionGlass.Item("Potong", act { copy(true) }, R.drawable.ic_cut),
@@ -2071,9 +2467,9 @@ class SheetEditorActivity : AppCompatActivity() {
             listOf(
                 SelectionGlass.Item("A→Z", act { sortSelection(true) }),
                 SelectionGlass.Item("Z→A", act { sortSelection(false) }),
-                SelectionGlass.Item("Pas otomatis", act { autoFitSelection() })
+                if (cols || rows || !rg.isSingle) SelectionGlass.Item("Pas otomatis", act { autoFitSelection() }) else SelectionGlass.Item("Saring isi ini", act { filterByCell() })
             )
-        )
+        ).let { l -> listOf(l[0]) + whole + l.drop(1) }
         // kotak seleksi dalam koordinat grid
         val (x1, y1) = grid.rangeCorner(minOf(rg.top, sh.rows.size - 1) - 1, minOf(rg.left, sh.cols - 1) - 1)
         val (x2, y2) = grid.rangeCorner(minOf(rg.bottom, sh.rows.size - 1), minOf(rg.right, sh.cols - 1))
@@ -2099,6 +2495,11 @@ class SheetEditorActivity : AppCompatActivity() {
     // ================= SHEET (TAB BAWAH) =================
 
     private fun switchSheet(idx: Int, dir: Int) {
+        // rumus menunggu rujukan: lembar lain dibuka untuk dipilih selnya, ketikannya tetap berjalan
+        if (picking()) {
+            cur = idx; forgetShown(); inkRefs(typing); grid.scrollToOrigin(); grid.structureChanged(); grid.layer?.refresh()
+            gridBox.cascadeIn(dyDp = 0, dxDp = 22 * dir); updateSheetBar(true); return
+        }
         commitTyping()
         cur = idx
         activeRow = 0; activeCol = 0; selR = 0; selC = 0
@@ -2187,8 +2588,8 @@ class SheetEditorActivity : AppCompatActivity() {
                 val n = et.text.toString().trim(); val old = s.name
                 dismiss()
                 if (n == old) return
-                val fx = SheetOps.rename(sheets, s, n)
-                undo.push(UndoStack.Edit("Ganti nama sheet", { s.name = old; fx.forEach { it.undo() }; updateSheetBar(); renderGrid() }, { s.name = n; fx.forEach { it.redo() }; updateSheetBar(); renderGrid() }))
+                var fx = SheetOps.rename(sheets, s, n)
+                undo.push(UndoStack.Edit("Ganti nama sheet", { s.name = old; fx.forEach { it.undo() }; updateSheetBar(); renderGrid() }, { fx = SheetOps.rename(sheets, s, n); updateSheetBar(); renderGrid() }))
                 updateSheetBar(sheets.indexOf(s) == cur); renderGrid()
                 if (fx.isNotEmpty()) toast("Nama diganti, ${fx.size} rumus ikut disesuaikan")
             }
@@ -2223,11 +2624,11 @@ class SheetEditorActivity : AppCompatActivity() {
             .setPositiveButton("Hapus") { _, _ ->
                 val at = sheets.indexOf(s); if (at < 0) return@setPositiveButton
                 sheets.removeAt(at)
-                val fx = SheetOps.dropped(sheets, s.name)
+                var fx = SheetOps.dropped(sheets, s.name)
                 undo.push(UndoStack.Edit("Hapus sheet", {
                     sheets.add(at.coerceAtMost(sheets.size), s); fx.forEach { it.undo() }; cur = sheets.indexOf(s); updateSheetBar(); renderGrid()
                 }, {
-                    sheets.remove(s); fx.forEach { it.redo() }; cur = cur.coerceIn(0, sheets.size - 1); updateSheetBar(); renderGrid()
+                    sheets.remove(s); fx = SheetOps.dropped(sheets, s.name); cur = cur.coerceIn(0, sheets.size - 1); updateSheetBar(); renderGrid()
                 }))
                 if (at < cur) cur--
                 cur = cur.coerceIn(0, sheets.size - 1)
@@ -2262,49 +2663,27 @@ class SheetEditorActivity : AppCompatActivity() {
             }.setNegativeButton("Batal", null).show()
     }
 
-    private fun showFormulaAssistantSheet() {
-        val sel = selRange()
-        val colName = CellRange.colName(activeCol)
-        val cellName = CellRange.a1(activeRow, activeCol)
-        val range = if (!sel.isSingle) sel.ref() else if (activeRow > 0) "${colName}1:${colName}$activeRow" else "${colName}1"
-        val formulas = listOf(
-            Triple("Jumlah (SUM)", "=SUM($range)", "Jumlahkan angka di $range"),
-            Triple("Rata-rata (AVERAGE)", "=AVERAGE($range)", "Rata-rata angka di $range"),
-            Triple("Hitung angka (COUNT)", "=COUNT($range)", "Banyaknya sel berisi angka"),
-            Triple("Hitung terisi (COUNTA)", "=COUNTA($range)", "Banyaknya sel yang tidak kosong"),
-            Triple("Maksimum (MAX)", "=MAX($range)", "Nilai tertinggi"),
-            Triple("Minimum (MIN)", "=MIN($range)", "Nilai terendah"),
-            Triple("Jika (IF)", "=IF(${colName}1>100,\"Lulus\",\"Tidak\")", "Pilih hasil menurut syarat"),
-            Triple("Jumlah bersyarat (SUMIF)", "=SUMIF(A1:A10,\"Apel\",B1:B10)", "Jumlahkan B bila A = \"Apel\""),
-            Triple("Hitung bersyarat (COUNTIF)", "=COUNTIF($range,\">0\")", "Banyaknya sel yang memenuhi syarat"),
-            Triple("Cari data (VLOOKUP)", "=VLOOKUP(${colName}1,A1:B10,2,FALSE)", "Cari di kolom pertama, ambil kolom ke-2"),
-            Triple("Gabung teks (CONCAT)", "=CONCAT(A1,\" \",B1)", "Gabungkan teks beberapa sel"),
-            Triple("Bulatkan (ROUND)", "=ROUND($cellName,2)", "Bulatkan ke 2 desimal"),
-            Triple("Tanggal hari ini (TODAY)", "=TODAY()", "Pakai format angka Tanggal"),
-            Triple("Abaikan galat (IFERROR)", "=IFERROR(A1/B1,0)", "Tampilkan 0 bila ada galat")
-        )
-        sheet { body, dismiss ->
-            sheetHeader(body, R.drawable.ic_sheet, C.ACCENT, C.BLUE_BG, "Asisten Rumus", "Sel aktif: $cellName • ketuk untuk menyisipkan", dismiss)
-            val pad = vbox().apply { setPadding(dp(16), 0, dp(16), dp(20)) }
-            val list = vbox(8)
-            formulas.forEach { (name, f, desc) ->
-                list.add(vbox(4).apply {
-                    background = shape(C.SURFACE, 12, C.LINE, 1)
-                    setPadding(dp(12), dp(10), dp(12), dp(10))
-                    isClickable = true; isFocusable = true
-                    setOnClickListener {
-                        dismiss()
-                        formulaEt.setText(f)
-                        formulaEt.setSelection(f.length)
-                        commitTyping()
-                        toast("Rumus diterapkan pada $cellName")
-                    }
-                    add(tv(name, 14f, C.ACCENT, true)); add(tv(f, 13f, C.TEXT, true)); add(tv(desc, 11f, C.MUTED))
-                })
-            }
-            pad.add(ScrollView(this@SheetEditorActivity).apply { addView(list) }, h = dp(380))
-            body.add(pad)
-        }
+    /** Daftar semua fungsi, dengan hitungan cepat untuk seleksi atau angka di atas sel aktif. */
+    private fun showFunctions() {
+        if (!FxCatalog.ready) try { FxCatalog.load(assets.open(FxCatalog.FILE).bufferedReader().use { it.readText() }) } catch (_: Throwable) { toast("Daftar fungsi tidak bisa dibuka"); return }
+        val s = sh; val sel = selClamped() ?: return
+        // seleksi → hasilnya di bawahnya; satu sel → angka yang berderet di atasnya
+        val many = typing == null && !sel.isSingle && sel.rows > 1
+        var top = activeRow - 1; if (!many) while (top >= 0 && valueOf(s, top, activeCol) is Double) top--
+        val rg = if (typing != null) null else if (many) sel else if (top + 1 <= activeRow - 1) CellRange(top + 1, activeCol, activeRow - 1, activeCol) else null
+        val at = if (many) CellRange(sel.bottom + 1, sel.left, sel.bottom + 1, sel.left) else CellRange(activeRow, activeCol, activeRow, activeCol)
+        val quick = rg?.let { g -> listOf(9 to "Jumlah", 1 to "Rata-rata", 2 to "Banyaknya", 4 to "Terbesar", 5 to "Terkecil").mapNotNull { (k, w) ->
+            val f = total(g.ref(), g, k); val x = engine.peek(s, at.top, at.left, f, (if (k == 2) null else typedStyle(s, at.top, at.left, f)) ?: CellStyle.DEFAULT); if (x.error != null) null else SheetFxSheet.Quick(w, x.text, f) } }.orEmpty()
+        val name = typing?.let { CellRange.a1(it.r, it.c) } ?: CellRange.a1(activeRow, activeCol)
+        SheetFxSheet(this, name, quick, { q ->
+            editRegion("Rumus", at) { while (s.rows.size <= at.top) s.rows.add(mutableListOf()); val x = s.type(at.top, at.left, q.formula); if (!q.formula.contains("COUNT") && !q.formula.contains("(2,")) typedStyle(s, at.top, at.left, q.formula)?.let { x.style = it } }
+            selectCell(at.top, at.left); toast("${q.label} ditulis di ${CellRange.a1(at.top, at.left)}")
+        }) { fx ->
+            // kembali ke bilah rumus dengan kursor di dalam kurung fungsinya
+            val was = typing?.text?.takeIf { it.startsWith("=") }; val t = FxEdit.insert(was ?: "=", if (was != null) formulaEt.selectionStart.coerceAtLeast(1) else 1, fx)
+            formulaEt.requestFocus(); formulaEt.setText(t.text); formulaEt.setSelection(t.caret.coerceAtMost(formulaEt.text.length))
+            formulaEt.postDelayed({ if (!isFinishing) { formulaEt.requestFocus(); (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(formulaEt, InputMethodManager.SHOW_IMPLICIT) } }, 260L)
+        }.show()
     }
 
     private fun showFindReplaceSheet() {
@@ -2325,32 +2704,32 @@ class SheetEditorActivity : AppCompatActivity() {
                 val cols = sh.cols.coerceAtLeast(1)
                 val total = sh.rows.size.toLong() * cols
                 val start = activeRow.toLong() * cols + activeCol + 1
-                var k = 0L
+                var k = 0L; var veiled = 0
                 while (k < total) {
                     val idx = (start + k) % total
                     val r = (idx / cols).toInt(); val c = (idx % cols).toInt()
                     if (sh.cell(r, c)?.valStr?.contains(q, true) == true || display(sh, r, c).contains(q, true)) {
-                        dismiss(); selectCell(r, c); return@btn
+                        if (sh.rowState(r) == 2) veiled++ else { dismiss(); selectCell(r, c); return@btn }
                     }
                     k++
                 }
-                toast("\"$q\" tidak ditemukan")
+                toast(if (veiled > 0) "\"$q\" hanya ada di baris yang sedang tersaring ($veiled sel)" else "\"$q\" tidak ditemukan")
             }, w = 0, weight = 1f)
             actions.add(btn("Ganti Semua", true, C.PRIMARY) {
                 val q = fFind.text.toString().trim()
                 val rText = fReplace.text.toString()
                 if (q.isEmpty()) { toast("Ketik kata yang ingin dicari"); return@btn }
-                val count = sh.rows.sumOf { row -> row.count { it.valStr.contains(q, ignoreCase = true) } }
+                var count = 0; eachRow(sh, CellRange(0, 0, sh.rows.size - 1, 0)) { r -> count += sh.rows[r].count { it.valStr.contains(q, ignoreCase = true) } }
                 if (count == 0) { toast("Teks \"$q\" tidak ditemukan"); return@btn }
                 val rg = CellRange(0, 0, (sh.rows.size - 1).coerceAtLeast(0), (sh.cols - 1).coerceAtLeast(0))
                 editRegion("Ganti semua", rg) {
-                    for (row in sh.rows) for (cell in row) if (cell.valStr.contains(q, ignoreCase = true)) {
+                    eachRow(sh, rg) { r -> for (cell in sh.rows[r]) if (cell.valStr.contains(q, ignoreCase = true)) {
                         val text = cell.kept?.kind == FxKeep.TEXT       // kode "1001" tetap teks setelah diganti
                         cell.valStr = cell.valStr.replace(q, rText, ignoreCase = true)
                         if (text && cell.valStr.isNotEmpty()) cell.keep = FxKeep(cell.valStr, cell.valStr, FxKeep.TEXT)
-                    }
+                    } }
                 }
-                syncFormulaBar(); toast("Berhasil mengganti di $count sel"); dismiss()
+                syncFormulaBar(); toast("Berhasil mengganti di $count sel" + if (sh.rowH.veil != null) " yang tampak" else ""); dismiss()
             }, w = 0, weight = 1f, side = 4)
             pad.add(actions, top = 16)
             body.add(pad)
@@ -2418,18 +2797,20 @@ class SheetEditorActivity : AppCompatActivity() {
 
     /** Isi lembar untuk Word / PDF / Mode Dokumen: nilai tampilan, gaya, lebar kolom, gabungan (thread UI). */
     private fun printGrid(s: SheetData, name: String): SheetLayout.Grid {
+        // hasil rumus yang meluber ke sel kosong ikut tercetak
+        val spills = engine.of(s).spills(); val wide = HashMap<Int, Int>(); for (g in spills) for (r in g.top..minOf(g.bottom, s.rows.size - 1)) wide[r] = maxOf(wide[r] ?: 0, g.right + 1)
         val rows = s.rows.indices.map { r ->
             val row = s.rows[r]
-            (0 until minOf(s.cols, row.size)).map { c ->
-                val cell = row[c]
-                val v = if (cell.valStr.isNotEmpty()) valueOf(s, r, c) else null
+            (0 until minOf(s.cols, maxOf(row.size, wide[r] ?: 0))).map { c ->
+                val spill = wide[r] != null && row.getOrNull(c)?.valStr.isNullOrEmpty() && spills.any { it.contains(r, c) }
+                val v = if (spill || row.getOrNull(c)?.valStr?.isNotEmpty() == true) valueOf(s, r, c) else null
                 val st = s.look(r, c)       // termasuk warna Tabel Excel
                 SheetLayout.Cell(display(s, r, c), st.bold, v is Double, st.fill, st.italic, st.underline, st.strike, st.color, st.align)
             }
         }
         // skala lebar = skala huruf (sel 12 sp di layar → 9 pt di halaman): isi yang muat di layar juga muat dicetak
         val widths = FloatArray(s.cols) { c -> s.colW.size(c) * 0.75f }
-        val hidden = s.rowH.sizes.filter { it.value <= 0f }.keys
+        val hidden = HashSet(s.rowH.sizes.filter { it.value <= 0f }.keys); s.rowH.veil?.let { v -> var r = v.nextSetBit(0); while (r >= 0) { hidden.add(r); r = v.nextSetBit(r + 1) } }      // termasuk yang tersaring
         return SheetLayout.Grid(name, rows, widths, hidden, ArrayList(s.merges)).also { it.figures = figures(s) }
     }
 
@@ -2594,6 +2975,7 @@ class SheetEditorActivity : AppCompatActivity() {
     private fun getReadableGridText(): String {
         val sb = StringBuilder()
         sh.rows.forEachIndexed { r, row ->
+            if (sh.rowState(r) != 0) return@forEachIndexed      // tersembunyi atau tersaring
             val parts = ArrayList<String>()
             row.forEachIndexed { c, cell -> if (cell.valStr.isNotBlank()) parts.add("Kolom ${CellRange.colName(c)}: ${display(sh, r, c)}") }
             if (parts.isNotEmpty()) sb.append("Baris ").append(r + 1).append(": ").append(parts.joinToString(", ")).append("\n")

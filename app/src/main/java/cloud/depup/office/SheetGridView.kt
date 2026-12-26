@@ -77,6 +77,8 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
         fun filterHint(r: Int, c: Int): String = "Saring"
         /** Rentang yang dirujuk rumus yang sedang diketik, dengan warnanya. */
         fun refs(): List<RefMark> = emptyList()
+        /** Seleksi boleh ditarik lewat bulatannya; tidak selama sebuah sel sedang diketik. */
+        fun knobs(): Boolean = true
     }
 
     /** Baris judul sebuah saringan: tombol di kolom [left]… menurut [marks], datanya sampai baris [bottom]. */
@@ -84,7 +86,8 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
         companion object { const val NONE = 0; const val IDLE = 1; const val ACTIVE = 2; const val UP = 4; const val DOWN = 8 }
         fun at(r: Int, c: Int): Int = if (r == row) marks.getOrElse(c - left) { NONE } else NONE
     }
-    class RefMark(val at: CellRange, val color: Int)
+    /** [live] = rujukan yang baru dipilih: punya bulatan untuk ditarik, dan ketukan berikutnya menggantinya. */
+    class RefMark(val at: CellRange, val color: Int, val live: Boolean = false)
 
     companion object {
         const val KIND_CELLS = 0; const val KIND_ROWS = 1; const val KIND_COLS = 2; const val KIND_ALL = 3
@@ -345,6 +348,8 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
             while (k >= 0) { val i = order?.get(k) ?: k; if (p[i] + s[i] <= low) { top -= s[i]; p[i] = top } else top = min(top, p[i]); k-- }
         }
         private fun step(k: Int): Float = if (!strips) t else Motion.STANDARD.getInterpolation(((t - late[k]) / 0.7f).coerceIn(0f, 1f))
+        /** Ujung bawah/kanan yang terakhir digambar. */
+        fun tail(): Double = if (n == 0) 0.0 else at(n - 1) + sizeAt(n - 1)
         fun at(k: Int): Double = p0[k] + (p1[k] - p0[k]) * step(k)
         fun sizeAt(k: Int): Float = s0[k] + (s1[k] - s0[k]) * step(k)
         fun inkAt(k: Int): Float = if (strips) (when (kind[k]) { 0 -> 1f - t * 2.4f; 1 -> step(k) * 1.25f; else -> 1f }).coerceIn(0f, 1f) else inkOf(sizeAt(k), (if (axis === sheet.rowH) axis.natural(lines[k]) else max(s0[k], s1[k]) / unit) * unit)
@@ -359,7 +364,19 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
     private fun inkOf(h: Float, full: Float): Float = if (full <= 0f) 1f else ((h / full - 0.25f) / 0.55f).coerceIn(0f, 1f)
     private var morphX: Morph? = null; private var morphY: Morph? = null
     private var morphAnim: ValueAnimator? = null
-    private fun endMorph() { if (morphX == null && morphY == null) return; morphX = null; morphY = null; morphAnim?.cancel(); snapSel = true }
+    private fun endMorph() { if (morphX == null && morphY == null) return; morphX = null; morphY = null; morphAnim?.cancel(); snapSel = true; cardDone() }
+
+    /**
+     * Kartu di sekitar kisi ikut mengalir saat tinggi isinya berubah: diberi tinggi tampaknya (piksel) tiap frame, lalu -1
+     * bila sudah sama dengan tinggi tampilan ini. Tata letaknya sendiri hanya dihitung sekali.
+     */
+    var onCard: ((Float) -> Unit)? = null
+    /** Ruang yang tersedia saat terakhir diukur, dan tinggi yang ditahan selama baris-barisnya masih menutup. */
+    private var roomH = 0; private var holdH = 0
+    private var cardFrom = 0; private var cardTo = 0
+    private fun wantH(): Int = (headH + contentH() + px(8f)).coerceAtMost(1e9).toInt()
+    private fun card(m: Morph) { if (cardFrom != cardTo) onCard?.invoke((headH + m.tail() - homeY - offY + px(8f)).toFloat().coerceIn(min(cardFrom, cardTo).toFloat(), max(cardFrom, cardTo).toFloat())) }
+    private fun cardDone() { if (cardFrom == cardTo) return; cardFrom = 0; cardTo = 0; onCard?.invoke(-1f); if (holdH != 0) { holdH = 0; requestLayout() } }
 
     /**
      * Jalankan [change] (mengubah ukuran/urutan baris bila [rows], kolom bila tidak), lalu alirkan ke keadaan barunya.
@@ -371,13 +388,14 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
         if (!Motion.on() || width == 0 || height == 0 || !isShown) { change(); structureChanged(); return }
         metrics(); val s0 = sheet
         val ax = if (rows) s0.rowH else s0.colW
-        val room = if (rows) (height - headH).toDouble() else (width - headW).toDouble()
+        val h0 = height; var room = if (rows) (height - headH).toDouble() else (width - headW).toDouble()
         fun home() = if (rows) homeY + offY else homeX + offX
         fun seen(): IntArray { val top = home() + if (rows) bandH else bandW; val l = Lines(); fill(l, ax, if (rows) rowAt(top) else colAt(top), if (rows) sheet.rows.size else sheet.cols, home() + room); return l.i.copyOf(l.n) }
         val was = ax.view(); val from = home(); val before = seen()
         change()
         if (sheet !== s0) { structureChanged(); return }
         structureChanged()
+        val h1 = if (rows && roomH > 0) min(wantH(), roomH) else h0; if (h1 > h0) room = (h1 - headH).toDouble()
         val count = if (rows) sheet.rows.size else sheet.cols; val held = if (rows) iceRow else iceCol
         val set = java.util.TreeSet<Int>()
         for (k in seen()) set.add(k)
@@ -386,10 +404,11 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
         val list = set.tailSet(held).toIntArray(); if (list.isEmpty()) return
         val m = Morph(ax, was, list, source, home() - from, strips, home() + if (rows) bandH else bandW, home() + room, held)
         if (rows) morphY = m else morphX = m
+        if (h1 != h0) { cardFrom = h0; cardTo = h1; if (h1 < h0) holdH = h0; card(m) }
         morphAnim = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = if (strips) 520L else Motion.SLOW; interpolator = if (strips) null else Motion.STANDARD
-            addUpdateListener { m.t = it.animatedValue as Float; snapSel = true; invalidate() }
-            addListener(object : android.animation.AnimatorListenerAdapter() { override fun onAnimationEnd(a: android.animation.Animator) { if (morphY === m) morphY = null; if (morphX === m) morphX = null; snapSel = true; invalidate(); a11y.invalidateRoot() } })
+            addUpdateListener { if (morphY === m || morphX === m) { m.t = it.animatedValue as Float; card(m); snapSel = true; invalidate() } }
+            addListener(object : android.animation.AnimatorListenerAdapter() { override fun onAnimationEnd(a: android.animation.Animator) { if (morphY === m || morphX === m) { morphY = null; morphX = null; cardDone() }; snapSel = true; invalidate(); a11y.invalidateRoot() } })
             start()
         }
         invalidate()
@@ -398,11 +417,12 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
     /** Tabel pendek tidak mengisi seluruh layar: tinggi mengikuti isi, paling tinggi sebesar ruang yang ada. */
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec)
-        val want = (headH + contentH() + px(8f)).let { if (it > Int.MAX_VALUE) Int.MAX_VALUE else it.toInt() }
-        setMeasuredDimension(w, resolveSize(want, heightMeasureSpec))
+        if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.AT_MOST) roomH = MeasureSpec.getSize(heightMeasureSpec)
+        setMeasuredDimension(w, resolveSize(max(wantH(), holdH), heightMeasureSpec))
     }
 
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) { endMorph(); metrics(); clamp() }
+    // bertambah tinggi karena barisnya sedang membuka = gerakannya diteruskan
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) { if (w != oldw || morphY == null || h != cardTo) endMorph(); metrics(); clamp() }
 
     /** Struktur berubah (baris/kolom/ukuran/sheet): ukur ulang & gambar ulang. */
     fun structureChanged() {
@@ -499,6 +519,8 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
         prepareSelection()
         heads = src.filters(); marks = src.refs()
         handleTL.set(-9999f, -9999f); handleBR.set(-9999f, -9999f)
+        grip = null; for (m in marks) if (m.live) grip = m
+        ownKnobs = grip == null && src.knobs()
 
         pane(canvas, rowsMain, colsMain, ex, ey, w, h, offX, offY)
         if (bandH > 0f) pane(canvas, rowsIce, colsMain, ex, headH, w, ey, offX, slideY)
@@ -534,7 +556,7 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
             } else drawCells(canvas, rows, cols)
             if (sheet.notes.isNotEmpty()) drawNotes(canvas, rows, cols)
             layer?.drawMarks(canvas)
-            drawRefs(canvas)
+            drawRefs(canvas, rows, cols)
             // seleksi & sel aktif
             drawSelection(canvas, rows, cols)
             // gambar, grafik, bentuk — di atas sel, seperti di Excel
@@ -647,7 +669,11 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
     private var marksWas: List<RefMark> = emptyList(); private var marksAt = 0L
 
     /** Sel yang dirujuk rumus diwarnai lembut, senada dengan warna rujukannya di bilah rumus. */
-    private fun drawRefs(canvas: Canvas) {
+    /** Rujukan yang bulatannya sedang tampil; null = bulatannya milik seleksi. */
+    private var grip: RefMark? = null
+    private var ownKnobs = true
+
+    private fun drawRefs(canvas: Canvas, rows: Lines, cols: Lines) {
         if (marks !== marksWas) { if (marks.size != marksWas.size) marksAt = SystemClock.uptimeMillis(); marksWas = marks }
         if (marks.isEmpty()) return
         val t = if (Motion.on()) ((SystemClock.uptimeMillis() - marksAt) / 180f).coerceIn(0f, 1f) else 1f
@@ -657,7 +683,8 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
             if (bottom < top || right < left) continue
             rf.set(sx(slotX(left)), sy(slotY(top)), sx(slotX(right + 1)), sy(slotY(bottom + 1))); rf.inset(px(1f), px(1f))
             if (rf.width() <= 0f || rf.height() <= 0f || rf.right < 0f || rf.bottom < 0f || rf.left > width || rf.top > height) continue
-            fillP.color = (m.color and 0xFFFFFF) or ((0x38 * t).toInt() shl 24); roundBox(canvas, rf, px(6f), fillP)
+            fillP.color = (m.color and 0xFFFFFF) or (((if (m.live) 0x52 else 0x38) * t).toInt() shl 24); roundBox(canvas, rf, px(6f), fillP)
+            if (m.live) { rf.inset(-px(1f), -px(1f)); place(rows, cols, top, left, bottom, right, rf) }
         }
         fillP.isAntiAlias = false
         if (t < 1f) postInvalidateOnAnimation()
@@ -894,6 +921,7 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
         val rows = sheet.rows.size; val cols = sheet.cols
         if (rows == 0 || cols == 0) { selBottom = -1; return }
         val sel = src.selection(); val ar = src.activeRow(); val ac = src.activeCol()
+        if (sel.top < 0) { selBottom = -1; return }       // lembar lain yang dibuka hanya untuk memilih rujukan
         selTop = sel.top.coerceIn(0, rows - 1); selBottom = sel.bottom.coerceIn(0, rows - 1)
         selLeft = sel.left.coerceIn(0, cols - 1); selRight = sel.right.coerceIn(0, cols - 1)
         val am = sheet.mergeAt(ar, ac); selActive = am
@@ -951,9 +979,12 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
             rf.inset(px(1f), px(1f))
             roundBox(canvas, rf, px(4f), selP)
         }
-        // bulatan penarik di sudut kiri-atas & kanan-bawah seleksi, hanya di bagian layar tempat sudut itu berada
-        if (holds(rows, selTop, true) && holds(cols, selLeft, false) && inPane(box.left, box.top)) handleTL.set(box.left, box.top)
-        if (holds(rows, selBottom, true) && holds(cols, selRight, false) && inPane(box.right, box.bottom)) handleBR.set(box.right, box.bottom)
+        if (ownKnobs) place(rows, cols, selTop, selLeft, selBottom, selRight, box)
+    }
+    /** Bulatan penarik di sudut kiri-atas & kanan-bawah [box], hanya di bagian layar tempat sudut itu berada. */
+    private fun place(rows: Lines, cols: Lines, top: Int, left: Int, bottom: Int, right: Int, box: RectF) {
+        if (holds(rows, top, true) && holds(cols, left, false) && inPane(box.left, box.top)) handleTL.set(box.left, box.top)
+        if (holds(rows, bottom, true) && holds(cols, right, false) && inPane(box.right, box.bottom)) handleBR.set(box.right, box.bottom)
     }
     private val paneBox = RectF()
     private fun inPane(x: Float, y: Float): Boolean { val e = px(1.5f); return x >= paneBox.left - e && x <= paneBox.right + e && y >= paneBox.top - e && y <= paneBox.bottom + e }
@@ -965,7 +996,7 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
         canvas.restore()
     }
     private fun knob(canvas: Canvas, x: Float, y: Float) {
-        dotP.color = C.TEAL; canvas.drawCircle(x, y, handleR, dotP)
+        dotP.color = grip?.color ?: C.TEAL; canvas.drawCircle(x, y, handleR, dotP)
         dotP.color = C.SURFACE; canvas.drawCircle(x, y, handleR * 0.45f, dotP)
     }
 
@@ -1021,7 +1052,7 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
         for (k in 0 until rows.n) {
             val r = rows.i[k]; val y = sy(rows.p[k]); val rh = rows.s[k]
             // nomor biru = barisnya sedang disaring, seperti di Excel
-            headP.color = if (r in sel.top..sel.bottom) (if (full) C.ON_TEAL else C.TEAL) else if (filtered(r)) C.ACCENT else C.MUTED
+            headP.color = if (r in sel.top..sel.bottom) (if (full) C.ON_TEAL else C.TEAL) else if (filtered(r)) C.INFO_TEXT else C.MUTED
             if (rows.a[k] < 1f) headP.alpha = (255 * rows.a[k]).toInt()
             canvas.drawText((r + 1).toString(), headW / 2f, y + rh / 2f - base, headP)
             // ada baris yang disembunyikan sendiri tepat di atasnya: dua garis pendek
@@ -1216,7 +1247,7 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
                 scroller.forceFinished(true)
                 parent?.requestDisallowInterceptTouchEvent(true)
                 if (mode == Mode.OBJECT) { scaler.onTouchEvent(e); return true }
-                if (mode == Mode.SELECT) src.select(KIND_CELLS, anchorR, anchorC, lastR, lastC, PHASE_START, true)
+                if (mode == Mode.SELECT) src.select(KIND_CELLS, anchorR, anchorC, lastR, lastC, PHASE_START, selectMenu)
                 else startHeaderGesture(e)
                 if (mode != Mode.SELECT) headerMove(e)
                 return true
@@ -1266,16 +1297,16 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
             if (grabbed) return Mode.OBJECT
             // objek menutupi bulatan seleksi di bawahnya
             if (onLayer(x, y)) return Mode.CELLS
-            // bulatan penarik seleksi
-            val sel = src.selection()
+            // bulatan penarik seleksi, atau rujukan yang baru dipilih
+            val sel = grip?.at ?: src.selection(); val menu = grip == null
             val grab = handleR * 3.2f
             if (abs(x - handleBR.x) < grab && abs(y - handleBR.y) < grab) {
                 anchorR = sel.top; anchorC = sel.left; lastR = sel.bottom; lastC = sel.right
-                selectMenu = true; return Mode.SELECT
+                selectMenu = menu; return Mode.SELECT
             }
             if (abs(x - handleTL.x) < grab && abs(y - handleTL.y) < grab) {
                 anchorR = sel.bottom; anchorC = sel.right; lastR = sel.top; lastC = sel.left
-                selectMenu = true; return Mode.SELECT
+                selectMenu = menu; return Mode.SELECT
             }
             return Mode.CELLS
         }
@@ -1480,15 +1511,16 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
         val viewW = width - headW - bandW; val viewH = height - headH - bandH
         val left = sheet.colW.pos(c) * unit - homeX - bandW; val top = sheet.rowH.pos(r) * unit - homeY - bandH
         val cw = sheet.colW.size(c) * unit; val rh = sheet.rowH.size(r) * unit
+        val m = handleR + px(2f)      // bulatan di sudutnya ikut tampak
         var nx = offX; var ny = offY
-        if (c >= iceCol) { if (left < nx) nx = left else if (left + cw > nx + viewW) nx = left + cw - viewW }
-        if (r >= iceRow) { if (top < ny) ny = top else if (top + rh > ny + viewH) ny = top + rh - viewH }
+        if (c >= iceCol) { if (left < nx) nx = left - m else if (left + cw + m > nx + viewW) nx = min(left, left + cw + m - viewW) }
+        if (r >= iceRow) { if (top < ny) ny = top - m else if (top + rh + m > ny + viewH) ny = min(top, top + rh + m - viewH) }
         glideTo(nx.coerceIn(0.0, maxX()), ny.coerceIn(0.0, maxY()), animate)
     }
 
     private fun glideTo(nx: Double, ny: Double, animate: Boolean) {
         if (nx == offX && ny == offY) return
-        scroller.forceFinished(true)
+        endMorph(); scroller.forceFinished(true)
         if (animate && Motion.on() && abs(nx - offX) + abs(ny - offY) < height * 4.0) {
             scroller.startScroll(offX.toInt(), offY.toInt(), (nx - offX).toInt(), (ny - offY).toInt(), 260)
             postInvalidateOnAnimation()
@@ -1608,4 +1640,29 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
 
     override fun dispatchHoverEvent(event: MotionEvent): Boolean =
         a11y.dispatchHoverEvent(event) || super.dispatchHoverEvent(event)
+}
+
+/**
+ * Kartu di sekitar [grid]: tepi setebal [pad] dengan sudut yang sejajar dengan sudut kisinya. Selama baris-barisnya menutup
+ * atau membuka, tepi bawahnya ([cut]) mengikuti baris terakhir tanpa menghitung ulang tata letak.
+ */
+@SuppressLint("ViewConstructor")
+class SheetCard(ctx: Context, private val back: android.graphics.drawable.Drawable, private val grid: View, radius: Float, pad: Int) : android.widget.FrameLayout(ctx) {
+    /** Tinggi kisi yang tampak; negatif = seluruhnya. */
+    var cut = -1f
+        set(v) { if (field != v) { field = v; fit() } }
+
+    init {
+        setWillNotDraw(false); setPadding(pad, pad, pad, pad)
+        // busur biasa, bukan jalur sudut kontinu: dipotong tiap frame saat digulir, dan bedanya tidak kelihatan di sudut sekecil ini
+        grid.clipToOutline = true
+        grid.outlineProvider = object : android.view.ViewOutlineProvider() { override fun getOutline(v: View, o: android.graphics.Outline) = o.setRoundRect(0, 0, v.width, shown(v.height), max(0f, radius - pad)) }
+        addView(grid, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+    }
+    private fun shown(h: Int): Int = if (cut < 0f) h else min(h, cut.toInt())
+    private fun fit() {
+        back.setBounds(0, 0, width, height - grid.height + shown(grid.height)); grid.invalidateOutline(); invalidate()
+    }
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) { super.onLayout(changed, l, t, r, b); if (changed || cut >= 0f) fit() }
+    override fun onDraw(canvas: Canvas) = back.draw(canvas)
 }
