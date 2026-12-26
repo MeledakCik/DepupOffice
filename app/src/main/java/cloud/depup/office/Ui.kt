@@ -1415,7 +1415,7 @@ class SaveOption(val title: String, val desc: String, val tag: String? = null, v
 /** Modal "Simpan & Ekspor": nama berkas + (opsional) pilihan kualitas. */
 fun AppCompatActivity.saveSheet(
     title: String, sub: String, defaultName: String, options: List<SaveOption>?, defaultOpt: Int,
-    confirmLabel: String, ext: String = "pdf", iconRes: Int = R.drawable.ic_pdf, extra: View? = null, onConfirm: (name: String, opt: Int) -> Unit
+    confirmLabel: String, ext: String = "pdf", iconRes: Int = R.drawable.ic_pdf, extra: View? = null, heading: String = "Kualitas & Ukuran Berkas", onConfirm: (name: String, opt: Int) -> Unit
 ) = sheet { body, dismiss ->
     sheetHeader(body, iconRes, C.ACCENT, C.BLUE_BG, title, sub, dismiss)
     val pad = vbox().apply { setPadding(dp(20), dp(16), dp(20), dp(16)) }
@@ -1446,7 +1446,7 @@ fun AppCompatActivity.saveSheet(
 
     var sel = defaultOpt
     if (options != null) {
-        pad.add(tv("Kualitas & Ukuran Berkas", 14f, C.TEXT, true), top = 20)
+        pad.add(tv(heading, 14f, C.TEXT, true), top = 20)
         val cards = mutableListOf<LinearLayout>()
         val marks = mutableListOf<ImageView>()
         fun paint() {
