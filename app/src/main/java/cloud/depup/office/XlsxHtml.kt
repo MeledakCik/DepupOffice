@@ -645,6 +645,9 @@ object NumFmt {
         return s
     }
 
+    /** Kode format ini menampilkan tanggal atau jam. */
+    fun dateLike(code: String): Boolean = isDate(code.substringBefore(';'))
+
     private fun isDate(sec: String): Boolean {
         var q = false
         val stripped = StringBuilder()

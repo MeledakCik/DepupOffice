@@ -234,6 +234,15 @@ class FormulaEngine(internal val src: Source) {
     /** Seperti [evalFormula], tapi larik & rentang dikembalikan utuh. */
     internal fun evalAny(raw: String): Any? { settleSpills(); return (try { run(tree(raw)) } catch (_: StackOverflowError) { ERROR } catch (_: DeepEx) { reset(); ERROR }).let { if (it is RangeV) it.arr().let { a -> if (a.h == 1 && a.w == 1) a.v[0] else a } else it } }
 
+    private inline fun <T> at(r: Int, c: Int, body: () -> T): T { val a = curR; val b = curC; curR = r; curC = c; try { return body() } finally { curR = a; curC = b } }
+
+    /** Pratinjau rumus yang sedang diketik di sel (r, c): nilainya, atau lariknya utuh. Tidak menyimpan apa pun. */
+    internal fun tryAt(raw: String, r: Int, c: Int): Any? = at(r, c) { evalAny(raw) }
+    /** Rentang yang ditunjuk [raw] di sel (r, c) — nama, rujukan tabel, D2# — beserta lembarnya; null = bukan rentang. */
+    internal fun areaAt(raw: String, r: Int, c: Int): Pair<FormulaEngine, CellRange>? {
+        settleSpills(); return at(r, c) { (try { run(tree(raw)) } catch (_: StackOverflowError) { null } catch (_: DeepEx) { reset(); null }).let { if (it is RangeV) it.en to CellRange(it.r1, it.c1, it.r2, it.c2) else null } }
+    }
+
     private fun first(v: Any?): Any? = when (v) { is RangeV -> v.at(v.r1, v.c1); is Arr -> v.at(0, 0); is Lam -> CALC; else -> v }
 
     private fun run(t: Tree): Any? = try { eval(t.root) }
@@ -741,6 +750,7 @@ internal object FxShape {
 /** Teks rumus (tanpa "=") → pohon. [note] = catat letak tiap rentang & rujukan tabel ([marks], urut kemunculan). */
 internal class FxParser(private val s: String, private val note: Boolean = false) {
     private var p = 0
+    private val colon = ':' in s      // tanpa titik dua tidak mungkin ada kolom/baris utuh (A:C, 2:9)
     val marks = ArrayList<Int>()
     /** Tiap "@": simpulnya, letaknya, dan akhir yang dikenainya. */
     class Single(val n: UnN, val from: Int, val to: Int)
@@ -992,7 +1002,7 @@ internal class FxParser(private val s: String, private val note: Boolean = false
             return RefN(a.first, a.second, sheet)
         }
         p = st
-        val m = WHOLE.matchAt(s, p)
+        val m = if (colon) WHOLE.matchAt(s, p) else null
         if (m != null && (m.range.last + 1 >= s.length || s[m.range.last + 1].let { !it.isLetterOrDigit() && it != '_' && it != '(' && it != '!' && it != '.' && it != '[' })) {
             p = m.range.last + 1
             val a = m.groupValues[1]; val b = m.groupValues[2]

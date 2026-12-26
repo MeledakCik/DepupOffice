@@ -102,6 +102,26 @@ open class BookEngine(
         val at = e.spillAt(r, c); return at?.let { s.cell(it.top, it.left)?.style }?.takeIf { has(it) } ?: cell?.style ?: CellStyle.DEFAULT
     }
 
+    /** Hasil sementara rumus yang sedang diketik. [rows] × [cols] = luas luberannya. */
+    class Peek(val text: String, val error: FormulaEngine.FErr?, val rows: Int, val cols: Int)
+
+    /** Hitung [f] seolah-olah ada di sel (r, c) bergaya [st], tanpa menyimpannya. */
+    fun peek(s: SheetData, r: Int, c: Int, f: String, st: CellStyle): Peek {
+        val v = of(s).tryAt(f, r, c); fun word(x: Any?) = if (x == null) "0" else show(x, st.numFmt, st.fmt)
+        if (v !is Arr || v.h == 1 && v.w == 1) return (if (v is Arr) v.at(0, 0) else v).let { Peek(word(it), it as? FormulaEngine.FErr, 1, 1) }
+        val some = ArrayList<String>(); for (i in 0 until minOf(v.h, 4)) for (j in 0 until minOf(v.w, 4)) if (some.size < 4) some.add(v.at(i, j)?.let { word(it) }.orEmpty())
+        return Peek(some.joinToString(", ") + if (v.h * v.w > some.size) ", …" else "", null, v.h, v.w)
+    }
+
+    /** Lembar & rentang yang ditunjuk nama atau rujukan tabel [word] dari sel (r, c). */
+    fun area(s: SheetData, word: String, r: Int, c: Int): Pair<SheetData, CellRange>? {
+        val (e, g) = of(s).areaAt("=$word", r, c) ?: return null
+        return engines.entries.firstOrNull { it.value === e }?.let { it.key to g }
+    }
+
+    /** Luberan yang menutupi sel ini; null = bukan bagian dari luberan. */
+    fun spillAt(s: SheetData, r: Int, c: Int): CellRange? = of(s).spillAt(r, c)
+
     fun number(d: Double, fmt: Int): String = when (fmt) {
         CellNumFmt.NUMBER -> two.format(d)
         CellNumFmt.THOUSANDS -> zero.format(d)

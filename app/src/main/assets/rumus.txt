@@ -1,0 +1,439 @@
+ABS|M|angka|Nilai mutlak: tanda minus dibuang|=ABS(-12)
+ACCRINTM|K|terbit,jatuh tempo,kupon,[nominal],[dasar hari]|Bunga berjalan surat berharga yang dibayar saat jatuh tempo
+ACOS|M|angka|Arkus kosinus, dalam radian
+ACOSH|M|angka|Kosinus hiperbolik balik
+ACOT|M|angka|Arkus kotangen, dalam radian
+ACOTH|M|angka|Kotangen hiperbolik balik
+ADDRESS|R|baris,kolom,[jenis],[gaya A1],[lembar]|Alamat sel sebagai teks|=ADDRESS(2,3)
+AGGREGATE|M|jenis hitungan,yang diabaikan,rentang1,[rentang2],…|Jumlah, rata-rata, dan lain-lain sambil mengabaikan galat atau baris tersembunyi|=AGGREGATE(9,6,B2:B20)
+AND|L|syarat1,[syarat2],…|TRUE bila semua syarat benar|=AND(B2>=75,C2="Hadir")
+ARABIC|M|teks|Angka Romawi menjadi angka biasa|=ARABIC("XIV")
+AREAS|R|rujukan|Banyaknya rentang di dalam rujukan
+ARRAYTOTEXT|T|larik,[bentuk]|Isi rentang menjadi satu teks
+ASIN|M|angka|Arkus sinus, dalam radian
+ASINH|M|angka|Sinus hiperbolik balik
+ATAN|M|angka|Arkus tangen, dalam radian
+ATAN2|M|x,y|Sudut dari sumbu x ke titik (x, y), dalam radian
+ATANH|M|angka|Tangen hiperbolik balik
+AVEDEV|S|angka1,[angka2],…|Rata-rata jarak tiap angka dari rata-ratanya
+AVERAGE|S|angka1,[angka2],…|Rata-rata|=AVERAGE(B2:B10)
+AVERAGEA|S|nilai1,[nilai2],…|Rata-rata; teks dihitung 0 dan TRUE dihitung 1
+AVERAGEIF|S|rentang,syarat,[rentang rata-rata]|Rata-rata sel yang memenuhi satu syarat|=AVERAGEIF(A2:A10,"Kopi",C2:C10)
+AVERAGEIFS|S|rentang rata-rata,rentang syarat1,syarat1,[rentang syarat2],[syarat2],…|Rata-rata sel yang memenuhi beberapa syarat|=AVERAGEIFS(C2:C10,A2:A10,"Kopi",B2:B10,">5")
+AVG|O|angka1,[angka2],…|Rata-rata, sama dengan AVERAGE
+BASE|M|angka,basis,[panjang]|Angka ditulis dalam basis lain|=BASE(255,16)
+BETA.DIST|S|x,alfa,beta,kumulatif,[batas bawah],[batas atas]|Sebaran beta
+BETA.INV|S|peluang,alfa,beta,[batas bawah],[batas atas]|Kebalikan sebaran beta kumulatif
+BETADIST|O|x,alfa,beta,[batas bawah],[batas atas]|Versi lama dari BETA.DIST
+BETAINV|O|peluang,alfa,beta,[batas bawah],[batas atas]|Versi lama dari BETA.INV
+BIN2DEC|E|biner|Biner menjadi desimal|=BIN2DEC("1010")
+BIN2HEX|E|biner,[panjang]|Biner menjadi heksadesimal
+BIN2OCT|E|biner,[panjang]|Biner menjadi oktal
+BINOM.DIST|S|berhasil,percobaan,peluang,kumulatif|Sebaran binomial
+BINOM.DIST.RANGE|S|percobaan,peluang,berhasil,[berhasil sampai]|Peluang binomial untuk satu rentang hasil
+BINOM.INV|S|percobaan,peluang,alfa|Hasil terkecil yang peluang binomialnya mencapai batas
+BINOMDIST|O|berhasil,percobaan,peluang,kumulatif|Versi lama dari BINOM.DIST
+BITAND|E|angka1,angka2|AND per bit
+BITLSHIFT|E|angka,geseran|Geser bit ke kiri
+BITOR|E|angka1,angka2|OR per bit
+BITRSHIFT|E|angka,geseran|Geser bit ke kanan
+BITXOR|E|angka1,angka2|XOR per bit
+BYCOL|A|larik,lambda|Jalankan LAMBDA untuk tiap kolom|=BYCOL(B2:D10,LAMBDA(k,SUM(k)))
+BYROW|A|larik,lambda|Jalankan LAMBDA untuk tiap baris|=BYROW(B2:D10,LAMBDA(b,MAX(b)))
+CEILING|M|angka,kelipatan|Bulatkan ke atas sampai kelipatan terdekat|=CEILING(1230,500)
+CEILING.MATH|M|angka,[kelipatan],[cara]|Bulatkan ke atas sampai kelipatan; bilangan negatif bisa diatur arahnya
+CEILING.PRECISE|M|angka,[kelipatan]|Bulatkan ke atas sampai kelipatan, apa pun tandanya
+CELL|I|jenis keterangan,[rujukan]|Keterangan tentang sebuah sel, misalnya alamat atau jenis isinya|=CELL("address",B2)
+CHAR|T|kode|Karakter dari kodenya; CHAR(10) = baris baru
+CHIDIST|O|x,derajat bebas|Versi lama dari CHISQ.DIST.RT
+CHIINV|O|peluang,derajat bebas|Versi lama dari CHISQ.INV.RT
+CHISQ.DIST|S|x,derajat bebas,kumulatif|Sebaran khi-kuadrat
+CHISQ.DIST.RT|S|x,derajat bebas|Peluang ekor kanan khi-kuadrat
+CHISQ.INV|S|peluang,derajat bebas|Kebalikan peluang ekor kiri khi-kuadrat
+CHISQ.INV.RT|S|peluang,derajat bebas|Kebalikan peluang ekor kanan khi-kuadrat
+CHISQ.TEST|S|data nyata,data harapan|Uji kebebasan khi-kuadrat
+CHITEST|O|data nyata,data harapan|Versi lama dari CHISQ.TEST
+CHOOSE|R|nomor,pilihan1,[pilihan2],…|Ambil pilihan menurut nomornya|=CHOOSE(2,"Rendah","Sedang","Tinggi")
+CHOOSECOLS|A|larik,kolom1,[kolom2],…|Ambil kolom tertentu saja|=CHOOSECOLS(A2:D10,1,4)
+CHOOSEROWS|A|larik,baris1,[baris2],…|Ambil baris tertentu saja
+CLEAN|T|teks|Buang karakter yang tidak bisa dicetak
+CODE|T|teks|Kode karakter pertama
+COLUMN|R|[rujukan]|Nomor kolom
+COLUMNS|R|larik|Banyaknya kolom
+COMBIN|M|banyak,diambil|Banyaknya kombinasi tanpa pengulangan|=COMBIN(10,3)
+COMBINA|M|banyak,diambil|Banyaknya kombinasi dengan pengulangan
+CONCAT|T|teks1,[teks2],…|Gabungkan teks atau isi rentang|=CONCAT(A2," ",B2)
+CONCATENATE|O|teks1,[teks2],…|Gabungkan teks; versi baru: CONCAT
+CONFIDENCE|O|alfa,simpangan baku,ukuran sampel|Versi lama dari CONFIDENCE.NORM
+CONFIDENCE.NORM|S|alfa,simpangan baku,ukuran sampel|Lebar selang kepercayaan rata-rata (sebaran normal)
+CONFIDENCE.T|S|alfa,simpangan baku,ukuran sampel|Lebar selang kepercayaan rata-rata (sebaran t)
+CONVERT|E|angka,satuan asal,satuan tujuan|Ubah satuan, misalnya km ke mil|=CONVERT(5,"km","mi")
+CORREL|S|data1,data2|Kuatnya hubungan dua deret data, -1 sampai 1|=CORREL(B2:B20,C2:C20)
+COS|M|sudut|Kosinus; sudut dalam radian
+COSH|M|angka|Kosinus hiperbolik
+COT|M|sudut|Kotangen; sudut dalam radian
+COTH|M|angka|Kotangen hiperbolik
+COUNT|S|nilai1,[nilai2],…|Banyaknya sel berisi angka|=COUNT(B2:B10)
+COUNTA|S|nilai1,[nilai2],…|Banyaknya sel yang tidak kosong|=COUNTA(A2:A10)
+COUNTBLANK|S|rentang|Banyaknya sel kosong
+COUNTIF|S|rentang,syarat|Banyaknya sel yang memenuhi satu syarat|=COUNTIF(B2:B10,">=75")
+COUNTIFS|S|rentang syarat1,syarat1,[rentang syarat2],[syarat2],…|Banyaknya baris yang memenuhi beberapa syarat|=COUNTIFS(A2:A10,"Kopi",B2:B10,">5")
+COVAR|O|data1,data2|Versi lama dari COVARIANCE.P
+COVARIANCE.P|S|data1,data2|Kovarians seluruh populasi
+COVARIANCE.S|S|data1,data2|Kovarians sampel
+CRITBINOM|O|percobaan,peluang,alfa|Versi lama dari BINOM.INV
+CSC|M|sudut|Kosekan; sudut dalam radian
+CSCH|M|angka|Kosekan hiperbolik
+CUMIPMT|K|bunga,banyak periode,pinjaman,periode awal,periode akhir,jenis|Total bunga yang dibayar antara dua periode
+CUMPRINC|K|bunga,banyak periode,pinjaman,periode awal,periode akhir,jenis|Total pokok yang dibayar antara dua periode
+DATE|D|tahun,bulan,hari|Susun tanggal dari tahun, bulan, dan hari|=DATE(2026,12,25)
+DATEDIF|D|tanggal awal,tanggal akhir,satuan|Selisih dua tanggal dalam tahun "Y", bulan "M", atau hari "D"|=DATEDIF(B2,TODAY(),"Y")
+DATEVALUE|D|teks tanggal|Teks menjadi tanggal
+DAVERAGE|B|tabel,kolom,kriteria|Rata-rata kolom untuk baris yang cocok dengan kriteria
+DAY|D|tanggal|Tanggal ke berapa di bulannya, 1–31
+DAYS|D|tanggal akhir,tanggal awal|Selisih hari dua tanggal|=DAYS(C2,B2)
+DAYS360|D|tanggal awal,tanggal akhir,[cara Eropa]|Selisih hari menurut tahun 360 hari
+DB|K|harga beli,nilai sisa,umur,periode,[bulan]|Penyusutan saldo menurun tetap
+DCOUNT|B|tabel,kolom,kriteria|Banyaknya angka di baris yang cocok dengan kriteria
+DCOUNTA|B|tabel,kolom,kriteria|Banyaknya sel terisi di baris yang cocok dengan kriteria
+DDB|K|harga beli,nilai sisa,umur,periode,[faktor]|Penyusutan saldo menurun ganda
+DEC2BIN|E|angka,[panjang]|Desimal menjadi biner|=DEC2BIN(10)
+DEC2HEX|E|angka,[panjang]|Desimal menjadi heksadesimal
+DEC2OCT|E|angka,[panjang]|Desimal menjadi oktal
+DECIMAL|M|teks,basis|Angka berbasis lain menjadi desimal
+DEGREES|M|radian|Radian menjadi derajat
+DELTA|E|angka1,[angka2]|1 bila kedua angka sama, selain itu 0
+DEVSQ|S|angka1,[angka2],…|Jumlah kuadrat jarak dari rata-rata
+DGET|B|tabel,kolom,kriteria|Ambil satu nilai dari baris yang cocok dengan kriteria
+DISC|K|pembelian,jatuh tempo,harga,nilai tebus,[dasar hari]|Tingkat diskonto surat berharga
+DMAX|B|tabel,kolom,kriteria|Nilai terbesar di baris yang cocok dengan kriteria
+DMIN|B|tabel,kolom,kriteria|Nilai terkecil di baris yang cocok dengan kriteria
+DOLLAR|T|angka,[desimal]|Angka menjadi teks bermata uang
+DOLLARDE|K|harga pecahan,penyebut|Harga pecahan menjadi desimal
+DOLLARFR|K|harga desimal,penyebut|Harga desimal menjadi pecahan
+DPRODUCT|B|tabel,kolom,kriteria|Hasil kali kolom untuk baris yang cocok dengan kriteria
+DROP|A|larik,baris,[kolom]|Buang beberapa baris atau kolom dari tepi|=DROP(A1:D10,1)
+DSTDEV|B|tabel,kolom,kriteria|Simpangan baku sampel dari baris yang cocok
+DSTDEVP|B|tabel,kolom,kriteria|Simpangan baku populasi dari baris yang cocok
+DSUM|B|tabel,kolom,kriteria|Jumlahkan kolom untuk baris yang cocok dengan kriteria
+DVAR|B|tabel,kolom,kriteria|Varians sampel dari baris yang cocok
+DVARP|B|tabel,kolom,kriteria|Varians populasi dari baris yang cocok
+EDATE|D|tanggal,banyak bulan|Tanggal yang sama beberapa bulan sebelum atau sesudahnya|=EDATE(B2,3)
+EFFECT|K|bunga nominal,periode per tahun|Suku bunga efektif setahun
+ENCODEURL|T|teks|Ubah teks supaya aman dipakai di alamat web
+EOMONTH|D|tanggal,banyak bulan|Hari terakhir bulan itu, atau beberapa bulan sebelum/sesudahnya|=EOMONTH(TODAY(),0)
+ERF|E|batas bawah,[batas atas]|Fungsi galat
+ERF.PRECISE|E|x|Fungsi galat dari 0 sampai x
+ERFC|E|x|Pelengkap fungsi galat
+ERFC.PRECISE|E|x|Pelengkap fungsi galat
+ERROR.TYPE|I|galat|Nomor jenis galat
+EVEN|M|angka|Bulatkan menjauhi nol sampai bilangan genap
+EXACT|T|teks1,teks2|TRUE bila dua teks persis sama, termasuk huruf besarnya|=EXACT(A2,B2)
+EXP|M|angka|e dipangkatkan angka
+EXPAND|A|larik,baris,[kolom],[pengisi]|Lebarkan larik sampai ukuran tertentu
+EXPON.DIST|S|x,lambda,kumulatif|Sebaran eksponensial
+EXPONDIST|O|x,lambda,kumulatif|Versi lama dari EXPON.DIST
+F.DIST|S|x,derajat bebas1,derajat bebas2,kumulatif|Sebaran F
+F.DIST.RT|S|x,derajat bebas1,derajat bebas2|Peluang ekor kanan sebaran F
+F.INV|S|peluang,derajat bebas1,derajat bebas2|Kebalikan sebaran F ekor kiri
+F.INV.RT|S|peluang,derajat bebas1,derajat bebas2|Kebalikan sebaran F ekor kanan
+F.TEST|S|data1,data2|Uji F: apakah varians dua data berbeda
+FACT|M|angka|Faktorial|=FACT(5)
+FACTDOUBLE|M|angka|Faktorial ganda
+FALSE|L||Nilai SALAH
+FDIST|O|x,derajat bebas1,derajat bebas2|Versi lama dari F.DIST.RT
+FILTER|A|larik,syarat,[bila kosong]|Ambil baris yang memenuhi syarat|=FILTER(A2:C10,C2:C10>100,"Tidak ada")
+FIND|T|teks dicari,teks,[mulai dari]|Letak teks di dalam teks lain; huruf besar dibedakan|=FIND("-",A2)
+FINDB|O|teks dicari,teks,[mulai dari]|Letak teks dihitung per bita
+FINV|O|peluang,derajat bebas1,derajat bebas2|Versi lama dari F.INV.RT
+FISHER|S|x|Transformasi Fisher
+FISHERINV|S|y|Kebalikan transformasi Fisher
+FIXED|T|angka,[desimal],[tanpa pemisah]|Angka menjadi teks dengan jumlah desimal tetap
+FLOOR|M|angka,kelipatan|Bulatkan ke bawah sampai kelipatan terdekat|=FLOOR(1230,500)
+FLOOR.MATH|M|angka,[kelipatan],[cara]|Bulatkan ke bawah sampai kelipatan; bilangan negatif bisa diatur arahnya
+FLOOR.PRECISE|M|angka,[kelipatan]|Bulatkan ke bawah sampai kelipatan, apa pun tandanya
+FORECAST|O|x,data y,data x|Versi lama dari FORECAST.LINEAR
+FORECAST.LINEAR|S|x,data y,data x|Perkirakan nilai dari garis tren lurus|=FORECAST.LINEAR(13,B2:B13,A2:A13)
+FORMULATEXT|R|rujukan|Tampilkan rumus sebuah sel sebagai teks|=FORMULATEXT(B2)
+FREQUENCY|S|data,batas kelas|Banyaknya angka di tiap kelas
+FTEST|O|data1,data2|Versi lama dari F.TEST
+FV|K|bunga,banyak periode,cicilan,[nilai sekarang],[jenis]|Nilai tabungan atau pinjaman di masa depan|=FV(6%/12,24,-500000)
+FVSCHEDULE|K|pokok,daftar bunga|Nilai masa depan dengan bunga yang berubah-ubah
+GAMMA|S|x|Nilai fungsi gamma
+GAMMA.DIST|S|x,alfa,beta,kumulatif|Sebaran gamma
+GAMMA.INV|S|peluang,alfa,beta|Kebalikan sebaran gamma kumulatif
+GAMMADIST|O|x,alfa,beta,kumulatif|Versi lama dari GAMMA.DIST
+GAMMAINV|O|peluang,alfa,beta|Versi lama dari GAMMA.INV
+GAMMALN|S|x|Logaritma alami fungsi gamma
+GAMMALN.PRECISE|S|x|Logaritma alami fungsi gamma
+GAUSS|S|z|Peluang normal baku antara 0 dan z
+GCD|M|angka1,[angka2],…|Faktor persekutuan terbesar (FPB)|=GCD(24,36)
+GEOMEAN|S|angka1,[angka2],…|Rata-rata geometrik
+GESTEP|E|angka,[ambang]|1 bila angka mencapai ambang, selain itu 0
+GROWTH|S|data y,[data x],[x baru],[pakai konstanta]|Perkirakan nilai dari tren eksponensial
+HARMEAN|S|angka1,[angka2],…|Rata-rata harmonik
+HEX2BIN|E|heksadesimal,[panjang]|Heksadesimal menjadi biner
+HEX2DEC|E|heksadesimal|Heksadesimal menjadi desimal|=HEX2DEC("FF")
+HEX2OCT|E|heksadesimal,[panjang]|Heksadesimal menjadi oktal
+HLOOKUP|R|yang dicari,tabel,nomor baris,[kira-kira]|Cari di baris pertama, ambil dari baris di bawahnya|=HLOOKUP("Mei",A1:M5,3,FALSE)
+HOUR|D|waktu|Jam, 0–23
+HSTACK|A|larik1,[larik2],…|Sandingkan beberapa rentang ke samping
+HYPERLINK|R|alamat,[teks tampil]|Tautan yang bisa dibuka|=HYPERLINK("https://contoh.id","Buka")
+HYPGEOM.DIST|S|berhasil,ukuran sampel,berhasil di populasi,ukuran populasi,kumulatif|Sebaran hipergeometrik
+HYPGEOMDIST|O|berhasil,ukuran sampel,berhasil di populasi,ukuran populasi|Versi lama dari HYPGEOM.DIST
+IF|L|syarat,bila benar,[bila salah]|Pilih hasil menurut syarat|=IF(B2>=75,"Lulus","Mengulang")
+IFERROR|L|nilai,bila galat|Ganti galat dengan nilai lain|=IFERROR(B2/C2,0)
+IFNA|L|nilai,bila #N/A|Ganti #N/A dengan nilai lain|=IFNA(VLOOKUP(A2,F2:G20,2,FALSE),"Tidak ada")
+IFS|L|syarat1,hasil1,[syarat2],[hasil2],…|Hasil dari syarat pertama yang benar|=IFS(B2>=90,"A",B2>=75,"B",TRUE,"C")
+INDEX|R|larik,baris,[kolom],[area]|Ambil isi di baris dan kolom tertentu|=INDEX(B2:B10,3)
+INDIRECT|R|teks alamat,[gaya A1]|Rujukan dari teks alamat|=INDIRECT("B"&A2)
+INT|M|angka|Bulatkan ke bawah menjadi bilangan bulat
+INTERCEPT|S|data y,data x|Titik potong garis tren dengan sumbu y
+INTRATE|K|pembelian,jatuh tempo,investasi,nilai tebus,[dasar hari]|Suku bunga surat berharga yang ditanam penuh
+IPMT|K|bunga,periode ke,banyak periode,pinjaman,[nilai akhir],[jenis]|Bagian bunga dari satu cicilan
+IRR|K|arus kas,[tebakan]|Tingkat pengembalian arus kas|=IRR(B2:B8)
+ISBLANK|I|nilai|TRUE bila sel kosong|=ISBLANK(B2)
+ISERR|I|nilai|TRUE bila galat selain #N/A
+ISERROR|I|nilai|TRUE bila galat apa pun
+ISEVEN|I|angka|TRUE bila bilangan genap
+ISFORMULA|I|rujukan|TRUE bila sel berisi rumus
+ISLOGICAL|I|nilai|TRUE bila isinya TRUE atau FALSE
+ISNA|I|nilai|TRUE bila #N/A
+ISNONTEXT|I|nilai|TRUE bila bukan teks
+ISNUMBER|I|nilai|TRUE bila angka
+ISO.CEILING|M|angka,[kelipatan]|Bulatkan ke atas sampai kelipatan
+ISODD|I|angka|TRUE bila bilangan ganjil
+ISOMITTED|I|parameter|TRUE bila parameter LAMBDA tidak diisi
+ISOWEEKNUM|D|tanggal|Minggu ke berapa menurut ISO, mulai Senin
+ISPMT|K|bunga,periode ke,banyak periode,pinjaman|Bunga pinjaman dengan cicilan pokok tetap
+ISREF|I|nilai|TRUE bila berupa rujukan sel
+ISTEXT|I|nilai|TRUE bila teks
+KURT|S|angka1,[angka2],…|Keruncingan sebaran data
+LAMBDA|L|[parameter1],[parameter2],…,perhitungan|Buat fungsi sendiri|=LAMBDA(x,x*1.11)(B2)
+LARGE|S|rentang,urutan ke|Nilai terbesar ke-n|=LARGE(B2:B20,3)
+LCM|M|angka1,[angka2],…|Kelipatan persekutuan terkecil (KPK)
+LEFT|T|teks,[banyak]|Ambil huruf dari kiri|=LEFT(A2,3)
+LEFTB|O|teks,[banyak bita]|Ambil huruf dari kiri dihitung per bita
+LEN|T|teks|Banyaknya karakter|=LEN(A2)
+LET|L|nama1,nilai1,[nama2],[nilai2],…,perhitungan|Beri nama pada hasil sementara supaya rumus lebih ringkas|=LET(t,SUM(B2:B10),t*0.11)
+LINEST|S|data y,[data x],[pakai konstanta],[statistik]|Persamaan garis tren lurus
+LN|M|angka|Logaritma alami
+LOG|M|angka,[basis]|Logaritma; tanpa basis = basis 10
+LOG10|M|angka|Logaritma basis 10
+LOGEST|S|data y,[data x],[pakai konstanta],[statistik]|Persamaan kurva tren eksponensial
+LOGINV|O|peluang,rata-rata,simpangan baku|Versi lama dari LOGNORM.INV
+LOGNORM.DIST|S|x,rata-rata,simpangan baku,kumulatif|Sebaran lognormal
+LOGNORM.INV|S|peluang,rata-rata,simpangan baku|Kebalikan sebaran lognormal
+LOGNORMDIST|O|x,rata-rata,simpangan baku|Versi lama dari LOGNORM.DIST
+LOOKUP|R|yang dicari,rentang cari,[rentang hasil]|Cari di data yang sudah urut; lebih aman pakai XLOOKUP
+LOWER|T|teks|Semua huruf menjadi kecil|=LOWER(A2)
+MAKEARRAY|A|baris,kolom,lambda|Buat tabel dari LAMBDA(baris, kolom)
+MAP|A|larik1,[larik2],…,lambda|Ubah tiap nilai dengan LAMBDA|=MAP(B2:B10,LAMBDA(x,x*1.1))
+MATCH|R|yang dicari,rentang,[jenis cocok]|Urutan ke berapa sebuah nilai; 0 = harus persis|=MATCH("Kopi",A2:A10,0)
+MAX|S|angka1,[angka2],…|Nilai terbesar|=MAX(B2:B10)
+MAXA|S|nilai1,[nilai2],…|Nilai terbesar; teks dihitung 0
+MAXIFS|S|rentang nilai,rentang syarat1,syarat1,[rentang syarat2],[syarat2],…|Nilai terbesar yang memenuhi syarat|=MAXIFS(C2:C10,A2:A10,"Kopi")
+MDETERM|M|matriks|Determinan matriks
+MEDIAN|S|angka1,[angka2],…|Nilai tengah|=MEDIAN(B2:B10)
+MID|T|teks,mulai dari,banyak|Ambil huruf dari tengah|=MID(A2,4,2)
+MIDB|O|teks,mulai dari,banyak bita|Ambil huruf dari tengah dihitung per bita
+MIN|S|angka1,[angka2],…|Nilai terkecil|=MIN(B2:B10)
+MINA|S|nilai1,[nilai2],…|Nilai terkecil; teks dihitung 0
+MINIFS|S|rentang nilai,rentang syarat1,syarat1,[rentang syarat2],[syarat2],…|Nilai terkecil yang memenuhi syarat|=MINIFS(C2:C10,A2:A10,"Kopi")
+MINUTE|D|waktu|Menit, 0–59
+MINVERSE|M|matriks|Kebalikan matriks
+MIRR|K|arus kas,bunga pinjaman,bunga penanaman kembali|Tingkat pengembalian yang disesuaikan
+MMULT|M|matriks1,matriks2|Perkalian matriks
+MOD|M|angka,pembagi|Sisa pembagian|=MOD(17,5)
+MODE|O|angka1,[angka2],…|Versi lama dari MODE.SNGL
+MODE.MULT|S|angka1,[angka2],…|Semua angka yang paling sering muncul
+MODE.SNGL|S|angka1,[angka2],…|Angka yang paling sering muncul
+MONTH|D|tanggal|Bulan, 1–12|=MONTH(B2)
+MROUND|M|angka,kelipatan|Bulatkan ke kelipatan terdekat|=MROUND(1230,500)
+MULTINOMIAL|M|angka1,[angka2],…|Koefisien multinomial
+MUNIT|M|ukuran|Matriks identitas
+N|I|nilai|Nilai menjadi angka; teks menjadi 0
+NA|I||Nilai galat #N/A
+NEGBINOM.DIST|S|gagal,berhasil,peluang,kumulatif|Sebaran binomial negatif
+NEGBINOMDIST|O|gagal,berhasil,peluang|Versi lama dari NEGBINOM.DIST
+NETWORKDAYS|D|tanggal awal,tanggal akhir,[hari libur]|Banyaknya hari kerja, Senin sampai Jumat|=NETWORKDAYS(B2,C2)
+NETWORKDAYS.INTL|D|tanggal awal,tanggal akhir,[akhir pekan],[hari libur]|Banyaknya hari kerja dengan akhir pekan pilihan sendiri
+NOMINAL|K|bunga efektif,periode per tahun|Suku bunga nominal setahun
+NORM.DIST|S|x,rata-rata,simpangan baku,kumulatif|Sebaran normal
+NORM.INV|S|peluang,rata-rata,simpangan baku|Kebalikan sebaran normal kumulatif
+NORM.S.DIST|S|z,kumulatif|Sebaran normal baku
+NORM.S.INV|S|peluang|Kebalikan sebaran normal baku
+NORMDIST|O|x,rata-rata,simpangan baku,kumulatif|Versi lama dari NORM.DIST
+NORMINV|O|peluang,rata-rata,simpangan baku|Versi lama dari NORM.INV
+NORMSDIST|O|z|Versi lama dari NORM.S.DIST
+NORMSINV|O|peluang|Versi lama dari NORM.S.INV
+NOT|L|syarat|Balik TRUE menjadi FALSE dan sebaliknya|=NOT(B2="Lunas")
+NOW|D||Tanggal dan jam saat ini|=NOW()
+NPER|K|bunga,cicilan,nilai sekarang,[nilai akhir],[jenis]|Banyaknya periode sampai lunas
+NPV|K|bunga,nilai1,[nilai2],…|Nilai sekarang bersih dari arus kas berkala|=NPV(10%,B3:B8)+B2
+NUMBERVALUE|T|teks,[tanda desimal],[tanda ribuan]|Teks menjadi angka dengan tanda desimal pilihan sendiri|=NUMBERVALUE("1.250,5",",",".")
+OCT2BIN|E|oktal,[panjang]|Oktal menjadi biner
+OCT2DEC|E|oktal|Oktal menjadi desimal
+OCT2HEX|E|oktal,[panjang]|Oktal menjadi heksadesimal
+ODD|M|angka|Bulatkan menjauhi nol sampai bilangan ganjil
+OFFSET|R|rujukan,geser baris,geser kolom,[tinggi],[lebar]|Rentang yang digeser dari sebuah sel
+OR|L|syarat1,[syarat2],…|TRUE bila ada satu syarat yang benar|=OR(B2="Sakit",B2="Izin")
+PDURATION|K|bunga,nilai sekarang,nilai akhir|Banyaknya periode sampai modal mencapai nilai tertentu
+PEARSON|S|data1,data2|Koefisien korelasi Pearson
+PERCENTILE|O|rentang,persentil|Versi lama dari PERCENTILE.INC
+PERCENTILE.EXC|S|rentang,persentil|Persentil, batas 0 dan 1 tidak termasuk
+PERCENTILE.INC|S|rentang,persentil|Persentil, batas 0 dan 1 termasuk|=PERCENTILE.INC(B2:B20,0.9)
+PERCENTRANK|O|rentang,x,[ketelitian]|Versi lama dari PERCENTRANK.INC
+PERCENTRANK.EXC|S|rentang,x,[ketelitian]|Peringkat persen, batas tidak termasuk
+PERCENTRANK.INC|S|rentang,x,[ketelitian]|Peringkat persen, batas termasuk
+PERMUT|M|banyak,diambil|Banyaknya susunan tanpa pengulangan
+PERMUTATIONA|M|banyak,diambil|Banyaknya susunan dengan pengulangan
+PHI|S|x|Kepadatan sebaran normal baku
+PI|M||Bilangan pi, 3,14159…|=PI()*B2^2
+PMT|K|bunga,banyak periode,pinjaman,[nilai akhir],[jenis]|Besar cicilan tiap periode|=PMT(12%/12,36,-50000000)
+POISSON|O|x,rata-rata,kumulatif|Versi lama dari POISSON.DIST
+POISSON.DIST|S|x,rata-rata,kumulatif|Sebaran Poisson
+POWER|M|angka,pangkat|Pangkat, sama dengan tanda ^|=POWER(2,10)
+PPMT|K|bunga,periode ke,banyak periode,pinjaman,[nilai akhir],[jenis]|Bagian pokok dari satu cicilan
+PRICEDISC|K|pembelian,jatuh tempo,diskonto,nilai tebus,[dasar hari]|Harga surat berharga berdiskonto
+PROB|S|data x,peluang,batas bawah,[batas atas]|Peluang nilai berada di antara dua batas
+PRODUCT|M|angka1,[angka2],…|Hasil kali|=PRODUCT(B2:B4)
+PROPER|T|teks|Huruf Pertama Tiap Kata Menjadi Besar|=PROPER(A2)
+PV|K|bunga,banyak periode,cicilan,[nilai akhir],[jenis]|Nilai sekarang dari cicilan berkala
+QUARTILE|O|rentang,kuartil|Versi lama dari QUARTILE.INC
+QUARTILE.EXC|S|rentang,kuartil|Kuartil, batas tidak termasuk
+QUARTILE.INC|S|rentang,kuartil|Kuartil, batas termasuk
+QUOTIENT|M|angka,pembagi|Hasil bagi tanpa sisa|=QUOTIENT(17,5)
+RADIANS|M|derajat|Derajat menjadi radian
+RAND|M||Angka acak antara 0 dan 1
+RANDARRAY|A|[baris],[kolom],[terkecil],[terbesar],[bilangan bulat]|Tabel berisi angka acak
+RANDBETWEEN|M|terkecil,terbesar|Bilangan bulat acak antara dua batas|=RANDBETWEEN(1,100)
+RANK|O|angka,rentang,[urutan]|Versi lama dari RANK.EQ
+RANK.AVG|S|angka,rentang,[urutan]|Peringkat; yang sama mendapat rata-rata peringkatnya
+RANK.EQ|S|angka,rentang,[urutan]|Peringkat angka di dalam rentang|=RANK.EQ(B2,$B$2:$B$20)
+RATE|K|banyak periode,cicilan,nilai sekarang,[nilai akhir],[jenis],[tebakan]|Suku bunga tiap periode
+RECEIVED|K|pembelian,jatuh tempo,investasi,diskonto,[dasar hari]|Uang yang diterima saat jatuh tempo
+REDUCE|A|nilai awal,larik,[lambda]|Ringkas larik menjadi satu nilai dengan LAMBDA
+REGEXEXTRACT|T|teks,pola,[cara],[abaikan huruf besar]|Ambil bagian teks yang cocok dengan pola|=REGEXEXTRACT(A2,"[0-9]+")
+REGEXREPLACE|T|teks,pola,pengganti,[kemunculan ke],[abaikan huruf besar]|Ganti bagian teks yang cocok dengan pola
+REGEXTEST|T|teks,pola,[abaikan huruf besar]|TRUE bila teks cocok dengan pola
+REPLACE|T|teks,mulai dari,banyak,teks baru|Ganti bagian teks menurut letaknya|=REPLACE(A2,1,2,"62")
+REPLACEB|O|teks,mulai dari,banyak bita,teks baru|Ganti bagian teks dihitung per bita
+REPT|T|teks,berapa kali|Ulangi teks|=REPT("0",3)
+RIGHT|T|teks,[banyak]|Ambil huruf dari kanan|=RIGHT(A2,4)
+RIGHTB|O|teks,[banyak bita]|Ambil huruf dari kanan dihitung per bita
+ROMAN|T|angka,[bentuk]|Angka menjadi angka Romawi|=ROMAN(2026)
+ROUND|M|angka,banyak desimal|Bulatkan sampai jumlah desimal tertentu|=ROUND(B2,2)
+ROUNDDOWN|M|angka,banyak desimal|Bulatkan ke bawah (menuju nol)|=ROUNDDOWN(B2,-3)
+ROUNDUP|M|angka,banyak desimal|Bulatkan ke atas (menjauhi nol)|=ROUNDUP(B2,0)
+ROW|R|[rujukan]|Nomor baris|=ROW()-1
+ROWS|R|larik|Banyaknya baris
+RRI|K|banyak periode,nilai sekarang,nilai akhir|Bunga setara untuk pertumbuhan modal
+RSQ|S|data y,data x|Kuadrat koefisien korelasi (R²)
+SCAN|A|nilai awal,larik,[lambda]|Seperti REDUCE, tetapi semua hasil antaranya ditampilkan|=SCAN(0,B2:B10,LAMBDA(a,b,a+b))
+SEARCH|T|teks dicari,teks,[mulai dari]|Letak teks di dalam teks lain; huruf besar tidak dibedakan|=SEARCH("jl",A2)
+SEARCHB|O|teks dicari,teks,[mulai dari]|Letak teks dihitung per bita
+SEC|M|sudut|Sekan; sudut dalam radian
+SECH|M|angka|Sekan hiperbolik
+SECOND|D|waktu|Detik, 0–59
+SEQUENCE|A|baris,[kolom],[mulai],[langkah]|Deret angka berurutan|=SEQUENCE(10)
+SERIESSUM|M|x,pangkat awal,langkah pangkat,koefisien|Jumlah deret pangkat
+SHEET|I|[nilai]|Nomor urut lembar
+SHEETS|I||Banyaknya lembar
+SIGN|M|angka|Tanda angka: 1, 0, atau -1
+SIN|M|sudut|Sinus; sudut dalam radian|=SIN(RADIANS(30))
+SINH|M|angka|Sinus hiperbolik
+SKEW|S|angka1,[angka2],…|Kemencengan sebaran (sampel)
+SKEW.P|S|angka1,[angka2],…|Kemencengan sebaran (populasi)
+SLN|K|harga beli,nilai sisa,umur|Penyusutan garis lurus tiap periode|=SLN(12000000,2000000,5)
+SLOPE|S|data y,data x|Kemiringan garis tren
+SMALL|S|rentang,urutan ke|Nilai terkecil ke-n|=SMALL(B2:B20,3)
+SORT|A|larik,[kolom ke],[urutan],[ke samping]|Urutkan isi rentang; urutan -1 = menurun|=SORT(A2:C10,3,-1)
+SORTBY|A|larik,urut menurut1,[urutan1],[urut menurut2],[urutan2],…|Urutkan menurut rentang lain
+SQRT|M|angka|Akar kuadrat|=SQRT(144)
+SQRTPI|M|angka|Akar dari (angka × pi)
+STANDARDIZE|S|x,rata-rata,simpangan baku|Skor baku (z)
+STDEV|O|angka1,[angka2],…|Versi lama dari STDEV.S
+STDEV.P|S|angka1,[angka2],…|Simpangan baku seluruh populasi
+STDEV.S|S|angka1,[angka2],…|Simpangan baku sampel|=STDEV.S(B2:B20)
+STDEVA|S|nilai1,[nilai2],…|Simpangan baku sampel; teks dihitung 0
+STDEVP|O|angka1,[angka2],…|Versi lama dari STDEV.P
+STDEVPA|S|nilai1,[nilai2],…|Simpangan baku populasi; teks dihitung 0
+STEYX|S|data y,data x|Galat baku perkiraan garis tren
+SUBSTITUTE|T|teks,teks lama,teks baru,[kemunculan ke]|Ganti teks tertentu dengan teks lain|=SUBSTITUTE(A2,"-","")
+SUBTOTAL|M|jenis hitungan,rentang1,[rentang2],…|Jumlah atau rata-rata baris yang tampak saja; 9 = jumlah, 1 = rata-rata|=SUBTOTAL(9,B2:B100)
+SUM|M|angka1,[angka2],…|Jumlahkan angka|=SUM(B2:B10)
+SUMIF|M|rentang,syarat,[rentang jumlah]|Jumlahkan sel yang memenuhi satu syarat|=SUMIF(A2:A10,"Kopi",C2:C10)
+SUMIFS|M|rentang jumlah,rentang syarat1,syarat1,[rentang syarat2],[syarat2],…|Jumlahkan sel yang memenuhi beberapa syarat|=SUMIFS(C2:C10,A2:A10,"Kopi",B2:B10,">5")
+SUMPRODUCT|M|larik1,[larik2],…|Kalikan pasangannya lalu jumlahkan|=SUMPRODUCT(B2:B10,C2:C10)
+SUMSQ|M|angka1,[angka2],…|Jumlah kuadrat
+SUMX2MY2|M|data x,data y|Jumlah selisih kuadrat
+SUMX2PY2|M|data x,data y|Jumlah dari penjumlahan kuadrat
+SUMXMY2|M|data x,data y|Jumlah kuadrat selisih
+SWITCH|L|yang diperiksa,nilai1,hasil1,[nilai2],[hasil2],…,[selain itu]|Pilih hasil menurut nilai yang cocok|=SWITCH(B2,1,"Senin",2,"Selasa","Lainnya")
+SYD|K|harga beli,nilai sisa,umur,periode|Penyusutan jumlah angka tahun
+T|T|nilai|Teksnya saja; selain teks menjadi kosong
+T.DIST|S|x,derajat bebas,kumulatif|Sebaran t ekor kiri
+T.DIST.2T|S|x,derajat bebas|Sebaran t dua ekor
+T.DIST.RT|S|x,derajat bebas|Sebaran t ekor kanan
+T.INV|S|peluang,derajat bebas|Kebalikan sebaran t ekor kiri
+T.INV.2T|S|peluang,derajat bebas|Kebalikan sebaran t dua ekor
+T.TEST|S|data1,data2,ekor,jenis|Uji t: apakah rata-rata dua data berbeda
+TAKE|A|larik,baris,[kolom]|Ambil beberapa baris atau kolom dari tepi|=TAKE(SORT(A2:C20,3,-1),5)
+TAN|M|sudut|Tangen; sudut dalam radian
+TANH|M|angka|Tangen hiperbolik
+TBILLEQ|K|pembelian,jatuh tempo,diskonto|Imbal hasil setara obligasi untuk surat utang jangka pendek
+TBILLPRICE|K|pembelian,jatuh tempo,diskonto|Harga surat utang jangka pendek per 100
+TBILLYIELD|K|pembelian,jatuh tempo,harga|Imbal hasil surat utang jangka pendek
+TDIST|O|x,derajat bebas,ekor|Versi lama dari T.DIST
+TEXT|T|angka,format|Angka atau tanggal menjadi teks berformat|=TEXT(B2,"dd mmmm yyyy")
+TEXTAFTER|T|teks,pemisah,[kemunculan ke],[cara cocok],[sampai akhir],[bila tidak ada]|Teks sesudah pemisah|=TEXTAFTER(A2,"@")
+TEXTBEFORE|T|teks,pemisah,[kemunculan ke],[cara cocok],[sampai akhir],[bila tidak ada]|Teks sebelum pemisah|=TEXTBEFORE(A2,"@")
+TEXTJOIN|T|pemisah,lewati yang kosong,teks1,[teks2],…|Gabungkan teks dengan pemisah|=TEXTJOIN(", ",TRUE,A2:A10)
+TEXTSPLIT|T|teks,pemisah kolom,[pemisah baris],[lewati kosong],[cara cocok],[pengisi]|Pecah teks ke beberapa sel|=TEXTSPLIT(A2,",")
+TIME|D|jam,menit,detik|Susun waktu dari jam, menit, dan detik|=TIME(7,30,0)
+TIMEVALUE|D|teks waktu|Teks menjadi waktu
+TINV|O|peluang,derajat bebas|Versi lama dari T.INV.2T
+TOCOL|A|larik,[abaikan],[per kolom]|Jadikan satu kolom
+TODAY|D||Tanggal hari ini|=TODAY()
+TOROW|A|larik,[abaikan],[per kolom]|Jadikan satu baris
+TRANSPOSE|A|larik|Tukar baris dan kolom|=TRANSPOSE(A1:C5)
+TREND|S|data y,[data x],[x baru],[pakai konstanta]|Nilai di sepanjang garis tren lurus
+TRIM|T|teks|Buang spasi berlebih|=TRIM(A2)
+TRIMMEAN|S|rentang,bagian dibuang|Rata-rata tanpa nilai paling ujung
+TRUE|L||Nilai BENAR
+TRUNC|M|angka,[banyak desimal]|Potong angka di belakang koma tanpa membulatkan
+TTEST|O|data1,data2,ekor,jenis|Versi lama dari T.TEST
+TYPE|I|nilai|Nomor jenis nilai
+UNICHAR|T|kode|Karakter dari kode Unicode
+UNICODE|T|teks|Kode Unicode karakter pertama
+UNIQUE|A|larik,[per kolom],[muncul sekali saja]|Daftar nilai tanpa pengulangan|=UNIQUE(A2:A50)
+UPPER|T|teks|Semua huruf menjadi besar|=UPPER(A2)
+VALUE|T|teks|Teks menjadi angka|=VALUE(A2)
+VALUETOTEXT|T|nilai,[bentuk]|Nilai apa pun menjadi teks
+VAR|O|angka1,[angka2],…|Versi lama dari VAR.S
+VAR.P|S|angka1,[angka2],…|Varians seluruh populasi
+VAR.S|S|angka1,[angka2],…|Varians sampel
+VARA|S|nilai1,[nilai2],…|Varians sampel; teks dihitung 0
+VARP|O|angka1,[angka2],…|Versi lama dari VAR.P
+VARPA|S|nilai1,[nilai2],…|Varians populasi; teks dihitung 0
+VDB|K|harga beli,nilai sisa,umur,periode awal,periode akhir,[faktor],[tanpa beralih]|Penyusutan saldo menurun untuk periode tertentu
+VLOOKUP|R|yang dicari,tabel,nomor kolom,[kira-kira]|Cari di kolom pertama, ambil dari kolom di kanannya|=VLOOKUP(A2,F2:H50,3,FALSE)
+VSTACK|A|larik1,[larik2],…|Tumpuk beberapa rentang ke bawah
+WEEKDAY|D|tanggal,[jenis]|Hari ke berapa dalam seminggu; jenis 2 = Senin 1|=WEEKDAY(B2,2)
+WEEKNUM|D|tanggal,[jenis]|Minggu ke berapa dalam setahun
+WEIBULL|O|x,alfa,beta,kumulatif|Versi lama dari WEIBULL.DIST
+WEIBULL.DIST|S|x,alfa,beta,kumulatif|Sebaran Weibull
+WORKDAY|D|tanggal awal,banyak hari,[hari libur]|Tanggal setelah sekian hari kerja|=WORKDAY(B2,14)
+WORKDAY.INTL|D|tanggal awal,banyak hari,[akhir pekan],[hari libur]|Tanggal setelah sekian hari kerja dengan akhir pekan pilihan sendiri
+WRAPCOLS|A|deret,banyak per kolom,[pengisi]|Lipat satu deret menjadi beberapa kolom
+WRAPROWS|A|deret,banyak per baris,[pengisi]|Lipat satu deret menjadi beberapa baris
+XIRR|K|arus kas,tanggal,[tebakan]|Tingkat pengembalian arus kas pada tanggal yang tidak teratur
+XLOOKUP|R|yang dicari,rentang cari,rentang hasil,[bila tidak ada],[jenis cocok],[arah cari]|Cari nilai lalu ambil pasangannya|=XLOOKUP(A2,F2:F50,H2:H50,"Tidak ada")
+XMATCH|R|yang dicari,rentang,[jenis cocok],[arah cari]|Urutan ke berapa sebuah nilai; bawaannya persis
+XNPV|K|bunga,arus kas,tanggal|Nilai sekarang bersih pada tanggal yang tidak teratur
+XOR|L|syarat1,[syarat2],…|TRUE bila banyaknya syarat yang benar ganjil
+YEAR|D|tanggal|Tahun|=YEAR(B2)
+YEARFRAC|D|tanggal awal,tanggal akhir,[dasar hari]|Selisih dua tanggal dalam pecahan tahun
+Z.TEST|S|data,rata-rata dugaan,[simpangan baku]|Uji z satu sampel
+ZTEST|O|data,rata-rata dugaan,[simpangan baku]|Versi lama dari Z.TEST
