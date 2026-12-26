@@ -119,6 +119,8 @@ internal class CellRec {
     val v = StringBuilder(); var hasV = false
     val f = StringBuilder(); var hasF = false
     var ft = ""; var si: String? = null; var ref: String? = null
+    /** Rumus larik dinamis (hasilnya meluber mengikuti datanya), bukan larik lama {=…} yang ukurannya tetap. */
+    var cm = false
     /** Letak teks mentah sel ini di penampung barisnya: tag pembuka [a]..[b], seluruhnya [a]..[z]. */
     var a = 0; var b = 0; var z = 0
     /** Letak elemen `<f>`-nya. */
@@ -126,7 +128,7 @@ internal class CellRec {
 
     /** Baca dari token `<c>` yang aktif sampai penutupnya; [raw] (bila ada) menampung teks mentahnya. */
     fun read(x: RawXml, prevCol: Int, raw: StringBuilder?) {
-        t = x.attr("t").orEmpty(); s = x.int("s") ?: 0
+        t = x.attr("t").orEmpty(); s = x.int("s") ?: 0; cm = x.attr("cm") != null
         val at = x.attr("r")
         hasR = at != null
         c = if (at != null) colOf(at) else prevCol + 1
@@ -214,9 +216,11 @@ internal class CellText(private val sst: List<String>, private val hasSheet: (St
     var keep: FxKeep? = null; private set
     /** Rumus bentuk berkas (tanpa "="); null = bukan rumus. */
     var body: String? = null; private set
+    /** Rumus larik yang dihitung di sini seperti rumus lain: luberannya hidup, bukan rentang terkunci. */
+    var live = false; private set
 
     fun of(k: CellRec) {
-        keep = null; body = null
+        keep = null; body = null; live = false
         if (k.hasF && k.ft != "dataTable") {
             if (k.f.isNotEmpty()) { body = k.f.toString(); if (k.ft == "shared" && k.si != null) shared[k.si!!] = Master(k.r, k.c, body!!) }
             else if (k.ft == "shared" && k.si != null) body = shared[k.si!!]?.let { FormulaRefs.shiftBody(it.body, k.r - it.r, k.c - it.c) }
@@ -228,9 +232,11 @@ internal class CellText(private val sst: List<String>, private val hasSheet: (St
             if (text.isNotEmpty() && isText(k) && looksTyped(text)) keep = plain.getOrPut(text) { FxKeep(text, text, FxKeep.TEXT) }
             return
         }
-        text = "=" + FxNames.toShow(b)
         val array = k.ft == "array"
-        if (array || !supported(text)) keep = when {
+        text = FxNames.cell(b, array)
+        val sure = supported(text)
+        live = array && sure && (k.cm || (k.ref?.let { CellRec.range(it) }?.isSingle != false && !FxShape.spills(text)))
+        if ((array && !live) || !sure) keep = when {
             k.hasV && k.v.isNotEmpty() || k.t == "str" -> FxKeep(text, typed(k), if (array) FxKeep.ARRAY else FxKeep.FORMULA)
             array -> FxKeep(text, FormulaEngine.LATER, FxKeep.ARRAY)
             else -> null
@@ -545,7 +551,7 @@ internal class SheetReader(
     fun into(sheet: SheetData) {
         val rows = sheet.rows
         val blanks = BlankStyles()
-        val colW = HashMap<Int, Float>(); val arrays = ArrayList<CellRange>()
+        val colW = HashMap<Int, Float>(); val arrays = ArrayList<CellRange>(); val spills = ArrayList<CellRange>()
         val rowH = HashMap<Int, Float>()
         // Tinggi baris yang belum tentu dipakai: Excel bisa mencatat ~1 juta baris kosong bertinggi khusus di bawah isi.
         // Ditampung ringkas (larik primitif) dan baru dipindah ke rowH bila ada isi di bawahnya.
@@ -568,10 +574,13 @@ internal class SheetReader(
                         k.read(x, col, null); k.r = row; col = k.c
                         if (row < 0 || col < 0) continue
                         cells.of(k)
-                        val st = styles.at(k.s); val text = cells.text
-                        if (cells.keep != null) when (cells.keep!!.kind) { FxKeep.FORMULA -> inv.foreign++; FxKeep.ARRAY -> inv.arrays++ }
+                        // isi luberan dihitung dari rumusnya, bukan disimpan sebagai isi sel
+                        val under = spills.isNotEmpty() && !k.hasF && spills.any { it.contains(row, col) }
+                        val st = styles.at(k.s); val text = if (under) "" else cells.text
+                        if (cells.live) k.ref?.let { CellRec.range(it) }?.let { if (!it.isSingle) { spills.add(it); count = maxOf(count, it.bottom + 1); maxCol = maxOf(maxCol, it.right) } }
+                        if (cells.keep != null && !under) when (cells.keep!!.kind) { FxKeep.FORMULA -> inv.foreign++; FxKeep.ARRAY -> inv.arrays++ }
                         // rumus larik & tabel data: selnya satu kesatuan, tidak bisa diubah sebagian
-                        if (k.ft == "array" || k.ft == "dataTable") k.ref?.let { CellRec.range(it) }?.let { if (!it.isSingle) arrays.add(it) }
+                        if ((k.ft == "array" && !cells.live) || k.ft == "dataTable") k.ref?.let { CellRec.range(it) }?.let { if (!it.isSingle) arrays.add(it) }
                         // Sel kosong yang gayanya tidak tampak tidak menjadi sel: lembar dengan format kolom ditarik sampai
                         // baris 1.048.576 dulu membuat jutaan sel kosong. Formatnya diingat untuk saat selnya diisi.
                         if (text.isEmpty() && !st.visibleWhenEmpty) { if (!st.isDefault) blanks.cell(row, col, st); continue }
@@ -582,7 +591,7 @@ internal class SheetReader(
                         val list = rows[row]
                         while (list.size < col) list.add(SheetCell(""))
                         val cell = if (list.size == col) SheetCell(text, st).also { list.add(it) } else list[col].also { it.valStr = text; it.style = st }
-                        cell.keep = cells.keep
+                        cell.keep = if (under) null else cells.keep
                     }
                     x.isName("row") -> {
                         row = x.int("r")?.minus(1) ?: (row + 1); col = -1

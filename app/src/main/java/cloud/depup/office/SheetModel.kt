@@ -117,7 +117,18 @@ class FxKeep(val text: String, val value: Any?, val kind: Int) {
     companion object { const val FORMULA = 0; const val ARRAY = 1; const val TEXT = 2 }
 }
 
-class SheetCell(var valStr: String = "", style: CellStyle = CellStyle.DEFAULT) {
+class SheetCell(valStr: String = "", style: CellStyle = CellStyle.DEFAULT) {
+    var valStr: String = valStr
+        set(v) { field = v; shape = 0 }
+    /** 0 = belum diperiksa, 1 = tidak meluber, 2 = bisa meluber. */
+    private var shape: Byte = 0
+
+    /** Rumus yang hasilnya bisa menempati sel-sel di sekitarnya (FILTER, SORT, "=A1:A9*2"); diperiksa sekali per isi. */
+    val spills: Boolean get() {
+        if (shape == 0.toByte()) shape = if (FxShape.spills(valStr)) 2 else 1
+        return shape == 2.toByte() && kept.let { it == null || it.kind == FxKeep.FORMULA }
+    }
+
     var style: CellStyle = CellStyle.intern(style)
         set(v) { field = CellStyle.intern(v) }
 
@@ -401,6 +412,9 @@ class SheetData(
         if (rowAxis) rowMap = if (n > 0) rowMap.insert(at, n) else rowMap.delete(at, -n)
         else colMap = if (n > 0) colMap.insert(at, n) else colMap.delete(at, -n)
     }
+
+    /** 0 = tampak, 1 = disembunyikan sendiri, 2 = disembunyikan saringan. */
+    fun rowState(r: Int): Int = if (rowH.size(r) <= 0f) 1 else 0
 
     fun cell(r: Int, c: Int): SheetCell? = rows.getOrNull(r)?.getOrNull(c)
 

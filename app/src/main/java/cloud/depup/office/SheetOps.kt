@@ -93,12 +93,15 @@ object SheetOps {
 
     /**
      * Salinan yang berdiri sendiri, tanpa jejak ke berkas asal: warna Tabel Excel menjadi warna sel, rumus yang belum
-     * didukung menjadi hasil terakhirnya. Dipakai bila isi aslinya tidak bisa dipertahankan.
+     * didukung (juga yang memakai nama buatan sendiri & tabel, yang tidak ikut) menjadi hasil terakhirnya. Dipakai bila isi
+     * aslinya tidak bisa dipertahankan. [value] = hasil hitungan sekarang; tanpa itu dipakai hasil simpanan dari Excel.
      */
-    fun detached(s: SheetData): SheetData {
+    fun detached(s: SheetData, value: ((Int, Int) -> Any?)? = null): SheetData {
         val t = SheetData(s.name, ArrayList(s.rows.size), s.cols)
         for ((r, row) in s.rows.withIndex()) t.rows.add(row.mapIndexedTo(ArrayList(row.size)) { c, x ->
-            val k = x.kept; val v = k?.value
+            val loose = value != null && x.kept == null && x.valStr.length > 1 && x.valStr[0] == '=' && FxSyntax.valid(FxNames.toFile(x.valStr.substring(1))) && !FormulaEngine.supported(x.valStr) { true }
+            val k = x.kept ?: if (loose) FxKeep(x.valStr, null, FxKeep.FORMULA) else null
+            val v = if (k == null || k.kind == FxKeep.TEXT) k?.value else if (value != null) value(r, c).takeIf { it !== FormulaEngine.LATER } else k.value
             val text = if (k == null || k.kind == FxKeep.TEXT) x.valStr else when (v) { null -> ""; is Double -> SheetNumber.text(v.toString()); is Boolean -> if (v) "TRUE" else "FALSE"; else -> v.toString() }
             SheetCell(text, s.look(r, c)).also { if (k != null && (k.kind == FxKeep.TEXT || v is String) && text.isNotEmpty()) it.keep = FxKeep(text, text, FxKeep.TEXT) }
         })

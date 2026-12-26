@@ -11,7 +11,9 @@ import java.io.Writer
 internal class SheetPatch(
     private val path: String, private val sheet: SheetData?, private val origin: SheetOrigin?, private val sh: Remap.Shift, private val remap: Remap,
     private val styles: StylePatch, private val strings: StringPatch, private val cells: CellText, private val tail: SheetTail,
-    private val value: (SheetData, Int, Int) -> Any?, private val currency: String,
+    private val calc: BookEngine,
+    /** Penanda rumus larik dinamis (atribut cm); 0 = tidak dipakai. */
+    private val dynamic: Int, private val currency: String,
     /** Teks yang dipaksakan (kepala tabel Excel harus sama dengan nama kolomnya): baris → kolom → teks. */
     private val forced: Map<Int, Map<Int, String>>,
     /** Rumus larik (sel kiri-atas, koordinat asal) yang harus dilepas menjadi nilai. */
@@ -19,6 +21,13 @@ internal class SheetPatch(
 ) {
     /** Sel yang teksnya melewati batas Excel dan dipotong. */
     var trimmed = 0; private set
+
+    private fun value(s: SheetData, r: Int, c: Int): Any? = calc.value(s, r, c)
+    /** Rentang yang ditempati hasil rumus larik. */
+    private val spills: List<CellRange> = if (sheet == null) emptyList() else calc.of(sheet).spills()
+    private fun spillAt(r: Int, c: Int): CellRange? { for (g in spills) if (g.contains(r, c)) return g; return null }
+    /** Sel kosong [x] yang berisi hasil rumus di dekatnya. */
+    private fun over(r: Int, c: Int, x: SheetCell?) = spills.isNotEmpty() && x?.valStr.isNullOrEmpty() && spillAt(r, c) != null
 
     private lateinit var w: Writer
     private var p = ""
@@ -184,13 +193,14 @@ internal class SheetPatch(
     /** Baris sekarang [from] until [to] yang tidak ada di berkas asal. */
     private fun fill(from: Int, to: Int) {
         val s = sheet ?: return
-        for (r in from until minOf(to, s.rows.size)) {
-            rowXf = -1; out.setLength(0); val any = more(s.rows[r], r, 0, FormulaRefs.MAX_COLS)
+        val last = maxOf(s.rows.size, (spills.maxOfOrNull { it.bottom } ?: -1) + 1)
+        for (r in from until minOf(to, last)) {
+            rowXf = -1; out.setLength(0); val any = more(s.rows.getOrNull(r), r, 0, FormulaRefs.MAX_COLS)
             val h = s.rowH.sizes[r]
             if (!any && h == null) continue
             blank(r, h, any)
         }
-        if (to > s.rows.size) for ((r, h) in s.rowH.sizes.subMap(maxOf(from, s.rows.size), to)) { out.setLength(0); blank(r, h, false) }
+        if (to > last) for ((r, h) in s.rowH.sizes.subMap(maxOf(from, last), to)) { out.setLength(0); blank(r, h, false) }
     }
     private fun blank(r: Int, h: Float?, any: Boolean) {
         w.write("<${p}row r=\"${r + 1}\"" + (if (h == null) "" else if (h <= 0f) " hidden=\"1\"" else " ht=\"${pt(h)}\" customHeight=\"1\""))
@@ -246,15 +256,18 @@ internal class SheetPatch(
     /** Sel sekarang [from] until [to] yang tidak punya sel di berkas asal. Mengembalikan true bila ada yang ditulis. */
     private fun more(cur: List<SheetCell>?, r: Int, from: Int, to: Int): Boolean {
         val f = forced[r]; var any = false
-        val end = minOf(to, maxOf(cur?.size ?: 0, f?.keys?.maxOrNull()?.plus(1) ?: 0))
+        var end = maxOf(cur?.size ?: 0, f?.keys?.maxOrNull()?.plus(1) ?: 0)
+        for (g in spills) if (r in g.top..g.bottom) end = maxOf(end, g.right + 1)
+        end = minOf(to, end)
         for (c in from until end) {
             val x = cur?.getOrNull(c); val t = f?.get(c)
-            if (t == null && (x == null || x.isBlank)) continue
-            val st = x?.style ?: CellStyle.DEFAULT
+            val under = t == null && over(r, c, x)
+            if (t == null && !under && (x == null || x.isBlank)) continue
+            val st = if (under) calc.spillStyle(sheet!!, r, c).let { h -> (x?.style ?: CellStyle.DEFAULT).copy(numFmt = h.numFmt, fmt = h.fmt) } else x?.style ?: CellStyle.DEFAULT
             // format baris/kolom di berkas yang tampilannya sama dipakai langsung (kunci sel, indentasi ikut terjaga)
             val h = intArrayOf(rowXf, colXf(c), 0).firstOrNull { it >= 0 && styles.at(it) == st }
             if (t == null) long(x)
-            fresh(r, c, h ?: styles.xf(st, null), t ?: CellOut.of(x, currency))
+            fresh(r, c, h ?: styles.xf(st, null), t ?: if (under) CellOut.Spill(value(sheet!!, r, c)) else CellOut.of(x, currency))
             any = true
         }
         return any
@@ -265,16 +278,18 @@ internal class SheetPatch(
     private fun fresh(r: Int, c: Int, s0: Int, v: Any?) {
         val s = if (v == null || v is String) s0 else styles.unquoted(s0)
         out.append('<').append(p).append("c r=\"").append(CellRange.a1(r, c)).append('"'); if (s != 0) out.append(" s=\"").append(s).append('"')
+        if (v is CellOut.Fx && v.array && dynamic > 0) out.append(" cm=\"").append(dynamic).append('"')
         if (v is CellOut.Fx) {
             val y = value(sheet!!, r, c)
             type(y)?.let { out.append(" t=\"").append(it).append('"') }
-            out.append("><").append(p).append('f'); if (v.array) out.append(" t=\"array\" ref=\"").append(CellRange.a1(r, c)).append('"')
+            out.append("><").append(p).append('f'); if (v.array) out.append(" t=\"array\" ref=\"").append((spillAt(r, c)?.takeIf { it.top == r && it.left == c } ?: CellRange(r, c, r, c)).ref()).append('"')
             out.append('>').append(XmlEl.escText(remap.columns(v.body, inside(r, c)))).append("</").append(p).append("f>")
             result(y); out.append("</").append(p).append("c>")
             return
         }
         when (v) {
             null -> { out.append("/>"); return }
+            is CellOut.Spill -> { if (v.value == null) { out.append("/>"); return }; type(v.value)?.let { out.append(" t=\"").append(it).append('"') }; out.append('>'); result(v.value) }
             is String -> if (strings.shared) out.append(" t=\"s\"><").append(p).append("v>").append(strings.index(v)).append("</").append(p).append("v>")
                 else out.append(" t=\"inlineStr\"><").append(p).append("is><").append(p).append("t xml:space=\"preserve\">").append(XmlEl.escText(XlsxText.encode(v))).append("</").append(p).append("t></").append(p).append("is>")
             else -> { type(v)?.let { out.append(" t=\"").append(it).append('"') }; out.append('>'); result(v) }
@@ -307,7 +322,14 @@ internal class SheetPatch(
         val st = cur?.style ?: CellStyle.DEFAULT; val ct = cur?.valStr ?: ""
         val sameStyle = s == null || st == was || (blank && ct.isEmpty() && must == null && st.isDefault)
         val placed = if (body == null) null else remap.place(body, sh)
-        val same = s == null || if (body != null) must == null && (if (placed == body) ct == cells.text else ct == "=" + FxNames.toShow(placed!!))
+        if (s != null && must == null && over(r, c, cur)) {
+            // isi luberan: disalin bila nilainya masih sama
+            val v = value(s, r, c); val st1 = calc.spillStyle(s, r, c, cur).let { h -> st.copy(numFmt = h.numFmt, fmt = h.fmt) }
+            val xf = if (st1 == was || (was.numFmt == CellNumFmt.GENERAL && was.fmt.isEmpty() && st == was.copy(numFmt = st.numFmt, fmt = st.fmt))) k.s else styles.xf(st1, k.s)
+            if (!k.hasF && xf == k.s && k.hasR && r == k.r && c == k.c && sameValue(if (k.hasV) cells.typed(k) else null, v)) { strings.use(si); out.append(raw, k.a, k.z); return false }
+            gone(); fresh(r, c, xf, CellOut.Spill(v)); return true
+        }
+        val same = s == null || if (body != null) must == null && (if (placed == body) ct == cells.text else ct == FxNames.cell(placed!!, k.ft == "array"))
             else ct == cells.text && (must == null || (must == ct && cells.isText(k)))
         if (!same) {
             gone(); if (must == null) long(cur)
@@ -326,10 +348,12 @@ internal class SheetPatch(
             when (k.ft) {
                 "shared" -> if (body == null) fx = "" else if (!remap.identity || k.si in orphan) fx = "<${p}f>${XmlEl.escText(full)}</${p}f>"
                 "array", "dataTable" -> {
+                    // larik yang dihitung di sini: rentangnya mengikuti luberannya sekarang
+                    val now = if (s != null && cells.live) (spillAt(r, c)?.takeIf { it.top == r && it.left == c } ?: CellRange(r, c, r, c)).ref() else null
                     if (SheetData.cellKey(k.r, k.c) in loose) fx = ""
-                    else if (!remap.identity) {
+                    else if (!remap.identity || (now != null && now != k.ref?.replace("$", ""))) {
                         val e = XmlEl.parse(raw.substring(k.fa, k.fz))
-                        val ref = e["ref"]?.let { sh.sqref(it) } ?: at
+                        val ref = now ?: e["ref"]?.let { sh.sqref(it) } ?: at
                         val a = e["r1"]; val b = e["r2"]; val na = a?.let { sh.cell(it) }; val nb = b?.let { sh.cell(it) }
                         if ((a != null && na == null) || (b != null && nb == null)) fx = "" else {
                             e["ref"] = ref; if (a != null) e["r1"] = na; if (b != null) e["r2"] = nb

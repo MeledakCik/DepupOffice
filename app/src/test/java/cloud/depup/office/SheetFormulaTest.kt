@@ -103,7 +103,8 @@ class SheetFormulaTest {
     @Test
     fun supportedDetection() {
         assertTrue(FormulaEngine.supported("=SUM(A1:A3)+IF(B1>2,1,0)"))
-        assertTrue(!FormulaEngine.supported("=XLOOKUP(A1,B:B,C:C)"))
+        assertTrue(FormulaEngine.supported("=XLOOKUP(A1,B:B,C:C)"))
+        assertTrue(!FormulaEngine.supported("=CUBEVALUE(\"x\",A1)")); assertTrue(!FormulaEngine.supported("=VLOOKUP(A1)"))
         assertTrue(!FormulaEngine.supported("=Sheet2!A1"))
     }
 
@@ -119,7 +120,7 @@ class SheetFormulaTest {
                 override fun rowCount() = 20
                 override fun colCount() = 6
                 override fun number(text: String) = SheetNumber.parse(text)
-                override fun stored(r: Int, c: Int) = kept["$name!${CellRange.a1(r, c)}"]?.let { FormulaEngine.Stored(it) }
+                override fun stored(r: Int, c: Int) = kept["$name!${CellRange.a1(r, c)}"]?.let { FormulaEngine.Stored(it, it is String) }
                 override fun sheet(name: String) = get(name)
                 override fun hasName(name: String) = name == "TotalJual"
             }) }
@@ -148,11 +149,14 @@ class SheetFormulaTest {
 
     @Test
     fun unsupportedFormulasKeepExcelResult() {
-        val b = book(mapOf("S" to mapOf("A1" to "=SUMIFS(B1:B3,C1:C3,1)", "A2" to "=A1*2", "A3" to "=XLOOKUP(1,B1:B2,C1:C2)", "A4" to "=TotalJual+1", "A5" to "=NGAWUR(1)", "A6" to "=SUM(1",
-            "A7" to "=IFERROR(A3,\"ganti\")", "B5" to "== Judul ==")), mapOf("S!A1" to 41.0, "S!B5" to "== Judul =="))("S")
+        val b = book(mapOf("S" to mapOf("A1" to "=CUBEVALUE(\"x\",C1)", "A2" to "=A1*2", "A3" to "=GETPIVOTDATA(\"a\",B1)", "A4" to "=TotalJual+1", "A5" to "=NGAWUR(1)", "A6" to "=SUM(1",
+            "A7" to "=IFERROR(A3,\"ganti\")", "A8" to "=TotalJual*3", "B5" to "== Judul ==")), mapOf("S!A1" to 41.0, "S!A8" to 9.0, "S!B5" to "== Judul =="))("S")
         assertEquals(41.0, b.value(0, 0)); assertEquals(82.0, b.value(1, 0))
         assertEquals(FormulaEngine.LATER, b.value(2, 0)); assertEquals(FormulaEngine.LATER, b.value(3, 0))
         assertEquals("#NAME?", b.value(4, 0).toString()); assertEquals("#ERROR!", b.value(5, 0).toString()); assertEquals("== Judul ==", b.value(4, 1))
+        // galat yang ditangkap IFERROR bukan "belum didukung": hasilnya tidak boleh tampak seolah sudah dihitung
+        assertEquals(FormulaEngine.LATER, b.value(6, 0))
+        assertEquals(9.0, b.value(7, 0)); assertTrue(b.isBorrowed(7, 0)); assertTrue(!b.isBorrowed(1, 0))
     }
 
     @Test

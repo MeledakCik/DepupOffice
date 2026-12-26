@@ -22,9 +22,9 @@ class XlsxPatchTest {
     private class Work(val src: File, val sheets: MutableList<SheetData>, val names: Set<String>) {
         val engine = BookEngine({ sheets }, { "Rp" }, { names })
         operator fun get(n: String) = sheets.first { it.name == n }
-        fun save(out: File = File.createTempFile("hasil", ".xlsx"), value: (SheetData, Int, Int) -> Any? = { s, r, c -> engine.value(s, r, c) }): Saved {
+        fun save(out: File = File.createTempFile("hasil", ".xlsx"), engine: BookEngine = this.engine): Saved {
             engine.clear()
-            val r = XlsxPatch.save(src, out, sheets, value)
+            val r = XlsxPatch.save(src, out, sheets, engine)
             return Saved(out, r)
         }
     }
@@ -73,7 +73,7 @@ class XlsxPatchTest {
         val w = open("rich.xlsx"); val s = w.save()
         ZipFile(w.src).use { z ->
             for (e in z.entries()) {
-                if (e.name in setOf("xl/workbook.xml", "docProps/core.xml", "xl/worksheets/sheet2.xml")) continue   // waktu simpan & hasil hitung ulang
+                if (e.name in setOf("xl/workbook.xml", "docProps/core.xml", "xl/worksheets/sheet2.xml", "xl/worksheets/sheet3.xml")) continue   // waktu simpan & hasil hitung ulang
                 assertArrayEquals(e.name, z.getInputStream(e).readBytes(), s.bytes(e.name))
             }
         }
@@ -99,7 +99,7 @@ class XlsxPatchTest {
     @Test
     fun nothingEditedMeansTheSameFile() {
         val w = open("rich.xlsx"); val f = File.createTempFile("sama", ".xlsx")
-        val r = XlsxPatch.save(w.src, f, w.sheets, { s, a, b -> w.engine.value(s, a, b) }, edited = false)
+        val r = XlsxPatch.save(w.src, f, w.sheets, w.engine, edited = false)
         assertArrayEquals(w.src.readBytes(), f.readBytes()); assertEquals(3, r.inventory.charts)
     }
 
@@ -129,9 +129,9 @@ class XlsxPatchTest {
     @Test
     fun detachedCopyKeepsWhatIsVisible() {
         val w = open("rich.xlsx"); val book = w.sheets.map { SheetOps.detached(it) }; val en = BookEngine({ book }); val f = File.createTempFile("nilai", ".xlsx")
-        XlsxPatch.create(f, book, { s, r, c -> en.value(s, r, c) })
+        XlsxPatch.create(f, book, en)
         val b = XlsxBook.read(f)!!; val p = b.sheets[0]
-        assertEquals("30", p.cell(11, 1)!!.valStr); assertEquals("=B2*C2", p.cell(1, 3)!!.valStr); assertEquals("3273012345678901", p.cell(16, 0)!!.valStr)
+        assertEquals("=XLOOKUP(\"Susu\",A2:A9,B2:B9)", p.cell(11, 1)!!.valStr); assertEquals("=B2*C2", p.cell(1, 3)!!.valStr); assertEquals("3273012345678901", p.cell(16, 0)!!.valStr)
         assertTrue("warna tabel ikut sebagai warna sel", b.sheets[2].cell(2, 1)!!.style.fill != 0)
     }
 
@@ -337,7 +337,8 @@ class XlsxPatchTest {
     @Test
     fun failedSaveLeavesTheOldFile() {
         val w = open("rich.xlsx"); val out = File.createTempFile("lama", ".xlsx").also { it.writeText("isi lama") }
-        try { w.save(out) { _, _, _ -> throw IllegalStateException("mesin gagal") }; fail() } catch (_: IllegalStateException) {}
+        val broken = object : BookEngine({ w.sheets }) { override fun value(s: SheetData, r: Int, c: Int): Any? = throw IllegalStateException("mesin gagal") }
+        try { w.save(out, broken); fail() } catch (_: IllegalStateException) {}
         assertEquals("isi lama", out.readText()); assertFalse(File(out.path + Durable.PART).exists())
     }
 
@@ -367,7 +368,7 @@ class XlsxPatchTest {
     fun brandNewBookUsesTheSamePath() {
         val s = SheetData("Data", mutableListOf(mutableListOf(SheetCell("Harga", CellStyle(bold = true, fill = 0xFF22AA88.toInt())), SheetCell("Rp 15.000", CellStyle(numFmt = CellNumFmt.CURRENCY)), SheetCell("=B1*2"))), 3)
         val book = listOf(s); val en = BookEngine({ book }); val f = File.createTempFile("baru", ".xlsx")
-        XlsxPatch.create(f, book, { x, r, c -> en.value(x, r, c) })
+        XlsxPatch.create(f, book, en)
         val b = XlsxBook.read(f)!!.sheets.single()
         assertEquals("Data", b.name); assertEquals("15000", b.cell(0, 1)!!.valStr); assertEquals(CellNumFmt.CURRENCY, b.cell(0, 1)!!.style.numFmt); assertEquals("=B1*2", b.cell(0, 2)!!.valStr)
     }
@@ -407,5 +408,50 @@ class XlsxPatchTest {
         SheetOps.insertRows(w.sheets, s, 0, 4)
         val r = w.save(); assertTrue(r["xl/threadedComments/threadedComment1.xml"].contains("ref=\"B7\"")); assertEquals("Siti", r.read().sheets[0].noteAt(6, 1)!!.author)
         assertEquals("memperpanjang kisi tidak menulis baris kosong", -1, r["xl/worksheets/sheet1.xml"].indexOf("<row r=\"${s.rows.size}\"/>"))
+    }
+
+    // ---------- rumus larik ----------
+
+    @Test
+    fun dynamicArraysStayAliveAfterReopening() {
+        val w = open("dyn.xlsx"); val d = w["Data"]; val e = w.engine
+        fun row(s: SheetData, en: BookEngine, r: Int) = (4..6).joinToString("|") { en.text(s, r, it) }
+        // luberan dari berkas dihitung lagi, bukan isi mati; tanggalnya tampil seperti di sumbernya
+        assertEquals("", d.cell(2, 4)?.valStr.orEmpty()); assertEquals("Ani|95|19/12/2025", row(d, e, 2)); assertEquals("", row(d, e, 4).replace("|", ""))
+        assertEquals("=SUM((B2:B5>65)*B2:B5)", d.cell(7, 0)!!.valStr); assertEquals(245.0, e.value(d, 7, 0)); assertEquals(610.0, e.value(d, 8, 0))
+        // larik lama beberapa sel tetap terkunci; rumus biasa memakai sel yang sebaris
+        assertEquals(FxKeep.ARRAY, d.cell(9, 0)!!.kept!!.kind); assertEquals(1, d.arrays.size); assertEquals("=@B2:B5*2", d.cell(2, 8)!!.valStr); assertEquals(190.0, e.value(d, 2, 8)); assertEquals("#VALUE!", e.value(d, 11, 0).toString())
+
+        // tanpa suntingan: lembarnya sama persis
+        val same = w.save(); assertEquals(String(ZipFile(w.src).use { z -> z.getInputStream(z.getEntry("xl/worksheets/sheet1.xml")).readBytes() }), same["xl/worksheets/sheet1.xml"])
+
+        // data berubah: luberannya bertambah satu baris, rentang & isinya ikut tersimpan
+        d.cell(4, 1)!!.valStr = "90"; val s = w.save(); val x = cells(s["xl/worksheets/sheet1.xml"])
+        assertTrue(x["E2"], x["E2"]!!.contains("cm=\"1\"") && x["E2"]!!.contains("ref=\"E2:G5\"")); assertTrue(x["E5"], x["E5"]!!.contains("t=\"str\"") && x["E5"]!!.contains("<v>Dewi</v>")); assertTrue(x["G5"]!!.contains("<v>46030</v>"))
+        val b = s.read(); val en = BookEngine({ b.sheets }); assertEquals("Dewi|90|08/01/2026", row(b.sheets[0], en, 4)); assertEquals("", b.sheets[0].cell(4, 4)?.valStr.orEmpty())
+
+        // baris disisipkan di atasnya: rumus dan luberannya ikut turun
+        SheetOps.insertRows(w.sheets, d, 1, 2); val m = cells(w.save()["xl/worksheets/sheet1.xml"])
+        assertTrue(m["E4"], m["E4"]!!.contains("ref=\"E4:G7\"") && m["E4"]!!.contains("FILTER(A4:C7,B4:B7&gt;65)")); assertTrue(m["E7"]!!.contains("Dewi")); assertFalse("E3" in m)
+
+        // luberannya menyusut: sisa isi lama tidak tertinggal
+        for (r in 4..6) d.cell(r, 1)!!.valStr = "1"; val z = cells(w.save()["xl/worksheets/sheet1.xml"])
+        assertTrue(z["E4"]!!.contains("ref=\"E4:G4\"")); assertFalse(z["E5"].orEmpty().contains("<v>"))
+    }
+
+    @Test
+    fun newDynamicArraysCarryExcelMetadata() {
+        val s = SheetData("Data", mutableListOf(mutableListOf(SheetCell("b"), SheetCell("=SORT(A1:A3)")), mutableListOf(SheetCell("a")), mutableListOf(SheetCell("c"), SheetCell(""), SheetCell("=SUM(LEN(A1:A3))"))), 3)
+        val en = BookEngine({ listOf(s) }); val f = File.createTempFile("larik", ".xlsx"); XlsxPatch.create(f, listOf(s), en)
+        ZipFile(f).use { z ->
+            fun part(n: String) = z.getInputStream(z.getEntry(n)).reader().readText()
+            val x = cells(part(z.entries().asSequence().first { it.name.startsWith("xl/worksheets/sheet") }.name))
+            assertTrue(x["B1"], x["B1"]!!.contains("cm=\"1\"") && x["B1"]!!.contains("<f t=\"array\" ref=\"B1:B3\">_xlfn._xlws.SORT(A1:A3)</f><v>a</v>")); assertTrue(x["B3"]!!.contains("<v>c</v>")); assertTrue(x["C3"]!!.contains("ref=\"C3\""))
+            // penandanya sama dengan yang ditulis Excel
+            val want = javaClass.getResourceAsStream("/xlsx/dyn.xlsx")!!.use { ins -> java.util.zip.ZipInputStream(ins).let { q -> var t = ""; while (true) { val e = q.nextEntry ?: break; if (e.name == "xl/metadata.xml") t = q.readBytes().toString(Charsets.UTF_8) }; t } }
+            fun flat(t: String): String { val r = XmlEl.doc(t).root; fun go(e: XmlEl): String { return e.local + e.attrs.filterKeys { !it.startsWith("xmlns") }.toSortedMap() + e.els.joinToString("", "(", ")") { go(it) } }; return go(r) }
+            assertEquals(flat(want), flat(part("xl/metadata.xml"))); assertTrue(part("[Content_Types].xml").contains("sheetMetadata+xml")); assertTrue(part("xl/_rels/workbook.xml.rels").contains("sheetMetadata"))
+        }
+        val b = XlsxBook.read(f)!!.sheets[0]; val e2 = BookEngine({ listOf(b) }); assertEquals("abc", (0..2).joinToString("") { e2.text(b, it, 1) }); assertEquals(3.0, e2.value(b, 2, 2))
     }
 }

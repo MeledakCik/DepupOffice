@@ -78,6 +78,18 @@ object CellEntry {
         }
         return null
     }
+    /**
+     * Angka dari teks tanggal, jam, atau persen di dalam rumus ("25/12/2026", "08:15", "12,5%"); null = bukan. [base] =
+     * selisih nomor seri tanggal buku kerja.
+     */
+    fun serialOf(text: String, base: Int = 0): Double? {
+        val t = text.trim(); if (t.isEmpty() || t.length > 40 || t.none { it in '0'..'9' }) return null
+        date(t)?.let { return it - base }
+        if (':' in t) TIME.matchEntire(t)?.let { m -> return time(m) }
+        PERCENT.matchEntire(t)?.let { m -> return SheetNumber.parse(m.groupValues[1].trim())?.let { scaled(it) } }
+        return null
+    }
+
     /** Tahun dua angka seperti Excel: 00–29 = 2000-an, 30–99 = 1900-an. */
     private fun year(s: String): Int = s.toInt().let { if (s.length == 4) it else if (it < 30) 2000 + it else 1900 + it }
 

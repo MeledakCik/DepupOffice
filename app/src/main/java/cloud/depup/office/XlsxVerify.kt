@@ -10,7 +10,7 @@ internal object XlsxVerify {
     class Bad(message: String) : java.io.IOException(message)
 
     /** [released] = tabel yang memang sengaja dilepas menjadi sel biasa, per lembar. */
-    fun check(src: File, out: File, sheets: List<SheetData>, currency: String = "Rp", released: Map<SheetData, Int> = emptyMap()): XlsxInventory {
+    fun check(src: File, out: File, sheets: List<SheetData>, currency: String = "Rp", released: Map<SheetData, Int> = emptyMap(), spills: (SheetData) -> List<CellRange> = { emptyList() }): XlsxInventory {
         val inv = XlsxInventory()
         XlsxPackage(out).use { pk ->
             links(pk)
@@ -24,7 +24,7 @@ internal object XlsxVerify {
                 val old = was.sheets.filter { it.loaded }.associateBy { it.index }
                 for ((i, m) in live.withIndex()) {
                     val s = sheets[i]
-                    val n = Scan(pk, m, styles, CellText(sst) { it.lowercase() in known }, s, currency).run(inv)
+                    val n = Scan(pk, m, styles, CellText(sst) { it.lowercase() in known }, s, currency, spills(s)).run(inv)
                     // lembar yang susunannya tidak berubah: tidak boleh ada satu pun yang hilang
                     val o = s.origin?.let { old[it.index] }
                     if (o != null && s.rowMap.identity && s.colMap.identity) {
@@ -56,7 +56,7 @@ internal object XlsxVerify {
     private val WHAT = listOf("format bersyarat", "validasi data", "tautan", "sparkline", "tabel", "pemisah halaman", "rentang terproteksi", "objek", "pengaturan lembar")
 
     /** Satu lintasan mengalir atas sebuah lembar: menghitung isinya dan (bila [s] ada) mencocokkan tiap selnya. */
-    private class Scan(val pk: XlsxPackage, val m: XlsxSheetMeta, val styles: StyleBook?, val cells: CellText?, val s: SheetData?, val currency: String) {
+    private class Scan(val pk: XlsxPackage, val m: XlsxSheetMeta, val styles: StyleBook?, val cells: CellText?, val s: SheetData?, val currency: String, val spills: List<CellRange> = emptyList()) {
         fun run(inv: XlsxInventory?): IntArray {
             val n = IntArray(9); val k = CellRec(); val si = HashSet<String>(); var seen = 0L
             var row = -1; var col = -1; var data = false; var defH = 15f; var merges: ArrayList<CellRange>? = null; val tables = ArrayList<String>()
@@ -143,6 +143,7 @@ internal object XlsxVerify {
             val c = cells!!; val cur = s!!.cell(k.r, k.c); val st = styles!!.at(k.s); val a1 = CellRange.a1(k.r, k.c)
             inv?.let { v -> when (c.keep?.kind) { FxKeep.FORMULA -> v.foreign++; FxKeep.ARRAY -> v.arrays++ } }
             val want = CellOut.of(cur, currency)
+            if (want == null && spills.any { it.contains(k.r, k.c) }) { if (k.hasF) throw Bad("${m.name}: $a1 seharusnya hasil rumus lain"); return false }
             if (want == null) { if (c.text.isNotEmpty() && !isHead(k)) throw Bad("${m.name}: $a1 seharusnya kosong") }
             else {
                 val ok = when (want) {
@@ -151,7 +152,7 @@ internal object XlsxVerify {
                     is Boolean -> k.t == "b" && c.text == (if (want) "TRUE" else "FALSE")
                     is FormulaEngine.FErr -> k.t == "e" && c.text == want.code
                     // rumus: bentuknya boleh berubah hanya pada nama kolom tabel; larik yang dilepas menjadi nilai
-                    is CellOut.Fx -> c.body != null && (FxNames.toFile(c.body!!) == want.body || want.body.contains('[') || c.text == cur!!.valStr) || (c.body == null && cur!!.kept?.kind == FxKeep.ARRAY)
+                    is CellOut.Fx -> c.body != null && (FxNames.toFile(c.body!!, true) == want.body || want.body.contains('[') || c.text == cur!!.valStr) || (c.body == null && cur!!.kept?.kind == FxKeep.ARRAY)
                     else -> false
                 }
                 if (!ok && !isHead(k)) throw Bad("${m.name}: isi $a1 berbeda")

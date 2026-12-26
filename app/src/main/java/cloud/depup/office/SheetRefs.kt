@@ -383,36 +383,95 @@ object FxNames {
     /** Fungsi Excel sungguhan (walau belum dihitung di Depup) — bukan salah ketik. */
     fun known(name: String): Boolean { val u = name.uppercase(); return u in CLASSIC || u in XLFN || u in XLWS || u.startsWith("_XL") }
 
+    private const val PM = "_xlpm."
+
     /** Rumus berkas → yang ditampilkan & disunting. */
-    fun toShow(f: String): String = if (!f.contains(FN, true)) f else FormulaRefs.rewrite(f, object : FormulaRefs.Visitor {
+    fun toShow(f: String): String = if (!f.contains("_xl", true)) f else single(FormulaRefs.rewrite(f, object : FormulaRefs.Visitor {
         override fun func(name: String): String? {
             val u = name.uppercase()
             return when {
                 u.startsWith("_XLFN._XLWS.") && u.substring(12) in XLWS -> name.substring(12)
                 u.startsWith("_XLFN.") && u.substring(6) in XLFN -> name.substring(6)
+                u.startsWith("_XLPM.") -> name.substring(6)
                 else -> null
             }
         }
+        override fun word(name: String) = if (name.startsWith(PM, true)) name.substring(6) else null
+    }))
+
+    /** _xlfn.SINGLE(A1:A9) → @A1:A9. */
+    private fun single(f: String): String {
+        val k = "_xlfn.SINGLE("; var s = f
+        while (true) {
+            val a = s.indexOf(k, ignoreCase = true); if (a < 0) return s
+            var d = 1; var q = false; var i = a + k.length
+            while (i < s.length) { val c = s[i]; if (c == '"') q = !q else if (!q) { if (c == '(') d++ else if (c == ')' && --d == 0) break }; i++ }
+            if (i >= s.length) return s
+            val x = s.substring(a + k.length, i); val simple = x.none { it in "+-*/^&=<>%, " }
+            s = s.substring(0, a) + "@" + (if (simple) x else "($x)") + s.substring(i + 1)
+        }
+    }
+
+    /**
+     * Isi sel (diawali "=") untuk rumus berkas [f]. Rumus biasa memakai kebiasaan lama Excel (rentang di tempat satu nilai =
+     * sel yang sebaris), jadi tandanya "@" ditampilkan; rumus larik apa adanya.
+     */
+    fun cell(f: String, array: Boolean): String = ("=" + toShow(f)).let { if (array) it else FxShape.modern(it) }
+
+    /**
+     * Rumus yang disunting (tanpa "=") → bentuk berkas: huruf besar, awalan fungsi baru, AVG → AVERAGE, dan kebiasaan
+     * Excel Indonesia (pemisah argumen ";", koma desimal) → bentuk baku. [array] = ditulis sebagai rumus larik.
+     */
+    fun toFile(f: String, array: Boolean = false): String {
+        val t = tidy(f); val own = FxShape.locals(t).filterTo(HashSet()) { !it.startsWith(PM) }
+        return FormulaRefs.rewrite(FxShape.plain(t, array), object : FormulaRefs.Visitor {
+            override fun ref(p: FormulaRefs.Prefix?, a: FormulaRefs.Ref, b: FormulaRefs.Ref?) = (p?.raw ?: "") + if (b == null) "$a" else "$a:$b"
+            override fun word(name: String) = name.uppercase().let { if (it == "TRUE" || it == "FALSE") it else if (own.isNotEmpty() && name.lowercase() in own) PM + name else null }
+            override fun func(name: String): String {
+                val u = name.uppercase()
+                return when { own.isNotEmpty() && name.lowercase() in own -> PM + name; u in XLWS -> WS + u; u in XLFN -> FN + u; u == "AVG" -> "AVERAGE"; u.startsWith("_XL") -> name; else -> u }
+            }
+        })
+    }
+
+    /** Ketikan → rumus baku yang enak dibaca: huruf besar, tanpa awalan berkas. Dipakai saat ketikan selesai. */
+    fun neat(f: String): String = FormulaRefs.rewrite(tidy(f), object : FormulaRefs.Visitor {
+        override fun ref(p: FormulaRefs.Prefix?, a: FormulaRefs.Ref, b: FormulaRefs.Ref?) = (p?.raw ?: "") + if (b == null) "$a" else "$a:$b"
+        override fun word(name: String) = name.uppercase().takeIf { it == "TRUE" || it == "FALSE" }
+        override fun func(name: String) = name.uppercase().takeIf { FxLib.of(it) != null || known(it) }
     })
 
     /**
-     * Rumus yang disunting (tanpa "=") → bentuk berkas: huruf besar, awalan fungsi baru, AVG → AVERAGE, dan pemisah
-     * argumen ";" (kebiasaan Excel Indonesia) → ",".
+     * Pemisah argumen ";" → "," dan koma desimal → titik. Koma di antara dua angka adalah desimal bila rumusnya memakai ";"
+     * sebagai pemisah, atau bila letaknya di luar tanda kurung fungsi ("=A1*1,5").
      */
-    fun toFile(f: String): String = FormulaRefs.rewrite(commas(f.trim()), object : FormulaRefs.Visitor {
-        override fun ref(p: FormulaRefs.Prefix?, a: FormulaRefs.Ref, b: FormulaRefs.Ref?) = (p?.raw ?: "") + if (b == null) "$a" else "$a:$b"
-        override fun word(name: String) = name.uppercase().takeIf { it == "TRUE" || it == "FALSE" }
-        override fun func(name: String): String {
-            val u = name.uppercase()
-            return when { u in XLWS -> WS + u; u in XLFN -> FN + u; u == "AVG" -> "AVERAGE"; u.startsWith("_XL") -> name; else -> u }
+    fun tidy(f0: String): String {
+        val f = f0.trim()
+        if (f.indexOf(';') < 0 && f.indexOf(',') < 0) return f
+        val sb = StringBuilder(f); var q = false; var name = false; var br = 0; var curly = 0; val fn = ArrayList<Boolean>(); var semi = false; val commas = ArrayList<Int>()
+        for (i in f.indices) {
+            val c = f[i]
+            if (c == '"' && !name) { q = !q; continue }
+            if (q) continue
+            if (c == '\'' && br == 0) { name = !name; continue }
+            if (name) continue
+            when (c) {
+                '[' -> br++; ']' -> br--
+                '{' -> curly++; '}' -> curly--
+                '(' -> fn.add(i > 0 && (f[i - 1].isLetterOrDigit() || f[i - 1] == '.' || f[i - 1] == '_'))
+                ')' -> fn.removeLastOrNull()
+                ';' -> if (br == 0 && curly == 0) { semi = true; sb.setCharAt(i, ',') }
+                ',' -> if (br == 0 && curly == 0 && number(f, i)) commas.add(if (fn.lastOrNull() == true) i else -1 - i)
+            }
         }
-    })
-
-    private fun commas(f: String): String {
-        if (f.indexOf(';') < 0) return f
-        val sb = StringBuilder(f); var q = false; var d = 0
-        for (i in f.indices) when (f[i]) { '"' -> q = !q; '{' -> if (!q) d++; '}' -> if (!q) d--; ';' -> if (!q && d == 0) sb.setCharAt(i, ',') }
+        for (k in commas) if (k < 0) sb.setCharAt(-1 - k, '.') else if (semi) sb.setCharAt(k, '.')
         return sb.toString()
+    }
+    /** Koma di [i] diapit angka, dan angka di depannya bukan nomor baris sebuah sel ("A1,5"). */
+    private fun number(f: String, i: Int): Boolean {
+        if (i == 0 || i + 1 >= f.length || f[i - 1] !in '0'..'9' || f[i + 1] !in '0'..'9') return false
+        var k = i - 1; while (k >= 0 && f[k] in '0'..'9') k--
+        return k < 0 || !(f[k].isLetter() || f[k] == '$' || f[k] == ':' || f[k] == '.' || f[k] == '_')
     }
 }
 
@@ -474,16 +533,26 @@ object FxSyntax {
             if (eat('!')) return i < f.length && f[i] != '(' && operand()
             if (i < f.length && f[i] == '(') {
                 if (f[a] == '$') return false
+                // banyak argumennya harus cocok: "=VLOOKUP(A1)" di berkas membuat Excel menawarkan perbaikan
+                val fn = FxLib.of(f.substring(a, i).uppercase().removePrefix("_XLFN.").removePrefix("_XLWS."))
                 i++; ws()
-                if (eat(')')) return true
+                if (eat(')')) return tail(fn == null || fn.min == 0)
+                var n = 1
                 while (true) {
                     ws()
                     if (i < f.length && (f[i] == ',' || f[i] == ')')) {} else if (!expr()) return false
-                    ws(); if (eat(',')) continue
-                    return eat(')')
+                    ws(); if (eat(',')) { n++; continue }
+                    return eat(')') && tail(fn == null || n in fn.min..fn.max)
                 }
             }
             if (i < f.length && f[i] == '[') return brackets()
+            return true
+        }
+
+        /** Hasil fungsi yang langsung dipanggil: LAMBDA(x,x*2)(5). */
+        fun tail(ok: Boolean): Boolean {
+            if (!ok) return false
+            while (i < f.length && f[i] == '(') { i++; ws(); if (eat(')')) continue; while (true) { ws(); if (!expr()) return false; ws(); if (eat(',')) continue; if (!eat(')')) return false; break } }
             return true
         }
 
