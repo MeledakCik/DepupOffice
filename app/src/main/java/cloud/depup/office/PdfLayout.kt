@@ -60,6 +60,12 @@ object PdfLayout {
         return PageOut(ow, oh, r.glyphs, r.images, r.shapes)
     }
 
+    /** Isi satu gambar (form XObject, mis. /AP sebuah isian) dalam koordinatnya sendiri, y ke atas. */
+    fun look(f: PdfFile, s: PStream, res: PDict?): PageOut {
+        val r = Run(f, 20_000f, 20_000f); r.exec(f.decode(s, null), f.rdict(s.dict["Resources"]) ?: res ?: PDict(), M.I, 1)
+        return PageOut(0f, 0f, r.glyphs, r.images, r.shapes)
+    }
+
     // ------------------------------------------------------------------ matriks
 
     class M(val a: Float, val b: Float, val c: Float, val d: Float, val e: Float, val f: Float) {
