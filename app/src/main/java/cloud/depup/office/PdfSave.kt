@@ -68,27 +68,14 @@ object PdfSave {
         val ver = if (enc != null) "1.7" else maxOf(f.version, "1.4")
         w.ascii("%PDF-$ver\n%âãÏÓ\n")
         val offs = HashMap<Int, Long>()
-        val ser = Ser(enc)
         for (n in nums) {
-            val o = ctx.objs[n] ?: f.obj(n)
-            val g = if (ctx.objs.containsKey(n)) 0 else f.genOf(n)
             offs[n] = w.n
-            w.ascii("$n $g obj\n")
-            ser.objNum = n; ser.gen = g
-            if (o is PStream) {
-                val body = enc?.encrypt(o.raw) ?: o.raw
-                val d = PDict(LinkedHashMap(o.dict.m))
-                d["Length"] = body.size.toLong()
-                ser.write(w, d)
-                w.ascii("\nstream\n"); w.write(body); w.ascii("\nendstream")
-            } else ser.write(w, o)
-            w.ascii("\nendobj\n")
+            // objek yang diganti tetap memakai nomor generasinya: rujukan "12 1 R" di objek lain harus tetap cocok
+            w.obj(n, f.genOf(n), if (ctx.objs.containsKey(n)) ctx.objs[n] else f.obj(n)) { b, _ -> enc?.encrypt(b) ?: b }
         }
         if (enc != null) {
             offs[encN] = w.n
-            w.ascii("$encN 0 obj\n")
-            Ser(null).write(w, enc.dict())
-            w.ascii("\nendobj\n")
+            w.obj(encN, 0, enc.dict(), null)
         }
         val xref = w.n
         val size = maxN + 1
@@ -100,7 +87,7 @@ object PdfSave {
             if (o == null) sb.append("0000000000 00001 f\r\n")
             // Locale.ROOT: di HP berbahasa Arab/Persia/Bengali dsb. %d memakai digit lokal (٠١٢…) — tabel xref jadi
             // tidak sah dan PDF hasil simpan tidak bisa dibuka aplikasi lain
-            else sb.append(String.format(java.util.Locale.ROOT, "%010d %05d n\r\n", o, if (ctx.objs.containsKey(n) || n == encN) 0 else f.genOf(n)))
+            else sb.append(String.format(java.util.Locale.ROOT, "%010d %05d n\r\n", o, f.genOf(n)))
             if (sb.length > 64000) { w.ascii(sb.toString()); sb.setLength(0) }
         }
         w.ascii(sb.toString())
@@ -111,7 +98,7 @@ object PdfSave {
         if (enc != null) tr["Encrypt"] = PRef(encN, 0)
         tr["ID"] = id
         w.ascii("trailer\n")
-        Ser(null).write(w, tr)
+        w.write(bytes(tr, null))
         w.ascii("\nstartxref\n$xref\n%%EOF\n")
         out.flush()
     }
@@ -121,9 +108,25 @@ object PdfSave {
         val objs = LinkedHashMap<Int, Any?>()
         var infoRef: PRef? = null
         var dropInfo = false
-        private var next = (f.objectNumbers().maxOrNull() ?: 0) + 1
+        private var next = f.freeNumber()
+        /** Nomor bebas berikutnya = /Size hasil. */
+        val size get() = next
         fun add(o: Any?): PRef { val n = next++; objs[n] = o; return PRef(n, 0) }
         fun put(r: PRef, o: Any?) { objs[r.num] = o }
+        /**
+         * Kamus objek [r] yang boleh diubah. Isinya SALINAN: objek asli di [f] tidak tersentuh, jadi dokumen yang sama
+         * bisa disimpan berkali-kali dengan isi berbeda (mis. isian formulir yang masih terus diubah).
+         */
+        fun own(r: PRef): PDict {
+            if (!objs.containsKey(r.num)) objs[r.num] = when (val o = f.obj(r.num)) {
+                is PStream -> PStream(PDict(LinkedHashMap(o.dict.m)), o.raw)
+                is PDict -> PDict(LinkedHashMap(o.m))
+                else -> PDict()
+            }
+            return PdfFile.dict(objs[r.num]) ?: PDict().also { objs[r.num] = it }
+        }
+        /** Seperti [PdfFile.res], tetapi melihat perubahan di sini lebih dulu. */
+        fun res(o: Any?): Any? { var x = o; var g = 0; while (x is PRef && g++ < 32) x = if (objs.containsKey(x.num)) objs[x.num] else f.obj(x.num); return if (x === PNull) null else x }
         /** Catalog yang bisa diubah (perubahan ikut ditulis). */
         val catalog: PDict by lazy {
             val r = f.trailer["Root"] as? PRef
@@ -135,38 +138,48 @@ object PdfSave {
 
     // ------------------------------------------------------------------ serialisasi
 
-    private class Counting(val o: OutputStream) {
-        var n = 0L
+    internal class Counting(val o: OutputStream, var n: Long = 0L) {
         fun write(b: ByteArray) { o.write(b); n += b.size }
         fun ascii(s: String) = write(s.toByteArray(Charsets.ISO_8859_1))
+
+        /** "n g obj … endobj"; [seal] mengenkripsi isi (true = string, false = stream), null = apa adanya. */
+        fun obj(n: Int, g: Int, o: Any?, seal: ((ByteArray, Boolean) -> ByteArray)?) {
+            ascii("$n $g obj\n")
+            if (o is PStream) {
+                val body = seal?.invoke(o.raw, false) ?: o.raw
+                val d = PDict(LinkedHashMap(o.dict.m))
+                d["Length"] = body.size.toLong()
+                write(bytes(d, seal))
+                ascii("\nstream\n"); write(body); ascii("\nendstream")
+            } else write(bytes(o, seal))
+            ascii("\nendobj\n")
+        }
     }
 
-    private class Ser(val enc: Aes256?) {
-        var objNum = 0; var gen = 0
-        fun write(w: Counting, o: Any?) { val b = StringBuilder(); val bytes = ByteArrayOutputStream(); emit(o, bytes); w.write(bytes.toByteArray()); b.clear() }
+    /** Objek [o] sebagai teks PDF. */
+    internal fun bytes(o: Any?, seal: ((ByteArray, Boolean) -> ByteArray)?): ByteArray = ByteArrayOutputStream().also { emit(o, it, seal) }.toByteArray()
 
-        private fun emit(o: Any?, out: ByteArrayOutputStream) {
-            fun a(s: String) = out.write(s.toByteArray(Charsets.ISO_8859_1))
-            when (o) {
-                null, PNull -> a("null")
-                is Boolean -> a(if (o) "true" else "false")
-                is Long, is Int -> a(o.toString())
-                is Number -> a(fmt(o.toDouble()))
-                is PName -> { a("/"); a(nameEsc(o.n)) }
-                is PStr -> {
-                    val b = enc?.encrypt(o.b) ?: o.b
-                    a("<"); val sb = StringBuilder(b.size * 2); for (x in b) sb.append(HEX[(x.toInt() shr 4) and 15]).append(HEX[x.toInt() and 15]); a(sb.toString()); a(">")
-                }
-                is PRef -> a("${o.num} ${o.gen} R")
-                is List<*> -> { a("["); var first = true; for (x in o) { if (!first) a(" "); first = false; emit(x, out) }; a("]") }
-                is PDict -> {
-                    a("<<")
-                    for ((k, v) in o.m) { if (v == null) continue; a("/"); a(nameEsc(k)); a(" "); emit(v, out); a("\n") }
-                    a(">>")
-                }
-                is PStream -> emit(o.dict, out)
-                else -> a("null")
+    private fun emit(o: Any?, out: ByteArrayOutputStream, seal: ((ByteArray, Boolean) -> ByteArray)?) {
+        fun a(s: String) = out.write(s.toByteArray(Charsets.ISO_8859_1))
+        when (o) {
+            null, PNull -> a("null")
+            is Boolean -> a(if (o) "true" else "false")
+            is Long, is Int -> a(o.toString())
+            is Number -> a(fmt(o.toDouble()))
+            is PName -> { a("/"); a(nameEsc(o.n)) }
+            is PStr -> {
+                val b = seal?.invoke(o.b, true) ?: o.b
+                a("<"); val sb = StringBuilder(b.size * 2); for (x in b) sb.append(HEX[(x.toInt() shr 4) and 15]).append(HEX[x.toInt() and 15]); a(sb.toString()); a(">")
             }
+            is PRef -> a("${o.num} ${o.gen} R")
+            is List<*> -> { a("["); var first = true; for (x in o) { if (!first) a(" "); first = false; emit(x, out, seal) }; a("]") }
+            is PDict -> {
+                a("<<")
+                for ((k, v) in o.m) { if (v == null) continue; a("/"); a(nameEsc(k)); a(" "); emit(v, out, seal); a("\n") }
+                a(">>")
+            }
+            is PStream -> emit(o.dict, out, seal)
+            else -> a("null")
         }
     }
 

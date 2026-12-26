@@ -253,6 +253,12 @@ class PdfFile private constructor(val data: ByteArray) {
     var permissions: Int = -1; private set
     /** Dibuka dengan password pemilik (atau tidak terenkripsi): batasan izin tidak berlaku. */
     var ownerAuth = true; private set
+    /** Letak tabel acuan TERBARU di berkas; -1 = tabelnya rusak dan disusun ulang dengan memindai. */
+    var startXref = -1; private set
+    /** Tabel acuan terbaru berbentuk stream (PDF 1.5+): tambahan di ujung berkas harus berbentuk sama ([PdfAppend]). */
+    var xrefStream = false; private set
+    /** Formulir boleh diisi menurut izin PDF: bit 9 (isi formulir), 6 (anotasi), atau 4 (ubah). */
+    val canFill get() = ownerAuth || !encrypted || (permissions and ((1 shl 8) or (1 shl 5) or (1 shl 3))) != 0
     /** Isi boleh disalin / diubah menurut izin PDF (bit 5 & 4 /P) atau karena dibuka pemilik. */
     val canExtract get() = ownerAuth || !encrypted || ((permissions and (1 shl 4)) != 0 && (permissions and (1 shl 3)) != 0)
     val version: String = Regex("%PDF-(\\d\\.\\d)").find(String(data, 0, minOf(1024, data.size), Charsets.ISO_8859_1))?.groupValues?.get(1) ?: "1.4"
@@ -278,9 +284,10 @@ class PdfFile private constructor(val data: ByteArray) {
         if (sx >= 0) {
             val off = Regex("startxref\\s+(\\d+)").find(tail, sx)?.groupValues?.get(1)?.toIntOrNull()
             if (off != null && off in 0 until data.size) ok = try { readXrefChain(off); xOff.isNotEmpty() || xStm.isNotEmpty() } catch (_: Exception) { false }
+            if (ok) startXref = off!!
         }
         // xref rusak / offset salah: bangun ulang dengan memindai seluruh berkas
-        if (!ok || !sane()) rebuildXref()
+        if (!ok || !sane()) { rebuildXref(); startXref = -1 }
         if (trailer["Root"] == null) findRoot()
     }
 
@@ -306,6 +313,7 @@ class PdfFile private constructor(val data: ByteArray) {
                 (tr["XRefStm"] as? Number)?.toInt()?.let { xs -> try { readXrefStream(xs) } catch (_: Exception) {} }
             } else {
                 tr = readXrefStream(off) ?: break
+                if (firstTrailer == null) xrefStream = true
             }
             if (firstTrailer == null) firstTrailer = tr
             else for ((k, v) in tr.m) if (!firstTrailer.m.containsKey(k)) firstTrailer.m[k] = v
@@ -408,6 +416,16 @@ class PdfFile private constructor(val data: ByteArray) {
     /** Semua nomor objek yang ada. */
     fun objectNumbers(): List<Int> = (xOff.filterValues { it > 0 }.keys + xStm.keys).toSortedSet().toList()
     fun genOf(n: Int): Int = xGen[n] ?: 0
+
+    /** Nomor objek pertama yang bebas (di atas /Size; /Size ngawur di berkas rusak diabaikan). */
+    fun freeNumber(): Int {
+        val top = maxOf(xOff.keys.maxOrNull() ?: 0, xStm.keys.maxOrNull() ?: 0) + 1
+        val size = int(trailer["Size"])
+        return if (size in top..top + 1_000_000) size else top
+    }
+
+    /** Enkripsi [b] (string bila [str], selain itu isi stream) dengan kunci berkas ini untuk objek [n]; tanpa kunci: apa adanya. */
+    fun seal(b: ByteArray, n: Int, g: Int, str: Boolean, rnd: java.security.SecureRandom): ByteArray = crypt?.encrypt(b, n, g, str, rnd) ?: b
 
     // ---------------- objek
 
@@ -514,9 +532,12 @@ class PdfFile private constructor(val data: ByteArray) {
             if (node.name("Type") == "Pages" || node["Kids"] != null) {
                 for (kid in (res(node["Kids"]) as? List<*>).orEmpty()) walk(kid, h, depth + 1)
             } else {
-                val mb = (res(h["CropBox"]) as? List<*> ?: res(h["MediaBox"]) as? List<*>)?.map { num(res(it)).toFloat() }
-                val box = if (mb != null && mb.size >= 4) floatArrayOf(minOf(mb[0], mb[2]), minOf(mb[1], mb[3]), maxOf(mb[0], mb[2]), maxOf(mb[1], mb[3]))
-                    else floatArrayOf(0f, 0f, 612f, 792f)
+                fun box(k: String): FloatArray? = (res(h[k]) as? List<*>)?.map { num(res(it)).toFloat() }?.takeIf { it.size >= 4 }
+                    ?.let { floatArrayOf(minOf(it[0], it[2]), minOf(it[1], it[3]), maxOf(it[0], it[2]), maxOf(it[1], it[3])) }
+                val media = box("MediaBox")?.takeIf { it[2] > it[0] && it[3] > it[1] } ?: floatArrayOf(0f, 0f, 612f, 792f)
+                // yang tampak = CropBox yang DIPOTONG MediaBox (sama dengan PdfRenderer), jadi letak isian tidak bergeser
+                val box = box("CropBox")?.let { floatArrayOf(maxOf(it[0], media[0]), maxOf(it[1], media[1]), minOf(it[2], media[2]), minOf(it[3], media[3])) }
+                    ?.takeIf { it[2] > it[0] && it[3] > it[1] } ?: media
                 out.add(Page(nodeRef as? PRef, node, rdict(h["Resources"]) ?: PDict(), box, ((int(res(h["Rotate"])) % 360) + 360) % 360))
             }
         }
@@ -842,6 +863,16 @@ class PdfDecrypt private constructor(private val key: ByteArray, private val aes
             val c = Cipher.getInstance("AES/CBC/NoPadding"); c.init(Cipher.DECRYPT_MODE, SecretKeySpec(k, "AES"), IvParameterSpec(d.copyOf(16)))
             c.doFinal(d, 16, d.size - 16)
         }
+    }
+
+    /** Kebalikan [decryptObj] untuk satu string/stream: kunci & cara yang sama dengan berkas aslinya. */
+    fun encrypt(d: ByteArray, n: Int, g: Int, str: Boolean, rnd: java.security.SecureRandom): ByteArray {
+        if ((if (str) strF else stmF) == "Identity") return d
+        val k = objKey(n, g)
+        if (!aes) return rc4(k, d)
+        val iv = ByteArray(16).also { rnd.nextBytes(it) }
+        val c = Cipher.getInstance("AES/CBC/PKCS5Padding"); c.init(Cipher.ENCRYPT_MODE, SecretKeySpec(k, "AES"), IvParameterSpec(iv))
+        return iv + c.doFinal(d)
     }
 
     fun decryptObj(o: Any?, n: Int, g: Int): Any? {
