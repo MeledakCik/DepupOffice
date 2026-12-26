@@ -286,6 +286,10 @@ class Axis(var def: Float) {
         veil?.let { v -> veil = BitSet().also { b -> var k = v.nextSetBit(0); while (k >= 0) { if (k < at) b.set(k) else if (n > 0 || k >= at - n) b.set(k + n); k = v.nextSetBit(k + 1) } } }
     }
 
+    /** Indeks yang tersaring sebagai "2-5,9" untuk draf pemulihan. */
+    fun veilText(): String { val v = veil ?: return ""; val sb = StringBuilder(); var a = v.nextSetBit(0); while (a >= 0) { val b = v.nextClearBit(a) - 1; if (sb.isNotEmpty()) sb.append(','); sb.append(a); if (b > a) sb.append('-').append(b); a = v.nextSetBit(b + 1) }; return sb.toString() }
+    fun veilOf(t: String) { veil = if (t.isEmpty()) null else BitSet().also { v -> for (p in t.split(',')) { val q = p.split('-').mapNotNull { it.toIntOrNull() }; if (q.isNotEmpty()) v.set(q[0], (q.getOrElse(1) { q[0] }) + 1) } } }
+
     fun copyFrom(o: Axis) { def = o.def; sizes.clear(); sizes.putAll(o.sizes); veil = o.veil; dirty = true }
 }
 

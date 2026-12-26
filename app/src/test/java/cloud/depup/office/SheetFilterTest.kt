@@ -29,6 +29,16 @@ class SheetFilterTest {
         s.filters = listOf(s.filters[0].with(c, r)); SheetFilters.apply(s, book(s), today); return (1 until s.rows.size).filter { s.rowState(it) == 0 }.joinToString(",") { (it + 1).toString() }
     }
 
+    /** Lembar besar dihitung di latar: hasilnya baru dipasang sesudahnya, jadi menghitungnya tidak boleh mengubah lembarnya. */
+    @Test
+    fun computingLeavesTheSheetAlone() {
+        val s = sales(); val was = s.filters; val next = listOf(was[0].with(0, FilterRule.Values(setOf("garut"))))
+        val v = SheetFilters.veil(s, book(s), next)
+        assertEquals("{1, 2, 3, 5, 6}", v.toString()); assertNull(s.rowH.veil); assertTrue(s.filters === was)
+        s.filters = next; assertTrue(SheetFilters.apply(s, book(s))); assertEquals(v, s.rowH.veil); assertFalse(SheetFilters.apply(s, book(s)))
+        assertTrue(SheetFilters.veil(s, book(s), was).isEmpty)
+    }
+
     @Test
     fun rulesMatchLikeExcel() {
         val s = sales(); val v = FilterRule.Custom(FilterCond(FilterCond.GT, "800")); fun c(op: String, x: String) = FilterRule.Custom(FilterCond(op, x))
@@ -158,5 +168,57 @@ class SheetFilterTest {
         val s = sales(); s.freeze = Freeze(1, 1); s.filters = listOf(s.filters[0].with(0, FilterRule.Values(setOf("Garut")))); val en = book(s); SheetFilters.apply(s, en); val f = File.createTempFile("baru", ".xlsx"); XlsxPatch.create(f, listOf(s), en)
         val b = XlsxBook.read(f)!!.sheets[0]; assertEquals(Freeze(1, 1), b.freeze); assertEquals(s.filters, b.filters); assertEquals(listOf(5, 8), visible(b, 7))
         val d = SheetOps.detached(s); assertEquals(s.freeze, d.freeze); assertEquals(2, d.rowState(1)); assertEquals(0, d.rowState(4))
+    }
+
+    @Test
+    fun pickListBehavesLikeExcel() {
+        val s = sales(); val en = book(s); val city = SheetFilters.list(s, en, s.filters[0], 0).items
+        val p = FilterPick(city, null); fun rows() = p.rows().joinToString("|") { (it.item?.label ?: "Semua") + "=" + p.state(it.item) }
+        assertEquals("Semua=1|Bandung=1|Cimahi=1|Garut=1", rows()); assertNull(p.rule()); assertEquals(7, p.count())
+        p.toggle(city[0]); assertEquals("Semua=2|Bandung=0|Cimahi=1|Garut=1", rows()); assertEquals(setOf("Cimahi", "Garut"), p.rule()!!.texts); assertEquals(4, p.count())
+        p.toggle(null); assertEquals(7, p.count()); p.toggle(null); assertTrue(p.none); p.only(city[1]); assertEquals(setOf("Cimahi"), p.rule()!!.texts)
+        // mencari: hasilnya tercentang semua, dan hanya itu yang dipakai — kecuali ditambahkan ke saringan sekarang
+        val q = FilterPick(city, FilterRule.Values(setOf("garut"))); assertEquals(1, q.marked()); assertTrue(q.had)
+        q.show("ban", q.find("ban")); assertEquals("Semua=1|Bandung=1", q.rows().joinToString("|") { (it.item?.label ?: "Semua") + "=" + q.state(it.item) }); assertEquals(setOf("Bandung"), q.rule()!!.texts)
+        q.add = true; assertEquals(setOf("Bandung", "Garut"), q.rule()!!.texts); assertEquals(5, q.count()); q.show("", emptyList()); assertEquals(setOf("Garut"), q.rule()!!.texts); q.show("xyz", q.find("xyz")); assertEquals(0, q.rows().size); q.add = false; assertTrue(q.none)
+        // tanggal: kelompok tahun & bulan, terbuka bila tercentang sebagian
+        val d = SheetFilters.list(s, en, s.filters[0], 2).items; val t = FilterPick(d, FilterRule.Values(emptySet(), dates = setOf(FilterDate(2025, 1))))
+        assertEquals(listOf("Semua", "2025", "Januari", "Maret", "2024"), t.rows().map { it.item?.label ?: "Semua" }); assertEquals(listOf(2, 2, 1, 0, 0), t.rows().map { t.state(it.item) })
+        t.flip(d[0].kids[0]); assertEquals(7, t.rows().size); t.toggle(d[1]); assertEquals(setOf(FilterDate(2025, 1), FilterDate(2024)), t.rule()!!.dates)
+        assertEquals(listOf("2 Maret 2025", "15 Maret 2025"), t.find("maret").map { SheetFilters.full(it) }); assertEquals(listOf("15 Maret 2025"), t.find("15/03").map { SheetFilters.full(it) }); assertEquals(2, t.find("2024").size)
+    }
+
+    @Test
+    fun draftsRoundTrip() {
+        fun back(kind: Int, r: FilterRule) = assertEquals(r, FilterDraft.of(kind, r).rule())
+        for (x in listOf("*lunas*", "lunas*", "*awal", "lunas")) { back(SheetFilters.TEXT, FilterRule.Custom(FilterCond(FilterCond.EQ, x))) }
+        back(SheetFilters.TEXT, FilterRule.Custom(FilterCond(FilterCond.NE, "*a*"), FilterCond(FilterCond.EQ, "b*"), false)); back(SheetFilters.NUMBER, FilterRule.Custom(FilterCond(FilterCond.GE, "800"), FilterCond(FilterCond.LE, "1000")))
+        back(SheetFilters.NUMBER, FilterRule.Top(false, true, 15)); back(SheetFilters.NUMBER, FilterRule.Dynamic("aboveAverage")); back(SheetFilters.DATE, FilterRule.Dynamic("lastMonth")); back(SheetFilters.DATE, FilterRule.Custom(FilterCond(FilterCond.GT, "02/03/2025"))); back(SheetFilters.TEXT, FilterRule.Custom(FilterCond(FilterCond.NE, " ")))
+        val d = FilterDraft(SheetFilters.NUMBER); assertNull(d.rule()); d.av = "abc"; assertNull(d.rule()); d.av = "1.500"; assertEquals(FilterRule.Custom(FilterCond(FilterCond.EQ, "1.500")), d.rule())
+        d.between(); d.av = "1"; d.bv = "x"; assertNull(d.rule()); d.bv = "9"; assertEquals(FilterRule.Custom(FilterCond(FilterCond.GE, "1"), FilterCond(FilterCond.LE, "9")), d.rule()); d.quick = FilterDraft.BLANK; assertEquals(FilterRule.Values(emptySet(), blank = true), d.rule())
+        val t = FilterDraft(SheetFilters.DATE); t.av = "31/02/2026"; assertNull(t.rule()); t.av = "28/02/2026"; assertTrue(t.rule() != null)
+        for (k in 0..2) for ((q, _) in FilterDraft(k).quicks()) { val x = FilterDraft(k); x.quick = q; assertTrue(q, x.rule() != null) }
+    }
+
+    @Test
+    fun colorNames() {
+        fun n(c: Long) = SheetFilters.colorName(c.toInt())
+        assertEquals("Kuning", n(0xFFFFFF00)); assertEquals("Hijau muda", n(0xFFD9EAD3)); assertEquals("Merah", n(0xFFFF0000)); assertEquals("Biru tua", n(0xFF1F3864)); assertEquals("Abu-abu muda", n(0xFFD9D9D9)); assertEquals("Hitam", n(0xFF000000)); assertEquals("Putih", n(0xFFFFFFFF)); assertEquals("Tanpa warna", SheetFilters.colorName(0)); assertEquals("Jingga", n(0xFFF4B183).let { if (it == "Jingga muda") "Jingga" else it })
+    }
+
+    @Test
+    fun draftTextRoundTrips() {
+        val f = SheetFilter(CellRange(2, 1, 90, 6), linkedMapOf(0 to FilterRule.Values(linkedSetOf("Bandung", "a,b-c", ""), true, setOf(FilterDate(2025, 1), FilterDate(2024))), 1 to FilterRule.Custom(FilterCond(FilterCond.GE, "1,5"), FilterCond(FilterCond.LT, "*x*"), false),
+            2 to FilterRule.Top(false, true, 7), 3 to FilterRule.Dynamic("Q2"), 4 to FilterRule.Color(0xFFD9EAD3.toInt(), true), 5 to FilterRule.Foreign("<iconFilter iconSet=\"3Arrows\" iconId=\"1\"/>")), "Tabel 1", setOf(2, 5), 3 to true)
+        assertEquals(f, SheetFilter.decode(f.encode())); val g = SheetFilter(CellRange(0, 0, 5, 2)); assertEquals(g, SheetFilter.decode(g.encode())); assertNull(SheetFilter.decode("rusak"))
+        val x = SheetFilter(CellRange(0, 0, 5, 2), mapOf(1 to FilterRule.Custom(FilterCond(FilterCond.EQ, "lunas")))); assertEquals(x, SheetFilter.decode(x.encode()))
+        val a = Axis(20f); a.veilOf("2-5,9"); assertEquals("2-5,9", a.veilText()); assertEquals(5, a.veil!!.cardinality()); a.veilOf(""); assertNull(a.veil); assertEquals("", a.veilText())
+    }
+
+    @Test
+    fun headerRowIsRecognised() {
+        val s = sales(); val en = book(s); assertTrue(SheetFilters.headed(s, en, CellRange(0, 0, 7, 3))); assertFalse(SheetFilters.headed(s, en, CellRange(1, 0, 7, 3)))
+        val t = SheetData("T", cols = 2); for (x in listOf("Ani", "Budi", "Citra")) t.rows.add(mutableListOf(SheetCell(x), SheetCell("Kota $x"))); assertFalse(SheetFilters.headed(t, book(t), CellRange(0, 0, 2, 1)))
+        t.rows[0].forEach { it.style = CellStyle(bold = true) }; assertTrue(SheetFilters.headed(t, book(t), CellRange(0, 0, 2, 1)))
     }
 }
