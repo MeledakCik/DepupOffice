@@ -305,6 +305,16 @@ internal class StylePatch(private val sb: StyleBook, private val currency: Strin
         return nextFmt++.also { fmtIds[code] = it; extra.getOrPut("numFmts") { ArrayList() }.add(el("numFmt", "numFmtId" to it.toString(), "formatCode" to code).toString()) }
     }
 
+    /** Gaya diferensial untuk saringan menurut warna: yang warnanya sama dipakai lagi. */
+    fun dxf(c: FilterRule.Color): Int {
+        for (i in items("dxfs").indices) sb.paint(i).let { if (it[if (c.font) 1 else 0] == c.rgb && it[if (c.font) 0 else 1] == 0) return i }
+        val rgb = argb(c.rgb)
+        return add("dxfs", if (c.font) "<${p}dxf><${p}font>" + (if (c.rgb == 0) "<${p}color auto=\"1\"/>" else "<${p}color rgb=\"$rgb\"/>") + "</${p}font></${p}dxf>"
+            else if (c.rgb == 0) "<${p}dxf><${p}fill><${p}patternFill patternType=\"none\"/></${p}fill></${p}dxf>" else "<${p}dxf><${p}fill><${p}patternFill patternType=\"solid\"><${p}fgColor rgb=\"$rgb\"/><${p}bgColor rgb=\"$rgb\"/></${p}patternFill></${p}fill></${p}dxf>")
+    }
+    /** Warna sebuah dxf di berkas asal. */
+    fun paint(i: Int): IntArray = sb.paint(i)
+
     fun write(w: Appendable) {
         w.append(sb.head.ifEmpty { "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n" }.replace(Regex("encoding\\s*=\\s*\"[^\"]*\""), "encoding=\"UTF-8\"")).append(sb.root)
         val left = LinkedHashMap(extra)
@@ -329,7 +339,7 @@ internal class StylePatch(private val sb: StyleBook, private val currency: Strin
     private companion object {
         val FONT = listOf("b", "i", "strike", "condense", "extend", "outline", "shadow", "u", "vertAlign", "sz", "color", "name", "family", "charset", "scheme")
         val SIDES = listOf("start", "left", "end", "right", "top", "bottom", "diagonal", "vertical", "horizontal")
-        val ORDER = listOf("numFmts", "fonts", "fills", "borders", "cellStyleXfs", "cellXfs")
+        val ORDER = listOf("numFmts", "fonts", "fills", "borders", "cellStyleXfs", "cellXfs", "cellStyles", "dxfs", "tableStyles", "colors", "extLst")
         /** Isi wajib bila bagiannya tidak ada di berkas. */
         val DEFAULTS = mapOf(
             "fonts" to listOf("<font><sz val=\"11\"/><color theme=\"1\"/><name val=\"Calibri\"/><family val=\"2\"/></font>"),

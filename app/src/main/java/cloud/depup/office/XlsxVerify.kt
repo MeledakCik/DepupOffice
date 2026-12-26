@@ -58,7 +58,7 @@ internal object XlsxVerify {
     /** Satu lintasan mengalir atas sebuah lembar: menghitung isinya dan (bila [s] ada) mencocokkan tiap selnya. */
     private class Scan(val pk: XlsxPackage, val m: XlsxSheetMeta, val styles: StyleBook?, val cells: CellText?, val s: SheetData?, val currency: String, val spills: List<CellRange> = emptyList()) {
         fun run(inv: XlsxInventory?): IntArray {
-            val n = IntArray(9); val k = CellRec(); val si = HashSet<String>(); var seen = 0L
+            var filtered = false; var viewed = false; val n = IntArray(9); val k = CellRec(); val si = HashSet<String>(); var seen = 0L
             var row = -1; var col = -1; var data = false; var defH = 15f; var merges: ArrayList<CellRange>? = null; val tables = ArrayList<String>()
             pk.open(m.path)!!.use { ins ->
                 val x = RawXml(RawXml.reader(ins))
@@ -97,14 +97,18 @@ internal object XlsxVerify {
                         "protectedRange" -> n[6]++
                         "drawing", "legacyDrawing", "oleObject", "control", "picture", "legacyDrawingHF" -> n[7]++
                         "sheetProtection" -> { n[8]++; if (x.on("sheet")) inv?.protect = true }
-                        "autoFilter" -> { n[8]++; inv?.filter = true }
-                        "pane" -> { n[8]++; if (x.attr("state").orEmpty().startsWith("frozen")) inv?.freeze = true }
+                        // saringan & bekuan boleh diubah pengguna: dicocokkan dengan keadaan editor, bukan dengan berkas asalnya
+                        "autoFilter" -> { val f = FilterXml.read(XmlEl.parse(x.element()), { i -> styles?.paint(i) ?: IntArray(2) }); inv?.filter = true; if (s != null) { filtered = true; val e = s.filters.firstOrNull { it.table == null }; if (e == null || f == null || f.at != SheetFilters.range(s, e) || f.rules.keys != e.rules.keys) throw Bad("${m.name}: saringan") } }
+                        "sheetView" -> { val f = FilterXml.freeze(XmlEl.parse(x.element())); if (!viewed && s != null) { viewed = true; if (f != s.freeze) throw Bad("${m.name}: bekuan") }; if (!f.none) inv?.freeze = true }
+                        "customSheetViews" -> x.skip()
                         "slicer" -> { n[7]++; inv?.apply { slicers++ } }
                         "pageSetup", "printOptions" -> n[8]++
                     }
                 }
             }
             if (s != null) {
+                if (!filtered && s.filters.any { it.table == null && SheetFilters.range(s, it) != null }) throw Bad("${m.name}: saringan hilang")
+                if (!viewed && !s.freeze.none) throw Bad("${m.name}: bekuan hilang")
                 // sel yang ada isinya di editor tapi tidak ketemu di hasil
                 var want = 0L; for (r in s.rows) for (c in r) if (c.valStr.isNotEmpty()) want++
                 if (want != seen) throw Bad("${m.name}: $want sel di editor, $seen di berkas")

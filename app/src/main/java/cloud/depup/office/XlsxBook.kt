@@ -287,7 +287,7 @@ internal class StyleBook(xml: java.io.Reader?, private val theme: IntArray, raw:
 
     val numFmts = HashMap<Int, String>()
     private class Font(val bold: Boolean, val italic: Boolean, val underline: Boolean, val strike: Boolean, val size: Float, val color: Int, val name: String)
-    private val fonts = ArrayList<Font>(); private val fills = ArrayList<Int>(); private val borders = ArrayList<IntArray>()
+    private val fonts = ArrayList<Font>(); private val fills = ArrayList<Int>(); private val borders = ArrayList<IntArray>(); private val dxfs = ArrayList<IntArray>()
     /** Gaya editor per indeks xf. */
     val xfs = ArrayList<CellStyle>()
     private var indexed = INDEXED
@@ -317,18 +317,25 @@ internal class StyleBook(xml: java.io.Reader?, private val theme: IntArray, raw:
                 when (n) {
                     "numFmts" -> e.int("numFmtId")?.let { id -> numFmts[id] = e["formatCode"].orEmpty() }
                     // warna berindeks khusus (colors) berada SESUDAH bagian ini: diuraikan di akhir
-                    "fonts", "fills", "borders" -> late.add(n to e)
+                    "fonts", "fills", "borders", "dxfs" -> late.add(n to e)
                     "cellXfs" -> xfEls.add(e)
                 }
             }
             if (raw) sections.add(Section(n, open, x.raw(), items))
         }
-        for ((n, e) in late) when (n) { "fonts" -> fonts.add(font(e)); "fills" -> fills.add(fill(e)); else -> borders.add(border(e)) }
+        for ((n, e) in late) when (n) { "fonts" -> fonts.add(font(e)); "fills" -> fills.add(fill(e)); "dxfs" -> dxfs.add(dxf(e)); else -> borders.add(border(e)) }
         for (e in xfEls) xfs.add(style(e))
         if (xfs.isEmpty()) xfs.add(CellStyle.DEFAULT)
     }
 
     fun at(i: Int): CellStyle = xfs.getOrNull(i) ?: CellStyle.DEFAULT
+
+    /** Warna (isi, teks) sebuah gaya diferensial — dipakai saringan menurut warna; 0 = tanpa warna. */
+    fun paint(i: Int): IntArray = dxfs.getOrNull(i) ?: IntArray(2)
+    private fun dxf(e: XmlEl): IntArray {
+        val f = e.child("fill")?.child("patternFill")
+        return intArrayOf(if (f == null || f["patternType"] == "none") 0 else color(f.child("fgColor")) ?: color(f.child("bgColor")) ?: 0, e.child("font")?.child("color")?.let { color(it) } ?: 0)
+    }
 
     private fun flag(e: XmlEl, n: String) = e.child(n)?.let { it["val"].let { v -> v != "0" && v != "false" } } == true
 
@@ -388,7 +395,7 @@ internal class StyleBook(xml: java.io.Reader?, private val theme: IntArray, raw:
     }
 
     companion object {
-        private val LISTS = setOf("numFmts", "fonts", "fills", "borders", "cellXfs")
+        private val LISTS = setOf("numFmts", "fonts", "fills", "borders", "cellXfs", "dxfs")
         private val QUOTED = Regex("\"[^\"]*\"|\\[[^\\]]*\\]")
         private val DMY = Regex("[dmy]")
 
@@ -561,6 +568,8 @@ internal class SheetReader(
             while (i < pendN && pendR[i] <= upTo) { rowH[pendR[i]] = pendH[i]; i++ }
             if (i > 0) { System.arraycopy(pendR, i, pendR, 0, pendN - i); System.arraycopy(pendH, i, pendH, 0, pendN - i); pendN -= i }
         }
+        // baris tersembunyi & tingginya yang asli: bila saringanlah yang menyembunyikannya, tingginya kembali saat saringan dilepas
+        val hid = java.util.BitSet(); val hidH = HashMap<Int, Float>(); var filter: SheetFilter? = null; var viewed = false
         var maxCol = -1; var row = -1; var col = -1; var defRowHt = 15f; var count = 0      // jumlah baris sampai isi terakhir
         val k = CellRec(); val tableIds = ArrayList<String>(); var drawing: String? = null
         val x = RawXml(RawXml.reader(pk.open(m.path) ?: return))
@@ -596,6 +605,7 @@ internal class SheetReader(
                     x.isName("row") -> {
                         row = x.int("r")?.minus(1) ?: (row + 1); col = -1
                         val h = height(x, defRowHt)
+                        if (h == 0f && x.on("hidden")) { hid.set(row); natural(x, defRowHt).let { if (it > 0f) hidH[row] = it } }
                         if (h >= 0f) {
                             if (pendN == pendR.size) { pendR = pendR.copyOf(pendN * 2); pendH = pendH.copyOf(pendN * 2) }
                             pendR[pendN] = row; pendH[pendN] = h; pendN++
@@ -614,11 +624,11 @@ internal class SheetReader(
                     x.isName("mergeCell") -> x.attr("ref")?.let { CellRec.range(it) }?.let { if (!it.isSingle && it.bottom < FormulaRefs.MAX_ROWS) sheet.merges.add(it) }
                     x.isName("tablePart") -> x.attr("r:id")?.let { tableIds.add(it) }
                     x.isName("drawing") -> drawing = x.attr("r:id")
-                    x.isName("pane") -> if (x.attr("state").let { it == "frozen" || it == "frozenSplit" }) inv.freeze = true
+                    x.isName("sheetView") -> { val v = XmlEl.parse(x.element()); if (!viewed) { viewed = true; sheet.freeze = FilterXml.freeze(v); if (!sheet.freeze.none) inv.freeze = true } }
                     x.isName("cfRule") -> inv.rules++
                     x.isName("dataValidation") -> inv.checks++
                     x.isName("hyperlink") -> inv.links++
-                    x.isName("autoFilter") -> inv.filter = true
+                    x.isName("autoFilter") -> { inv.filter = true; filter = FilterXml.read(XmlEl.parse(x.element()), styles::paint) }
                     x.isName("sheetProtection") -> if (x.on("sheet")) inv.protect = true
                     x.isName("sparkline") -> inv.sparks++
                     x.isName("slicer") -> inv.slicers++
@@ -650,19 +660,27 @@ internal class SheetReader(
         blanks.base = styles.at(0)   // sel baru mengikuti font bawaan buku kerja (mis. Arial 10), seperti di Excel
         if (!blanks.isEmpty || !blanks.base.isDefault) sheet.blanks = blanks
         sheet.arrays = arrays
-        if (tableIds.isNotEmpty()) sheet.tables = tableIds.mapNotNull { id -> rels[id]?.let { table(it.target, count) } }
+        val filters = ArrayList<SheetFilter>(); filter?.let { filters.add(it) }
+        if (tableIds.isNotEmpty()) sheet.tables = tableIds.mapNotNull { id -> rels[id]?.let { table(it.target, count, filters) } }
         for (t in sheet.tables) if (t.ref.right + 1 > sheet.cols) sheet.cols = t.ref.right + 1
         for ((c, w) in colW) if (c < sheet.cols + SPARE_COLS) sheet.colW.set(c, w)
         sheet.origin = SheetOrigin(m.index, m.name, count, sheet.cols)
+        sheet.filters = filters; sheet.hadFilter = filter != null
+        if (!hid.isEmpty && filters.any { it.active }) {
+            val veil = java.util.BitSet()
+            for (f in filters) if (f.active) SheetFilters.range(sheet, f)?.let { g -> var r = hid.nextSetBit(g.top + 1); while (r in 0..g.bottom) { veil.set(r); sheet.rowH.set(r, hidH[r]); r = hid.nextSetBit(r + 1) } }
+            sheet.rowH.veil = veil
+        }
         if (art != null) try { objects(rels[drawing!!]!!.target, art, sheet) } catch (_: Exception) {}
         rels.values.firstOrNull { it.isA("comments") }?.let { r -> try { notes(r.target, sheet) } catch (_: Exception) {} }
     }
 
-    private fun table(path: String, rowCount: Int): SheetTable? {
+    private fun table(path: String, rowCount: Int, filters: MutableList<SheetFilter>): SheetTable? {
         val t = try { pk.doc(path)?.root } catch (_: java.io.IOException) { null } ?: return null
         inv.tables++
         val ref = t["ref"]?.let { CellRec.range(it) } ?: return null
         val si = t.child("tableStyleInfo")
+        t.child("autoFilter")?.let { FilterXml.read(it, styles::paint, t["displayName"] ?: t["name"].orEmpty()) }?.let { filters.add(it); inv.filter = true }
         return SheetTable(t["displayName"] ?: t["name"].orEmpty(), ref, ref.bottom >= rowCount, t.int("headerRowCount") ?: 1, t.int("totalsRowCount") ?: 0,
             si?.get("showRowStripes").let { it == null || it == "1" || it == "true" }, if (si == null) null else XlsxTableLook.of(si["name"]) { theme.getOrNull(it) })
     }
@@ -710,7 +728,10 @@ internal class SheetReader(
 
         /** Tinggi baris khusus (satuan lembar); 0 = disembunyikan, -1 = bawaan. */
         fun height(x: RawXml, def: Float): Float {
-            if (x.on("hidden")) return 0f
+            return if (x.on("hidden")) 0f else natural(x, def)
+        }
+        /** Tinggi baris tanpa melihat apakah ia tersembunyi; -1 = bawaan. */
+        fun natural(x: RawXml, def: Float): Float {
             val ht = x.attr("ht")?.toFloatOrNull() ?: return -1f
             return if (x.attr("customHeight") == "1" || kotlin.math.abs(ht - def) > 0.01f) SheetUnits.ofPt(ht) else -1f
         }

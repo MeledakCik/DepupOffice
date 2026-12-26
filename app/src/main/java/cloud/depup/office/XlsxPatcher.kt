@@ -36,7 +36,7 @@ internal class XlsxPatcher(
     private val goneTables = HashMap<String, HashSet<String>>()
     private val deadTables = HashSet<Int>()
     private val cutPivots = HashSet<String>()
-    private class Table(val path: String, val slot: Slot, val was: CellRange, val doc: XmlEl.Companion.Doc)
+    private class Table(val path: String, val slot: Slot, val was: CellRange, val doc: XmlEl.Companion.Doc, val dirty: Boolean)
     private val tables = ArrayList<Table>()
     private val remap: Remap
 
@@ -156,7 +156,17 @@ internal class XlsxPatcher(
                 for ((i, c) in cols.withIndex()) box.kids.add((c.el ?: XmlEl(box.pfx + "tableColumn").also { it["id"] = (id++).toString() }).also { it["name"] = XlsxText.encode(names[i]!!).replace("\n", "_x000a_") })
                 box["count"] = cols.size.toString()
             }
-            tables.add(Table(rel.target, slot, ref, d))
+            // tombol & aturan saringnya, bila diubah di editor
+            var dirty = false
+            if (headAt >= 0) {
+                val f = s.filters.firstOrNull { it.table == name }; val want = CellRange(at.top, at.left, if (totalNow) at.bottom - 1 else at.bottom, at.right)
+                val was = t.child("autoFilter")?.let { FilterXml.read(it, styles::paint, name) }
+                if (was != f?.copy(at = want)) {
+                    dirty = true; t.kids.removeAll { it is XmlEl && it.local == "autoFilter" }
+                    if (f != null) t.kids.add(0, FilterXml.write(f, want, t.pfx, styles::dxf) { k, _ -> SheetFilters.bounds(s, calc, f, k) })
+                }
+            }
+            tables.add(Table(rel.target, slot, ref, d, dirty))
         }
     }
 
@@ -212,7 +222,7 @@ internal class XlsxPatcher(
 
     private fun finishTables() {
         for (t in tables) {
-            var ch = t.doc.root["ref"] != t.was.ref() || forced[t.slot.sheet!!] != null || tableShifts.isNotEmpty()
+            var ch = t.doc.root["ref"] != t.was.ref() || forced[t.slot.sheet!!] != null || tableShifts.isNotEmpty() || t.dirty
             for (c in t.doc.root.child("tableColumns")!!.els) for (f in c.els) if (f.local == "calculatedColumnFormula" || f.local == "totalsRowFormula") {
                 val n = remap.formula(f.text, shiftOf(t.slot), t.doc.root["displayName"]); if (n != f.text) { f.text = n; ch = true }
             }
@@ -459,10 +469,21 @@ internal class XlsxPatcher(
             if (names.els.isEmpty()) root.kids.remove(names)
         }
 
-        val calc = root.child("calcPr") ?: XmlEl(p + "calcPr").also { c ->
-            val rank = BOOK.indexOf("calcPr"); val at = root.kids.indexOfFirst { it is XmlEl && BOOK.indexOf(it.local).let { i -> i < 0 || i > rank } && it.local in BOOK }
+        fun part(n: String) = root.child(n) ?: XmlEl(p + n).also { c ->
+            val rank = BOOK.indexOf(n); val at = root.kids.indexOfFirst { it is XmlEl && BOOK.indexOf(it.local).let { i -> i < 0 || i > rank } && it.local in BOOK }
             if (at < 0) root.kids.add(c) else root.kids.add(at, c)
         }
+        // nama tersembunyi yang selalu menemani saringan lembar di Excel
+        for ((i, slot) in slots.withIndex()) {
+            val s = slot.sheet ?: continue; val g = s.filters.firstOrNull { it.table == null }?.let { SheetFilters.range(s, it) }
+            val was = root.child("definedNames")?.els?.firstOrNull { it["name"] == "_xlnm._FilterDatabase" && it.int("localSheetId") == i }
+            if (g == null) { if (was != null && s.hadFilter) { val box2 = root.child("definedNames")!!; box2.kids.remove(was); if (box2.els.isEmpty()) root.kids.remove(box2) }; continue }
+            fun abs(r: Int, c: Int) = "$" + CellRange.colName(c) + "$" + (r + 1)
+            val text = FormulaRefs.prefix(s.name) + abs(g.top, g.left) + ":" + abs(g.bottom, g.right)
+            if (was != null) { if (was.text != text) was.text = text } else part("definedNames").kids.add(XmlEl(p + "definedName").also { it["name"] = "_xlnm._FilterDatabase"; it["localSheetId"] = i.toString(); it["hidden"] = "1"; it.text = text })
+        }
+
+        val calc = part("calcPr")
         calc["fullCalcOnLoad"] = "1"        // rumus yang belum dihitung di sini dihitung ulang saat dibuka
         fresh[pk.main] = d.bytes()
 

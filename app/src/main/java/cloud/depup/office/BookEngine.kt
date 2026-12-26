@@ -52,6 +52,9 @@ open class BookEngine(
         }
     }
 
+    /** Selisih nomor seri tanggal buku kerja ini terhadap hitungan 1900. */
+    val dateBase: Int get() = if (date1904()) 1462 else 0
+
     open fun value(s: SheetData, r: Int, c: Int): Any? = of(s).value(r, c)
 
     /** Isi berubah: semua nilai terhitung dibuang. */
