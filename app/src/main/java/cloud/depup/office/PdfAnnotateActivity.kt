@@ -370,7 +370,7 @@ class PdfAnnotateActivity : AppCompatActivity() {
             val local = Files.cacheCopy(this, raw)
             val ok = try {
                 synchronized(lock) {
-                    pfd = contentResolver.openFileDescriptor(local, "r")
+                    pfd = FormSee.draw(this, local) ?: contentResolver.openFileDescriptor(local, "r")
                     renderer = PdfRenderer(pfd!!)
                     total = renderer!!.pageCount
                 }

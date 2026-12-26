@@ -297,20 +297,22 @@ class MainActivity : AppCompatActivity(), ThemeFade.Host {
         // draf terbaru dari editor Word atau Excel
         val w = DocDrafts.latestOrphan(this)
         val x = SheetDrafts.latestOrphan(this)
-        val sheet = x != null && (w == null || x.time > w.time)
-        val d = (if (sheet) x else w) ?: return@Runnable
+        val f = FormDrafts.latestOrphan(this)
+        val d = listOfNotNull(w, x, f).maxByOrNull { it.time } ?: return@Runnable
+        val sheet = d === x; val form = d === f
         draftAsked = true
         val whenTxt = SimpleDateFormat("d MMM, HH:mm", Locale("id")).format(Date(d.time))
         AlertDialog.Builder(this)
-            .setTitle(if (sheet) "Pulihkan spreadsheet?" else "Pulihkan dokumen?")
-            .setMessage("“${d.name}” punya perubahan yang belum disimpan (terakhir $whenTxt). Pulihkan dan lanjutkan mengedit?")
+            .setTitle(if (form) "Lanjutkan mengisi formulir?" else if (sheet) "Pulihkan spreadsheet?" else "Pulihkan dokumen?")
+            .setMessage(if (form) "Isian “${d.name}” belum disimpan (terakhir $whenTxt). Lanjutkan dari situ?" else "“${d.name}” punya perubahan yang belum disimpan (terakhir $whenTxt). Pulihkan dan lanjutkan mengedit?")
             .setPositiveButton("Pulihkan") { _, _ ->
                 startActivity(
-                    if (sheet) Intent(this, SheetEditorActivity::class.java).putExtra(SheetEditorActivity.EXTRA_DRAFT, d.id)
+                    if (form) Intent(this, PdfFormActivity::class.java).putExtra(PdfFormActivity.EXTRA_DRAFT, d.id)
+                    else if (sheet) Intent(this, SheetEditorActivity::class.java).putExtra(SheetEditorActivity.EXTRA_DRAFT, d.id)
                     else Intent(this, DocEditorActivity::class.java).putExtra(DocEditorActivity.EXTRA_DRAFT, d.id)
                 )
             }
-            .setNegativeButton("Buang") { _, _ -> if (sheet) SheetDrafts.clear(this, d.id) else DocDrafts.clear(this, d.id) }
+            .setNegativeButton("Buang") { _, _ -> if (form) FormDrafts.clear(this, d.id) else if (sheet) SheetDrafts.clear(this, d.id) else DocDrafts.clear(this, d.id) }
             .setNeutralButton("Nanti", null)
             .show()
     }
@@ -1560,6 +1562,9 @@ class MainActivity : AppCompatActivity(), ThemeFade.Host {
             createRow(R.drawable.ic_note, C.PRIMARY, C.PRIMARY_C, "Ringkas Dokumen PDF / Word", "Ekstrak poin-poin utama & buat PDF ringkasan") {
                 DocumentSummarizerManager.showDialog(this) { cb -> pickFile(arrayOf(PDF, DOCX, "*/*")) { cb(it) } }
             },
+            createRow(R.drawable.ic_checklist, C.PDF_FG, C.PDF_BG, "Isi formulir PDF", "Ketik di kotaknya, centang, tanda tangan") {
+                pickFile(arrayOf(PDF)) { formFlow(it) }
+            },
             createRow(R.drawable.ic_sign, C.SUCCESS, C.SUCCESS_C, "Tanda tangan PDF", "Gambar tanda tangan, tempel ke PDF") {
                 pickFile(arrayOf(PDF)) { signFlow(it) }
             }
@@ -1867,7 +1872,10 @@ class MainActivity : AppCompatActivity(), ThemeFade.Host {
             },
             tile(R.drawable.ic_image, C.PDF_FG, C.PDF_BG, "PDF ke JPG", "Tiap halaman jadi gambar") { pickFile(arrayOf(PDF)) { pdfToJpgFlow(it) } },
             tile(R.drawable.ic_img_add, C.PDF_FG, C.PDF_BG, "Ambil gambar", "Simpan foto di dalam PDF") { pickFile(arrayOf(PDF)) { extractImagesFlow(it) } },
-            tile(R.drawable.ic_bright, C.PDF_FG, C.PDF_BG, "Coret-coret PDF", "Stabilo, pena, catatan, TTD", "Baru", C.PDF_FG, C.PDF_BG) {
+            tile(R.drawable.ic_checklist, C.PDF_FG, C.PDF_BG, "Isi formulir PDF", "Ketik di kotaknya, centang, tanda tangan", "Baru", C.PDF_FG, C.PDF_BG) {
+                pickFile(arrayOf(PDF)) { formFlow(it) }
+            },
+            tile(R.drawable.ic_bright, C.PDF_FG, C.PDF_BG, "Coret-coret PDF", "Stabilo, pena, catatan, TTD") {
                 pickFile(arrayOf(PDF)) { annotateFlow(it) }
             },
             tile(R.drawable.ic_wand, C.PDF_FG, C.PDF_BG, "Watermark PDF", "Teks diagonal di tiap halaman") { pickFile(arrayOf(PDF)) { watermarkFlow(it) } }
@@ -3092,6 +3100,9 @@ class MainActivity : AppCompatActivity(), ThemeFade.Host {
         if (Pdf.isLocked(this, uri)) { toast("PDF ini sudah dikunci password. Buka kuncinya dulu."); return false }
         return true
     }
+
+    /** Isi formulir PDF; yang terkunci password dibuka di layarnya sendiri dan hasilnya tetap terkunci. */
+    private fun formFlow(uri: Uri) = startActivity(Intent(this, PdfFormActivity::class.java).putExtra(PdfFormActivity.EXTRA_URI, uri.toString()))
 
     private fun annotateFlow(uri: Uri) {
         if (!guardUnlocked(uri)) return

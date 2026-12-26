@@ -68,7 +68,7 @@ object PdfTools {
     fun watermark(ctx: Context, uri: Uri, text: String, style: Int, color: Int, alpha: Int, out: File, progress: (Int, Int) -> Unit = { _, _ -> }) {
         val doc = PdfDocument()
         try {
-            Src(ctx, uri).use { s ->
+            Src(ctx, uri, forms = true).use { s ->
                 val n = s.r.pageCount
                 for (i in 0 until n) {
                     progress(i + 1, n)
@@ -133,7 +133,7 @@ object PdfTools {
      * [ocr] = true -> teks hasil OCR ditanam tak terlihat di bawah gambar, jadi PDF bisa dicari & disalin.
      */
     fun rebuild(ctx: Context, uri: Uri, out: File, password: String?, ocr: Boolean, progress: (Int, Int) -> Unit = { _, _ -> }) {
-        Src(ctx, uri).use { s ->
+        Src(ctx, uri, forms = true).use { s ->
             val n = s.r.pageCount
             val w = PdfWriter(out, n, password)
             try {
@@ -191,7 +191,7 @@ object PdfTools {
                     }
                 }
             }
-            try { PdfToDocx(out, protectPw).convert(pdf, scan, progress) } catch (e: OutOfMemoryError) { out.delete(); throw e } catch (t: Throwable) {
+            try { PdfToDocx(out, protectPw).convert(FormSee.text(pdf), scan, progress) } catch (e: OutOfMemoryError) { out.delete(); throw e } catch (t: Throwable) {
                 out.delete()
                 // jalur OCR cadangan tidak bisa mengunci → hanya untuk PDF tak terkunci
                 if (src != null && protectPw == null) toWordOcr(ctx, uri, out, progress) else throw t
@@ -225,7 +225,7 @@ object PdfTools {
     fun toWordOcr(ctx: Context, uri: Uri, out: File, progress: (Int, Int) -> Unit = { _, _ -> }) {
         val d = DocxWriter(out)
         try {
-            Src(ctx, uri).use { s ->
+            Src(ctx, uri, forms = true).use { s ->
                 val n = s.r.pageCount
                 for (i in 0 until n) {
                     progress(i + 1, n)
@@ -337,7 +337,7 @@ object PdfTools {
     fun saveAnnotated(ctx: Context, uri: Uri, marks: Map<Int, PageMarks>, out: File, progress: (Int, Int) -> Unit = { _, _ -> }) {
         val doc = PdfDocument()
         try {
-            Src(ctx, uri).use { s ->
+            Src(ctx, uri, forms = true).use { s ->
                 val n = s.r.pageCount
                 for (i in 0 until n) {
                     progress(i + 1, n)

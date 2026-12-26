@@ -103,7 +103,7 @@ object PdfPageNumberingManager {
             val pNum = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF555555.toInt(); textSize = 11f }
             val pHead = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF888888.toInt(); textSize = 10f; isFakeBoldText = true }
 
-            val pfd = activity.contentResolver.openFileDescriptor(uri, "r") ?: throw IllegalStateException("Gagal membaca file PDF")
+            val pfd = FormSee.draw(activity, uri) ?: activity.contentResolver.openFileDescriptor(uri, "r") ?: throw IllegalStateException("Gagal membaca file PDF")
             // Modul 07: renderer & descriptor selalu ditutup — juga saat gagal / dibatalkan di tengah halaman
             val renderer = try { android.graphics.pdf.PdfRenderer(pfd) } catch (e: Throwable) { pfd.close(); throw e }
             try {
