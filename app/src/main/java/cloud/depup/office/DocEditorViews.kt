@@ -113,8 +113,76 @@ class NoteSpan(val ref: NoteRef, private val host: ParaEdit) : android.text.styl
 class SelEnds(val a: ParaEdit, val ao: Int, val b: ParaEdit, val bo: Int)
 
 class ParaEdit(ctx: Context, val host: DocEditorActivity) : androidx.appcompat.widget.AppCompatEditText(ctx) {
+    /** Kop/kaki yang memuat paragraf ini; null = isi dokumen. */
+    internal var stage: DocEditorActivity.Stage? = null
+    /** Perhentian tab efektif (px dari tepi kiri area tulis) dan lebar tiap tab; dihitung sekali per isi. */
+    private var stopAt = HashMap<Int, Int>(); private var stopLead = HashMap<Int, Int>(); private var stopV = -1; private var stopW = 0
+
+    /** Lebar tab/jarak lentur di huruf [k], supaya teks sesudahnya rata pada perhentiannya. Hanya untuk baris yang tidak melipat, seperti lazimnya kop. */
+    fun stopWidth(k: Int): Int {
+        if (stopV != version || stopW != host.roomOf(this) || k !in stopAt) solveStops()
+        return stopAt[k] ?: (4 * ptPx).toInt()
+    }
+
+    private fun solveStops() {
+        stopV = version; stopW = host.roomOf(this); stopAt = HashMap(); stopLead = HashMap()
+        val s = text ?: return
+        val room = stopW.toFloat(); val inset = host.insetOf(this)
+        val stops = host.effOf(para).tabs.orEmpty().filter { it.kind != TabStop.CLEAR }.map { Triple(it.pos / 20f * ptPx - inset, it.kind, it.leader) }.sortedBy { it.first }
+        val every = 36 * ptPx                       // perhentian bawaan Word: tiap 0,5 inci
+        fun fld(i: Int) = if (s[i] == NOTE_CHAR) s.getSpans(i, i + 1, FieldSpan::class.java).firstOrNull()?.field?.takeIf { it.kind == DocField.Kind.GAP } else null
+        fun isGap(i: Int) = s[i] == '\t' || fld(i) != null
+        // lebar potongan teks selalu dihitung bersama inden baris pertamanya, padahal potongannya bisa di tengah baris
+        val lead1 = if (firstLineSpan != null) firstLinePx else 0
+        fun wide(a: Int, b: Int) = if (b > a) android.text.Layout.getDesiredWidth(s, a, b, paint) - lead1 else 0f
+        var i = 0
+        while (i < s.length) {
+            var end = s.indexOf('\n', i).let { if (it < 0) s.length else it }
+            // x = letak seharusnya, at = letak nyata (lebar tab harus bulat)
+            var x = if (i == 0) firstLinePx.toFloat() else 0f; var at = x
+            var a = i
+            while (a < end) {
+                var g = a; while (g < end && !isGap(g)) g++
+                val text = wide(a, g); x += text; at += text
+                if (g >= end) break
+                var z = g + 1; while (z < end && !isGap(z)) z++
+                val next = wide(g + 1, z)
+                val p = fld(g)
+                val kind: Int; val pos: Float; val lead: Int
+                if (p != null) { kind = p.gapSide; pos = if (kind == 1) room / 2 else if (kind == 2) room else x; lead = p.gapLeader }
+                else {
+                    val st = stops.firstOrNull { it.first > x + 0.5f }
+                    if (st != null) { kind = st.second; pos = minOf(st.first, room); lead = st.third }
+                    else { kind = 0; pos = (kotlin.math.floor((x + inset + 0.5f) / every) + 1) * every - inset; lead = 0 }
+                }
+                val w = when (kind) { 1 -> pos - x - next / 2; 2, 3 -> pos - x - next; else -> pos - x }.coerceAtLeast(3 * ptPx).coerceAtMost(maxOf(3 * ptPx, room - x - next))
+                // dibulatkan ke bawah menurut letaknya: selisihnya tidak menumpuk, baris yang pas sampai tepi tidak terlipat, dan
+                // perhentian yang baru dilewati tidak terpilih lagi
+                val n = kotlin.math.floor(x + w - at + 0.01f).toInt(); stopAt[g] = n; stopLead[g] = lead
+                x += w; at += n
+                a = g + 1
+            }
+            end++; i = end
+        }
+    }
+
+    /** Pengisi tab (titik-titik, garis) dari [x]; [lead] -1 = menurut perhentian tabnya. */
+    fun drawLeader(c: Canvas, k: Int, lead: Int, x: Float, y: Float, p: Paint) {
+        val w = stopWidth(k).toFloat(); val l = if (lead >= 0) lead else stopLead[k] ?: 0
+        if (l == 0) return
+        val ch = when (l) { TabStop.HYPHEN -> "-"; TabStop.LINE -> "_"; TabStop.MID -> "·"; else -> "." }
+        val one = p.measureText(ch).coerceAtLeast(1f); val n = ((w - one) / one).toInt()
+        if (n > 0) c.drawText(ch.repeat(n), x + w - n * one - one / 2, y, p)
+    }
+
+    /** Halaman yang ditampilkan berganti: hasil isi otomatisnya diukur ulang. */
+    fun reField() { if (fldCount > 0) { val was = dirty; version++; setFmts(readFmts()); dirty = was } }
+    private var fldCount = 0
+    val fieldsIn get() = fldCount
     /** Tinggi baris yang diinginkan (px), seperti Word; 0 = bawaan. Lihat applyParaLook. */
     var lineTarget = 0f
+    /** Tinggi baris persis: paragraf kosong boleh lebih pendek dari hurufnya (pembawa garis kop, jarak tipis). */
+    var lineExact = false
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val t = System.nanoTime()
@@ -125,7 +193,7 @@ class ParaEdit(ctx: Context, val host: DocEditorActivity) : androidx.appcompat.w
         if (lineTarget > 0f && l != null && l.lineCount > 0 && MeasureSpec.getMode(heightMeasureSpec) != MeasureSpec.EXACTLY) {
             val last = l.lineCount - 1
             val fix = Math.round(lineTarget) - (l.getLineBottom(last) - l.getLineTop(last))
-            if (fix > 0) setMeasuredDimension(measuredWidth, measuredHeight + fix)
+            if (fix > 0 || lineExact && l.text.isEmpty()) setMeasuredDimension(measuredWidth, (measuredHeight + fix).coerceAtLeast(1))
         }
         EdPerf.paraMeasureNs += System.nanoTime() - t; EdPerf.paraMeasures++
     }
@@ -856,15 +924,16 @@ class ParaEdit(ctx: Context, val host: DocEditorActivity) : androidx.appcompat.w
             }
             cutFmts = null
             normalize()
-            if (noteCount > 0 && e.count { it == NOTE_CHAR } != noteCount) { recount(); host.marks.notesEdited(this@ParaEdit) }
+            if (stage != null) dressStops(e)
+            else if (noteCount > 0 && e.count { it == NOTE_CHAR } != noteCount) { recount(); host.marks.notesEdited(this@ParaEdit) }
             val end = minOf(e.length, insStart + insCount)
             val hasNl = insCount > 0 && (insStart until end).any { e[it] == '\n' }
             if (hasNl) {
                 if (host.softBreak) host.softBreak = false
                 else { val s0 = insStart; val c0 = insCount; post { host.splitAtNewlines(this@ParaEdit, s0, c0) } }
-            } else if (insCount > 0 && end > 0 && e[end - 1].isWhitespace()) host.marks.typedSpace(this@ParaEdit, end - 1)
+            } else if (insCount > 0 && end > 0 && e[end - 1].isWhitespace() && e[end - 1] != '\t') host.marks.typedSpace(this@ParaEdit, end - 1)
             // paragraf yang tadinya kosong bisa berada di tengah teks yang dikomentari
-            if (was || marked || insCount > 0 && insCount == e.length && host.marks.any) host.marks.refreshSoon()
+            if (stage == null && (was || marked || insCount > 0 && insCount == e.length && host.marks.any)) host.marks.refreshSoon()
             host.afterEdit(this@ParaEdit)
         }
     }
@@ -946,25 +1015,42 @@ class ParaEdit(ctx: Context, val host: DocEditorActivity) : androidx.appcompat.w
         if (!binding) { dirty = true; version++ }
         e.getSpans(0, e.length, FmtSpan::class.java).forEach { e.removeSpan(it) }
         if (noteCount > 0) e.getSpans(0, e.length, NoteSpan::class.java).forEach { e.removeSpan(it) }
-        var k = 0; var notes = 0
+        if (stage != null) e.getSpans(0, e.length, android.text.style.ReplacementSpan::class.java).forEach { e.removeSpan(it) }
+        var k = 0; var notes = 0; var flds = 0
         marked = false; hasCm = false
         val n = minOf(f.size, e.length)
         while (k < n) {
             val g = f[k]
             var j = k + 1
             while (j < n && f[j] == g) j++
-            if (g.link != null || g.cm != null || g.note != null) { marked = true; if (g.cm != null) hasCm = true }
+            if (g.link != null || g.cm != null || g.note != null || g.fld != null) { marked = true; if (g.cm != null) hasCm = true }
             if (g.note != null) {
                 notes++
                 e.setSpan(FmtSpan(g, this), k, k + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 e.setSpan(NoteSpan(g.note, this).also { it.contentDescription = host.marks.spoken(g.note) }, k, k + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            } else if (g.fld != null) {
+                // huruf bersebelahan dengan isi yang sama tetap isi yang berbeda-beda
+                j = k + 1
+                e.setSpan(FmtSpan(g, this), k, j, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                DocField.of(g.fld)?.let { d -> flds++; e.setSpan(FieldSpan(d, this).also { it.contentDescription = d.spoken }, k, j, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
             } else if (g != CharFmt.EMPTY) e.setSpan(FmtSpan(g, this), k, j,
                 if (k == 0) Spanned.SPAN_INCLUSIVE_INCLUSIVE else Spanned.SPAN_EXCLUSIVE_INCLUSIVE)
             k = j
         }
-        noteCount = notes
+        noteCount = notes; fldCount = flds
+        if (stage != null) dressStops(e)
         if (e.isEmpty() && keepEmpty != null && keepEmpty != CharFmt.EMPTY) e.setSpan(FmtSpan(keepEmpty, this), 0, 0, Spanned.SPAN_INCLUSIVE_INCLUSIVE)
         suppress = wasSuppress
+    }
+
+    /** Setiap tab di kop mengikuti perhentian tabnya. */
+    private fun dressStops(e: android.text.Editable) {
+        var k = android.text.TextUtils.indexOf(e, '\t')
+        while (k in 0 until e.length) {
+            if (e.getSpans(k, k + 1, StopSpan::class.java).none { e.getSpanStart(it) == k && e.getSpanEnd(it) == k + 1 }) e.setSpan(StopSpan(this), k, k + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            k = android.text.TextUtils.indexOf(e, '\t', k + 1)
+        }
+        fldCount = e.getSpans(0, e.length, FieldSpan::class.java).count { e.getSpanEnd(it) > e.getSpanStart(it) }
     }
 
     private fun recount() { noteCount = text?.count { it == NOTE_CHAR } ?: 0 }
@@ -1077,10 +1163,12 @@ class ParaEdit(ctx: Context, val host: DocEditorActivity) : androidx.appcompat.w
         }
         if (id == android.R.id.selectAll && host.selectAllFrom(this)) return true
         // nomor catatan tidak ikut tersalin sebagai huruf pengganti
-        if (noteCount > 0 && (id == android.R.id.copy || id == android.R.id.cut)) {
+        if ((noteCount > 0 || fldCount > 0) && (id == android.R.id.copy || id == android.R.id.cut)) {
             val a = minOf(selectionStart, selectionEnd); val b = maxOf(selectionStart, selectionEnd)
-            val t = text?.substring(a.coerceAtLeast(0), b.coerceAtLeast(0)).orEmpty()
+            var t = text?.substring(a.coerceAtLeast(0), b.coerceAtLeast(0)).orEmpty()
             if (t.indexOf(NOTE_CHAR) >= 0) {
+                // isi otomatis tersalin sebagai hasilnya ("Halaman 3")
+                if (fldCount > 0) t = buildString { t.forEachIndexed { i, c -> append(if (c == NOTE_CHAR) fmtAt(a + i)?.fld?.let(DocField::of)?.label(stage?.page ?: PageCtx(1)).orEmpty() else c.toString()) } }
                 (context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager)
                     .setPrimaryClip(android.content.ClipData.newPlainText("DepUp", t.replace(NOTE_CHAR.toString(), "")))
                 if (id == android.R.id.cut) text?.delete(a, b) else setSelection(b)
@@ -1389,8 +1477,24 @@ class PagedBox(ctx: Context) : android.widget.LinearLayout(ctx), VirtHost {
     val breakBefore: MutableSet<View> = java.util.Collections.newSetFromMap(java.util.WeakHashMap())
     /** Lembar baru sesudah view ini (blok pemisah halaman). */
     val breakAfter: MutableSet<View> = java.util.Collections.newSetFromMap(java.util.WeakHashMap())
+    /** Blok penutup sebuah bagian dokumen: lembar sesudahnya memakai kop & nomor bagian berikutnya. */
+    val sectAfter: MutableSet<View> = java.util.Collections.newSetFromMap(java.util.WeakHashMap())
+
+    /** Satu lembar: bagian dokumennya, nomor yang tampil, dan ruang (px) di atas/bawah area tulisnya. */
+    class Sheet { var section = 0; var first = false; var number = 1; var top = 0; var bottom = 0 }
+    val sheets = ArrayList<Sheet>()
+    var heads: PageHeads? = null
+    /** Tanpa kertas: isi kop digambar di atas lembar dokumennya. */
+    var clear = false
+    fun seen(t: Float, b: Float) = cull.near(t, b)
+    /** Lembar tempat tepi atas blok ke-[i] berada. */
+    fun pageOf(i: Int): Int = if (i !in 0 until childCount) 0 else (tops.getOrElse(i) { 0 } / (pageH() + gap)).coerceIn(0, pages - 1)
+    fun pageAt(y: Float): Int = (y / (pageH() + gap)).toInt().coerceIn(0, pages - 1)
     var pages = 1
         private set
+    var onPages: (Int) -> Unit = {}
+    /** Lembar-lembarnya selesai ditata ulang. */
+    var onLaid: () -> Unit = {}
     /** false = tanpa pemenggalan lembar (satu kolom panjang) — untuk pengujian performa. */
     var paged = true
         set(v) { if (field != v) { field = v; requestLayout(); invalidate() } }
@@ -1482,19 +1586,26 @@ class PagedBox(ctx: Context) : android.widget.LinearLayout(ctx), VirtHost {
                 hitFoot = if (hitBubble != null) null else shownFeet.firstOrNull { e.y >= it.y && e.y < it.y + it.text.height && e.x >= paddingLeft - 8 * den && e.x <= width - paddingRight + 8 * den }
                 hitFoot?.let { glow(it, 1f) }
                 hitBubble?.let { grow(it, 1f) }
-                return hitFoot != null || hitBubble != null
+                hitHead = -1
+                if (hitFoot == null && hitBubble == null && heads != null && paged) {
+                    val p = pageAt(e.y); val s = sheets.getOrNull(p); val at = e.y - p * (pageH() + gap)
+                    if (s != null && at >= 0) { if (at < s.top - 2 * den) hitHead = p * 2 else if (at > pageH() - s.bottom + 2 * den && at <= pageH()) hitHead = p * 2 + 1 }
+                }
+                return hitFoot != null || hitBubble != null || hitHead >= 0
             }
             android.view.MotionEvent.ACTION_MOVE -> if (kotlin.math.hypot(e.x - hitX, e.y - hitY) > android.view.ViewConfiguration.get(context).scaledTouchSlop) letGo()
             android.view.MotionEvent.ACTION_UP -> {
-                val f = hitFoot; val b = hitBubble
+                val f = hitFoot; val b = hitBubble; val h = hitHead
                 letGo()
+                if (h >= 0) { heads?.tapped(h / 2, h % 2 == 1, e.x, e.y); return true }
                 if (f != null) { haptic(this); onNote(f.ref) } else if (b != null) { haptic(this); onBubble(b.root) }
             }
             android.view.MotionEvent.ACTION_CANCEL -> letGo()
         }
         return hitFoot != null || hitBubble != null || e.actionMasked != android.view.MotionEvent.ACTION_DOWN
     }
-    private fun letGo() { hitFoot?.let { glow(it, 0f) }; hitBubble?.let { if (it.root != activeBubble) grow(it, 0f) }; hitFoot = null; hitBubble = null }
+    private var hitHead = -1
+    private fun letGo() { hitHead = -1; hitFoot?.let { glow(it, 0f) }; hitBubble?.let { if (it.root != activeBubble) grow(it, 0f) }; hitFoot = null; hitBubble = null }
 
     private fun run(from: Float, to: Float, ms: Long, ip: android.view.animation.Interpolator, set: (Float) -> Unit) {
         if (!Motion.on()) { set(to); invalidate(); return }
@@ -1572,14 +1683,27 @@ class PagedBox(ctx: Context) : android.widget.LinearLayout(ctx), VirtHost {
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec)
         val ph = if (paged) pageH(w) else Int.MAX_VALUE / 4; val stride = ph + gap
-        val bodyH = (ph - mTop - mBottom).coerceAtLeast(1)
+        val hd = if (paged) heads else null
         val unspec = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
         if (tops.size < childCount) tops = IntArray(childCount + 64)
         var page = 0
-        var y = mTop
+        var y = 0
         var force = false
-        fun top() = page * stride + mTop
-        fun limit() = page * stride + ph - mBottom
+        var sec = 0; var newSec = false
+        var topPx = mTop; var botPx = mBottom
+        /** Lembar [page] dibuka: bagiannya, nomornya, dan ruang untuk kop & kakinya. */
+        fun open(first: Boolean) {
+            if (!paged) return
+            while (sheets.size <= page) sheets.add(Sheet())
+            val s = sheets[page]
+            s.section = sec; s.first = first; s.number = page + 1; s.top = mTop; s.bottom = mBottom
+            hd?.frame(s, sheets.getOrNull(page - 1))
+            topPx = s.top; botPx = s.bottom
+        }
+        open(true)
+        y = topPx
+        fun top() = page * stride + topPx
+        fun limit() = page * stride + ph - botPx
         // catatan kaki: [here] duduk di kaki lembar ini setinggi [foot]; [wait] mulai [head] menunggu tempat, urut nomornya
         val notes = if (paged) feet else null
         shownFeet.clear(); rules.clear(); placed = false
@@ -1596,14 +1720,14 @@ class PagedBox(ctx: Context) : android.widget.LinearLayout(ctx), VirtHost {
             }
             foot = 0
         }
-        fun nextPage() { closePage(); page++ }
+        fun nextPage(first: Boolean = false) { closePage(); page++; open(first) }
         /** Isi berakhir di [y]: yang melintasi lembar dilanjutkan dari lembar tempat ia berakhir. */
         fun settle() { while (y > limit()) nextPage(); if (y < top()) y = top() }
         /** Catatan yang menunggu duduk selama muat di bawah isi lembar ini; sisanya menunggu lembar sesudahnya. */
         fun seat() {
             while (head < wait.size) {
                 val f = wait[head]
-                if (f.text.height + ruleH > bodyH) {        // lebih tinggi dari satu lembar: mengalir seperti isi dokumen
+                if (f.text.height + ruleH > ph - topPx - botPx) {        // lebih tinggi dari satu lembar: mengalir seperti isi dokumen
                     if (here.isNotEmpty()) { nextPage(); y = top() }
                     rules.add(y + ruleH / 3); f.y = y + ruleH; shownFeet.add(f)
                     y = f.y + f.text.height; settle()
@@ -1617,15 +1741,25 @@ class PagedBox(ctx: Context) : android.widget.LinearLayout(ctx), VirtHost {
             measureChildWithMargins(c, widthMeasureSpec, 0, unspec, 0)
             val lp = c.layoutParams as LayoutParams
             val h = c.measuredHeight + lp.topMargin + lp.bottomMargin
+            // bagian baru: dimulai di halaman baru dengan kop & nomornya sendiri, kecuali yang menyambung
+            if (newSec) {
+                newSec = false
+                if (hd?.opensPage(sec) == true) { if (y == top() && here.isEmpty()) open(true) else nextPage(true); y = top(); force = false }
+            }
+            val bodyH = (ph - topPx - botPx).coerceAtLeast(1)
             val fresh = y == top() && here.isEmpty()
             val own = notes?.get(c)?.takeIf { it.isNotEmpty() }
             // tempat untuk catatannya: semuanya bila satu lembar memuat blok beserta catatannya, kalau tidak cukup yang pertama
             val need = if (own == null) 0 else own.sumOf { it.text.height }.let { if (h + it + ruleH <= bodyH) it + (if (here.isEmpty()) ruleH else 0) else cost(own[0]) }
-            val full = if (h > bodyH) here.isNotEmpty() else y + h + need > limit() - foot || own != null && head < wait.size
+            val parts = if (paged) c as? Splits else null
+            val full = if (parts != null) y + lp.topMargin + parts.least > limit() - foot else if (h > bodyH) here.isNotEmpty() else y + h + need > limit() - foot || own != null && head < wait.size
             if (!fresh && (force || c in breakBefore || full)) { nextPage(); y = top() }
             tops[i] = y + lp.topMargin
-            y += h
+            // daftar isi yang tidak muat berlanjut di lembar berikutnya, baris demi baris
+            if (parts != null) y = tops[i] + parts.split(limit() - foot - tops[i]) { val end = limit() - foot; nextPage(); intArrayOf(top() - end, limit() - top()) } + lp.bottomMargin
+            else y += h
             force = c in breakAfter
+            if (hd != null && c in sectAfter) { sec++; newSec = true }
             settle()
             if (own != null) wait.addAll(own)
             seat()
@@ -1638,13 +1772,16 @@ class PagedBox(ctx: Context) : android.widget.LinearLayout(ctx), VirtHost {
             rules.add(y); y += ruleH
             for (f in endnotes) {
                 val h = f.text.height
-                if (y + h > limit() - foot && (h <= bodyH || here.isNotEmpty())) { nextPage(); y = top() }
+                if (y + h > limit() - foot && (h <= ph - topPx - botPx || here.isNotEmpty())) { nextPage(); y = top() }
                 f.y = y; shownFeet.add(f); y += h
                 settle()
             }
         }
         closePage()
+        val had = pages
         pages = page + 1
+        while (sheets.size > pages) sheets.removeAt(sheets.lastIndex)
+        if (had != pages) onPages(pages)
         setMeasuredDimension(w, if (paged) pages * stride - gap else y + mBottom)
     }
 
@@ -1662,10 +1799,11 @@ class PagedBox(ctx: Context) : android.widget.LinearLayout(ctx), VirtHost {
             }
             c.layout(x, tops[i], x + cw, tops[i] + c.measuredHeight)
         }
+        onLaid()
     }
 
     override fun onDraw(canvas: Canvas) {
-        if (!paged) { canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paper); return }
+        if (!paged) { if (!clear) canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paper); return }
         val ph = pageH(); val stride = ph + gap
         val w = width.toFloat()
         for (p in 0 until pages) {
@@ -1674,8 +1812,11 @@ class PagedBox(ctx: Context) : android.widget.LinearLayout(ctx), VirtHost {
             canvas.drawRect(0f, top, w, top + ph, paper)
             canvas.drawRect(0.5f, top + 0.5f, w - 0.5f, top + ph - 0.5f, edge)
         }
-        if (shownFeet.isEmpty()) return
+        val hd = heads
+        if (shownFeet.isEmpty() && hd == null) return
         cull.begin()
+        if (hd != null) for (p in 0 until minOf(pages, sheets.size)) { val t = (p * stride).toFloat(); if (cull.near(t, t + ph)) hd.draw(canvas, p, sheets[p], t) }
+        if (shownFeet.isEmpty()) return
         footPaint.color = 0xFF3C4043.toInt()
         val line = maxOf(1f, 0.6f * den)
         for (r in rules) if (cull.near(r.toFloat(), r.toFloat())) canvas.drawRect(paddingLeft.toFloat(), r.toFloat(), paddingLeft + (width - paddingLeft - paddingRight) * 0.33f, r + line, footPaint)
@@ -1876,7 +2017,7 @@ class ZoomHScroll(ctx: Context) : android.widget.HorizontalScrollView(ctx) {
 
     override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
         super.onScrollChanged(l, t, oldl, oldt)
-        if (l != oldl) (zoomFrame?.vScroll as? EditorScroll)?.movedByUser(lifted = false)
+        if (l != oldl) { (zoomFrame?.vScroll as? EditorScroll)?.movedByUser(lifted = false); zoomFrame?.panned() }
     }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
@@ -1906,6 +2047,9 @@ class ZoomFrame(ctx: Context) : android.widget.FrameLayout(ctx) {
     var onZoom: ((Float) -> Unit)? = null
     var vScroll: android.widget.ScrollView? = null
     var hScroll: android.widget.HorizontalScrollView? = null
+    /** Bagian isi yang tampak mendatar berubah: tepi kiri & kanannya dalam koordinat isi (belum diperbesar). */
+    var onPan: ((Float, Float) -> Unit)? = null
+    internal fun panned() { val s = hScroll ?: return; val c = getChildAt(0) ?: return; onPan?.invoke((s.scrollX - c.left) / zoom, (s.scrollX - c.left + s.width) / zoom) }
     /** cx, cy (koordinat isi) dan fx, fy (posisi di layar gulir) yang harus tetap berimpit sesudah tata letak. */
     private var anchor: FloatArray? = null
 
@@ -1934,6 +2078,7 @@ class ZoomFrame(ctx: Context) : android.widget.FrameLayout(ctx) {
             vScroll?.scrollTo(0, Math.round(c.top + a[1] * zoom - a[3]))
         }
         Cull.scrolled()
+        panned()
     }
 
     /** Ubah zoom dengan faktor [f]; (fx, fy) = titik fokus relatif terhadap layar gulir. */

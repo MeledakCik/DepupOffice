@@ -928,6 +928,55 @@ def _():
     return unary_union(star6 + [line([(3.8, 6.4), (10.2, 6.4)]), line([(3.8, 12.6), (11.4, 12.6)]), line([(3.8, 18.8), (20.2, 18.8)])])
 
 
+# ---- halaman dokumen: kop, kaki, nomor halaman, kop surat, bagian, daftar isi (Des 2026)
+def sheet_frame():
+    """Lembar kertas tegak bergaris SW."""
+    return squircle(3.9, 2.6, 20.1, 21.4, TR)
+
+
+@icon("kop")
+def _():
+    s = sheet_frame()
+    return unary_union([outline(s), s.intersection(box(0, 0, 24, 8.4))])
+
+
+@icon("kaki")
+def _():
+    s = sheet_frame()
+    return unary_union([outline(s), s.intersection(box(0, 15.6, 24, 24))])
+
+
+@icon("page_number")
+def _():
+    # lembar kertas dengan angka 1 di tengahnya
+    return unary_union([outline(sheet_frame()), line([(10.5, 10.0), (12.5, 8.6), (12.5, 15.4)], 2.3)])
+
+
+@icon("letterhead")
+def _():
+    # lembar solid: logo bulat, nama di sampingnya, lalu garis kop
+    return knock(sheet_frame(), circle(8.9, 7.9, 1.95), line([(13.4, 7.9), (15.9, 7.9)], KW), line([(8.2, 13.2), (15.8, 13.2)], KW))
+
+
+@icon("split")
+def _():
+    # dua bagian terpisah di atas dan bawah garis putus-putus
+    dots = [circle(x, 12, 1.25) for x in (4.6, 9.55, 14.5, 19.45)]
+    return unary_union([squircle(3.9, 2.6, 20.1, 8.4, 2.2), squircle(3.9, 15.6, 20.1, 21.4, 2.2)] + dots)
+
+
+@icon("toc")
+def _():
+    # baris judul dan nomor halamannya di kanan
+    return unary_union([line([(3.8, y), (x, y)]) for y, x in ((5.2, 14.0), (12.0, 11.4), (18.8, 14.0))] + [circle(19.6, y, 1.6) for y in (5.2, 12.0, 18.8)])
+
+
+@icon("outline")
+def _():
+    # judul dan anak judul yang makin menjorok
+    return unary_union([line([(3.8, 5.2), (16.4, 5.2)]), line([(8.6, 12.0), (20.2, 12.0)]), line([(8.6, 18.8), (17.0, 18.8)]), circle(4.2, 12.0, 1.5), circle(4.2, 18.8, 1.5)])
+
+
 @icon("send")
 def _():
     # pesawat kertas menghadap kanan

@@ -74,6 +74,7 @@ internal class DocMarksUi(private val a: DocEditorActivity) {
      */
     fun refresh() {
         main.removeCallbacks(soon)
+        if (a.stage.isKop) return        // komentar & catatan hanya di isi dokumen; dihitung ulang sesudah kopnya ditutup
         if (doc.notes.isEmpty() && doc.comments.isEmpty() && labels.isEmpty() && anchor.isEmpty()) return
         a.syncAll()
         for (p in doc.joinComments()) a.editorOf(p)?.restyle(p.fmts)
@@ -108,7 +109,7 @@ internal class DocMarksUi(private val a: DocEditorActivity) {
     private fun foot(r: NoteRef): PagedBox.Foot? {
         val n = doc.notes[r] ?: return null
         val pt = a.ptPxNow()
-        val w = a.pageBox.let { it.layoutParams.width - it.paddingLeft - it.paddingRight }.coerceAtLeast(40)
+        val w = (a.pageWpx() - a.pageBox.paddingLeft - a.pageBox.paddingRight).coerceAtLeast(40)
         val lb = label(r)
         feet[r]?.let { (k, f) -> if (k.label == lb && k.text == n.text && k.width == w && k.pt == pt) return f }
         val base = doc.styles.runBase(doc.styles.byName(if (r.end) "endnote text" else "footnote text", "paragraph"))
@@ -152,7 +153,8 @@ internal class DocMarksUi(private val a: DocEditorActivity) {
         val box = a.pageBox
         box.onNote = { openNote(it) }
         box.onBubble = { openThread(it) }
-        box.place = { b -> anchor[b.root]?.let { (p, off) -> lineY(p, off, b.root) } }
+        val main = a.stage
+        box.place = { b -> anchor[b.root]?.let { (p, off) -> a.on(main) { lineY(p, off, b.root) } } }
     }
 
     private fun lineY(p: EPara, off: Int, id: Int): Float? {
@@ -245,8 +247,8 @@ internal class DocMarksUi(private val a: DocEditorActivity) {
         return out
     }
 
-    fun selectionItems(ed: ParaEdit, close: (() -> Unit) -> () -> Unit): List<SelectionGlass.Item> = listOf(
-        SelectionGlass.Item("Komentar", close { addComment() }, R.drawable.ic_comment_add),
+    fun selectionItems(ed: ParaEdit, close: (() -> Unit) -> () -> Unit): List<SelectionGlass.Item> = listOfNotNull(
+        if (a.stage.isKop) null else SelectionGlass.Item("Komentar", close { addComment() }, R.drawable.ic_comment_add),
         SelectionGlass.Item(if (ed.fmtAt(minOf(ed.selectionStart, ed.selectionEnd))?.link != null) "Ubah tautan" else "Tautan", close { insertLink() }, R.drawable.ic_link))
 
     private fun linkIcon(url: String) = when (DocLinks.kind(url)) {
@@ -260,7 +262,7 @@ internal class DocMarksUi(private val a: DocEditorActivity) {
             DocLinks.Kind.WEB -> "Buka " + cut(DocLinks.pretty(url).substringBefore('/').substringBefore('?'))
             DocLinks.Kind.MAIL -> "Email " + cut(DocLinks.pretty(url))
             DocLinks.Kind.PHONE -> "Telepon " + cut(DocLinks.pretty(url))
-            DocLinks.Kind.PLACE -> doc.placeOf(url)?.let { p -> plain(p.text).trim().ifEmpty { null } }?.let { "Ke “${cut(it, 20)}”" } ?: "Ke bagian dokumen"
+            DocLinks.Kind.PLACE -> a.book.placeOf(url)?.let { p -> plain(p.text).trim().ifEmpty { null } }?.let { "Ke “${cut(it, 20)}”" } ?: "Ke bagian dokumen"
             else -> "Lihat alamat"
         }
     }
@@ -281,7 +283,7 @@ internal class DocMarksUi(private val a: DocEditorActivity) {
 
     fun openLink(url: String) {
         when (DocLinks.kind(url)) {
-            DocLinks.Kind.PLACE -> doc.placeOf(url)?.let { jump(it, 0, a.lengthOf(it)) } ?: a.toast("Bagian yang dituju sudah tidak ada di dokumen ini.")
+            DocLinks.Kind.PLACE -> a.book.placeOf(url)?.let { a.kop.finishNow(); jump(it, 0, a.lengthOf(it)) } ?: a.toast("Bagian yang dituju sudah tidak ada di dokumen ini.")
             DocLinks.Kind.OTHER -> a.sheetActionsPublic(url, listOf("Salin alamat" to { copyLink(url) }))
             else -> try { a.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (_: ActivityNotFoundException) { a.toast("Tidak ada aplikasi di HP ini untuk membuka alamat itu.") } catch (_: SecurityException) { a.toast("Alamat ini tidak bisa dibuka.") }
         }
@@ -349,7 +351,7 @@ internal class DocMarksUi(private val a: DocEditorActivity) {
         val area = a.vbox()
         val fields = HashMap<Int, EditText>()
         val hint = a.tv("", 13f, C.MUTED)
-        var picked: EPara? = old?.takeIf { it.startsWith("#") }?.let { doc.placeOf(it) }
+        var picked: EPara? = old?.takeIf { it.startsWith("#") }?.let { a.book.placeOf(it) }
         var top = old.equals("#_top", true)
         /** Alamat siap pakai; null = belum sah. Untuk bagian dokumen: teks judulnya (penandanya dibuat saat disimpan). */
         fun value(): String? = when (kinds[kind]) {
@@ -369,7 +371,7 @@ internal class DocMarksUi(private val a: DocEditorActivity) {
         fun build() {
             area.removeAllViews()
             if (kinds[kind] == DocLinks.Kind.PLACE) {
-                val places = doc.places()
+                val places = a.book.places()
                 val list = a.vbox().apply { background = a.shape(C.SURFACE, 16); setPadding(a.dp(6), a.dp(6), a.dp(6), a.dp(6)) }
                 fun row(title: String, level: Int, on: Boolean, tap: () -> Unit) = LinearLayout(a).apply {
                     orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
@@ -425,7 +427,7 @@ internal class DocMarksUi(private val a: DocEditorActivity) {
             val place = kinds[kind] == DocLinks.Kind.PLACE
             val t = if (fixed) null else ft.text.toString().trim().ifEmpty { if (place) v else DocLinks.pretty(v) }
             dismiss()
-            applyLink(ed, from, to, t) { if (!place) v else if (top) "#_top" else doc.linkTo(picked!!) }
+            applyLink(ed, from, to, t) { if (!place) v else if (top) "#_top" else a.book.linkTo(picked!!) }
         }
         pad.add(a.btn(if (old == null) "Sisipkan" else "Simpan", true, C.PRIMARY, R.drawable.ic_check) { done() }, top = 16)
         if (old != null) pad.add(a.btn("Lepas tautan", false, C.ACCENT, R.drawable.ic_link_off) { dismiss(); removeLink(ed, from) }, top = 8)
@@ -801,14 +803,7 @@ internal class DocMarksUi(private val a: DocEditorActivity) {
         a.editorOf(p)?.let { ensureAttached(it) }
         // paragrafnya baru dibangun: tunggu tata letaknya sekali
         val y = lineY(p, off, -1) ?: run { if (again) a.pageBox.post { reveal(p, off, frac, false) }; return }
-        val at = IntArray(2); a.pageBox.getLocationInWindow(at)
-        val sc = a.scroll
-        val top = IntArray(2); sc.getLocationInWindow(top)
-        var z = 1f; var v: View? = a.pageBox
-        while (v != null && v !== sc) { z *= v.scaleY; v = v.parent as? View }
-        val bar = a.topInset()
-        val want = top[1] + bar + (sc.height - bar) * frac
-        sc.smoothScrollBy(0, (at[1] + y * z - want).toInt())
+        a.bring(a.pageBox, y, frac)
     }
 
     private fun showKeys(f: EditText) = f.postDelayed({
