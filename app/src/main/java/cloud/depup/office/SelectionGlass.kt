@@ -70,6 +70,49 @@ object SelectionGlass {
         showInScaffold(anchor, sc, RectF(r), items)
     }
 
+    // ---- lebih banyak tindakan daripada lebar layar: kapsul berhalaman, seperti menu iOS ----
+    private var page = 0
+    private var pageKey = ""
+    private var pageDir = 0
+    private const val ARROW = 44
+
+    /** Bagi [items] ke halaman-halaman selebar [max] px; panah ‹ › sudah diperhitungkan. */
+    private fun pagesOf(ctx: android.content.Context, items: List<Item>, max: Int): List<List<Item>> {
+        val p = android.text.TextPaint().apply { textSize = 14f * ctx.resources.displayMetrics.scaledDensity; try { typeface = Fonts.label(ctx) } catch (_: Throwable) {} }
+        val w = items.map { maxOf(ctx.dp(48), kotlin.math.ceil(p.measureText(it.label)).toInt() + ctx.dp(if (it.icon != 0) 48 else 28)) + ctx.dp(1) }
+        if (w.sum() <= max) return listOf(items)
+        val out = ArrayList<List<Item>>()
+        var from = 0
+        while (from < items.size) {
+            val room = max - if (from > 0) ctx.dp(ARROW) else 0
+            var to = from; var used = 0
+            while (to < items.size && used + w[to] <= room - (if (to < items.size - 1) ctx.dp(ARROW) else 0)) used += w[to++]
+            if (to == from) to++
+            out.add(items.subList(from, to)); from = to
+        }
+        return out
+    }
+
+    /** Halaman yang tampil dari [items], ditambah panah untuk berpindah; [again] menampilkan ulang di tempat yang sama. */
+    private fun paged(ctx: android.content.Context, items: List<Item>, max: Int, again: () -> Unit): List<Item> {
+        val key = items.joinToString("|") { it.label }
+        if (key != pageKey) { pageKey = key; page = 0; pageDir = 0 }
+        val all = pagesOf(ctx, items, max)
+        if (all.size == 1) return all[0]
+        page = page.coerceIn(all.indices)
+        val out = ArrayList<Item>(all[page])
+        fun go(d: Int) = { page += d; pageDir = d; again() }
+        if (page > 0) out.add(0, Item("", go(-1), R.drawable.ic_back))
+        if (page < all.lastIndex) out.add(Item("", go(1), R.drawable.ic_chev))
+        return out
+    }
+
+    /** Ganti isi baris; pindah halaman = isinya bergeser searah panahnya. */
+    private fun refill(lr: LinearLayout, items: List<Item>, dark: Boolean) {
+        val d = pageDir; pageDir = 0
+        if (d == 0) fillRow(lr, items, dark) else lr.swapContent(d * 10, 0) { fillRow(lr, items, dark) }
+    }
+
     /** Isi kapsul: sel ikon biru + label, dipisah garis tipis. */
     private fun fillRow(lr: LinearLayout, items: List<Item>, dark: Boolean) {
         val ctx = lr.context
@@ -82,18 +125,18 @@ object SelectionGlass {
             val cell = LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER
-                setPadding(ctx.dp(if (it.icon != 0) 11 else 14), 0, ctx.dp(14), 0)
-                minimumWidth = ctx.dp(48)
+                if (it.label.isEmpty()) setPadding(ctx.dp(13), 0, ctx.dp(13), 0) else setPadding(ctx.dp(if (it.icon != 0) 11 else 14), 0, ctx.dp(14), 0)
+                minimumWidth = ctx.dp(if (it.label.isEmpty()) ARROW else 48)
                 background = android.graphics.drawable.RippleDrawable(
                     android.content.res.ColorStateList.valueOf(if (dark) 0x33FFFFFF else 0x1F1652F6), null,
                     android.graphics.drawable.ColorDrawable(Color.WHITE))
                 isClickable = true
-                contentDescription = it.label
+                contentDescription = it.label.ifEmpty { if (it.icon == R.drawable.ic_back) "Tindakan sebelumnya" else "Tindakan lainnya" }
                 setOnClickListener { _ -> haptic(this); it.action() }
             }
             if (it.icon != 0) cell.addView(ctx.icon(it.icon, iconFg, 17).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO },
-                LinearLayout.LayoutParams(ctx.dp(17), ctx.dp(17)).apply { marginEnd = ctx.dp(6) })
-            cell.addView(TextView(ctx).apply {
+                LinearLayout.LayoutParams(ctx.dp(17), ctx.dp(17)).apply { marginEnd = if (it.label.isEmpty()) 0 else ctx.dp(6) })
+            if (it.label.isNotEmpty()) cell.addView(TextView(ctx).apply {
                 text = it.label
                 textSize = 14f
                 setTextColor(fg)
@@ -130,7 +173,7 @@ object SelectionGlass {
             setPadding(ctx.dp(6), 0, ctx.dp(6), 0)
         }
         if (!existing) surface.addView(lr, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, ctx.dp(44)))
-        fillRow(lr, items, dark)
+        refill(lr, paged(ctx, items, sc.width - ctx.dp(32)) { showInScaffold(anchor, sc, r, items) }, dark)
         row = lr
 
         // ukur dulu supaya bisa diletakkan tepat di atas / bawah seleksi
@@ -184,6 +227,7 @@ object SelectionGlass {
         }
         val c = cap ?: return
         if (only != null && owner !== only) return
+        page = 0
         if (only != null) { main.removeCallbacks(reshowRun); reshow = null }
         cap = null; row = null; owner = null
         val sc = c.parent as? GlassScaffold
@@ -248,7 +292,7 @@ object SelectionGlass {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(ctx.dp(6), 0, ctx.dp(6), 0)
         }
-        fillRow(lr, items, dark)
+        refill(lr, paged(ctx, items, root.width - ctx.dp(32)) { showPopup(anchor, local, items) }, dark)
         val h = ctx.dp(44)
         lr.measure(View.MeasureSpec.makeMeasureSpec(root.width, View.MeasureSpec.AT_MOST), View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))
         val w = lr.measuredWidth

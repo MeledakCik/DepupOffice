@@ -904,6 +904,37 @@ def _():
     return affinity.rotate(unary_union([left, right, line([(8.7, 12), (15.3, 12)])]), -45, origin=(12, 12))
 
 
+@icon("link_off")
+def _():
+    # rantai yang diputus: dua mata rantai tanpa batang tengah, dibelah garis miring
+    left = line([(10.0, 7.5), (7.2, 7.5)] + arc(7.2, 12, 4.5, 270, 90) + [(10.0, 16.5)])
+    links = affinity.rotate(unary_union([left, affinity.scale(left, -1, 1, origin=(12, 12))]), -45, origin=(12, 12))
+    return gap(links, line([(4.0, 4.0), (20.0, 20.0)]), GAP)
+
+
+@icon("comment_add")
+def _():
+    # gelembung percakapan solid dengan tanda tambah berlubang
+    b = squircle(2.8, 3.4, 21.2, 16.8, 4.6)
+    tail = poly([(7.2, 15.0), (7.4, 20.8), (13.2, 15.0)], 0.7)
+    return knock(smooth(unary_union([b, tail]), 0.5), plus(12, 10.1, 3.2, KW))
+
+
+@icon("footnote")
+def _():
+    # baris teks bertanda bintang, lalu garis pendek catatannya di bawah
+    star6 = [line([(17.2 - 3.3 * math.cos(math.radians(t)), 6.4 - 3.3 * math.sin(math.radians(t))),
+                   (17.2 + 3.3 * math.cos(math.radians(t)), 6.4 + 3.3 * math.sin(math.radians(t)))], 2.1) for t in (90, 30, 150)]
+    return unary_union(star6 + [line([(3.8, 6.4), (10.2, 6.4)]), line([(3.8, 12.6), (11.4, 12.6)]), line([(3.8, 18.8), (20.2, 18.8)])])
+
+
+@icon("send")
+def _():
+    # pesawat kertas menghadap kanan
+    body = poly([(3.4, 3.6), (21.2, 12.0), (3.4, 20.4), (5.6, 12.0)], 1.0)
+    return knock(body, line([(3.4, 12.0), (11.6, 12.0)], 2.1))
+
+
 def eye_shape():
     lens = circle(12, 16.9, 10.6).intersection(circle(12, 7.1, 10.6))
     return knock(smooth(lens, 1.0), circle(12, 12, 2.9))

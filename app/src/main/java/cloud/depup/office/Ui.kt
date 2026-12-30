@@ -1310,7 +1310,7 @@ class SheetFrame(ctx: Context, private val scroll: ScrollView) : FrameLayout(ctx
     }
 }
 
-fun AppCompatActivity.sheet(build: (body: LinearLayout, dismiss: () -> Unit) -> Unit): Dialog {
+fun AppCompatActivity.sheet(dim: Float = if (C.dark) 0.6f else 0.4f, build: (body: LinearLayout, dismiss: () -> Unit) -> Unit): Dialog {
     // ComponentDialog: tombol/gestur Kembali lewat dispatcher (wajib untuk kembali prediktif Android 14+)
     val d = androidx.activity.ComponentDialog(this)
     d.requestWindowFeature(Window.FEATURE_NO_TITLE)
@@ -1326,7 +1326,6 @@ fun AppCompatActivity.sheet(build: (body: LinearLayout, dismiss: () -> Unit) -> 
     body.add(hw, top = 10)
     val scroll = ScrollView(this).apply { addView(body) }
     val frame = SheetFrame(this, scroll)
-    val dim = if (C.dark) 0.6f else 0.4f
     var closing = false
     fun dismissNow() { try { d.dismiss() } catch (_: Exception) {} }
     // Animasi tutup bisa terhenti bila layar lain langsung dibuka dari lembar ini (mis. pemilih berkas): tanpa ini

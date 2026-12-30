@@ -24,6 +24,7 @@ import android.text.TextUtils
 import android.text.style.StrikethroughSpan
 import android.text.style.UnderlineSpan
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
@@ -76,6 +77,8 @@ class DocEditorActivity : AppCompatActivity() {
         private const val COVER_MAX_MS = 2500L
         const val EXTRA_URI = "uri"
         const val EXTRA_TEMPLATE = "template"
+        /** Nomor komentar yang langsung dibuka (dari "Balas di editor" di mode baca). */
+        const val EXTRA_COMMENT = "comment"
         /** Buka dari draf pemulihan [DocDrafts] (id draf). */
         const val EXTRA_DRAFT = "draft"
         private const val STATE_DRAFT = "depup.draftId"
@@ -118,10 +121,13 @@ class DocEditorActivity : AppCompatActivity() {
     private class Owner(val list: MutableList<EBlock>, val box: LinearLayout, val cell: ECell?, val row: ERow?, val table: ETable?,
         /** Lebar isi sel (px); 0 = selebar area tulis halaman. */
         val cellW: Int = 0)
-    private class Snap(val body: List<EBlock>, val page: PageSetup?, val focusIdx: Int, val focusPos: Int)
+    private class Snap(val body: List<EBlock>, val page: PageSetup?, val focusIdx: Int, val focusPos: Int, val comments: List<DocComment>, val notes: Map<NoteRef, DocNote>)
     private class ParaRow(val root: LinearLayout, val label: TextView, val editor: ParaEdit, val images: LinearLayout)
 
-    private lateinit var doc: DocxDocument
+    internal lateinit var doc: DocxDocument
+        private set
+    /** Tautan, komentar, dan catatan kaki (lihat [DocMarksUi]). */
+    internal val marks = DocMarksUi(this)
     private var docName = "Dokumen"
     private var savedFile: File? = null
     /**
@@ -138,9 +144,11 @@ class DocEditorActivity : AppCompatActivity() {
     /** Simpan manual (latar) & tulis draf (onStop) tidak boleh membaca model bersamaan. */
     private val saveLock = Any()
 
-    private lateinit var scroll: ScrollView
+    internal lateinit var scroll: ScrollView
+        private set
     private lateinit var pageCard: LinearLayout
-    private lateinit var pageBox: PagedBox
+    internal lateinit var pageBox: PagedBox
+        private set
     private lateinit var titleTv: TextView
     private lateinit var subTv: TextView
     private lateinit var tabRow: PillRow
@@ -273,6 +281,16 @@ class DocEditorActivity : AppCompatActivity() {
 
     fun secureBlocked() = toast("Dokumen terkunci: menyalin tidak diizinkan")
 
+    /** Papan ketik fisik: pintasan yang sama dengan Word (Ctrl+K tautan, Ctrl+Alt+M komentar, Ctrl+Alt+F catatan kaki). */
+    override fun onKeyShortcut(keyCode: Int, event: KeyEvent): Boolean {
+        if (event.isCtrlPressed && ::pageBox.isInitialized) {
+            if (keyCode == KeyEvent.KEYCODE_K && !event.isAltPressed) { marks.insertLink(); return true }
+            if (keyCode == KeyEvent.KEYCODE_M && event.isAltPressed) { marks.addComment(); return true }
+            if (keyCode == KeyEvent.KEYCODE_F && event.isAltPressed) { marks.insertNote(); return true }
+        }
+        return super.onKeyShortcut(keyCode, event)
+    }
+
     override fun onPause() { super.onPause(); if (guard.on) guard.onPause() }
     override fun onResume() { super.onResume(); if (guard.on) guard.onResume() }
     override fun onMultiWindowModeChanged(inMulti: Boolean, cfg: android.content.res.Configuration) {
@@ -291,6 +309,10 @@ class DocEditorActivity : AppCompatActivity() {
                 if (openedFlat) toast("Format dokumen tidak dikenali penuh; hanya teks yang dimuat.")
                 doc = opened
                 buildUi()
+                intent.getIntExtra(EXTRA_COMMENT, -1).takeIf { it >= 0 }?.let { id ->
+                    intent.removeExtra(EXTRA_COMMENT)      // sekali saja, tidak terulang saat layar dibuat ulang
+                    handler.postDelayed({ if (!isFinishing && !isDestroyed) marks.openThread(id) }, if (Motion.on()) 420 else 60)
+                }
                 restoreDraft?.let { d ->
                     d.savedPath?.let { p -> File(p).takeIf { it.isFile }?.let { savedFile = it } }
                     markDirty()
@@ -403,6 +425,7 @@ class DocEditorActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, PreviewBack(this) { askClose() })
 
         applyPageLook()
+        marks.attach()
         renderAll()
         showTab(0)
         applyDensity()
@@ -1088,6 +1111,10 @@ class DocEditorActivity : AppCompatActivity() {
         toolBox("Gambar", icon(R.drawable.ic_image, C.TEXT, 24), onClick = { pickImage.launch("image/*") })
         toolBox("Tanda Tangan", icon(R.drawable.ic_sign, C.TEXT, 24), onClick = { drawSignature() })
         sep()
+        toolBox("Tautan", icon(R.drawable.ic_link, C.TEXT, 24), onClick = { marks.insertLink() }, isActive = { cur()?.let { e -> val s = e.selectionStart; e.fmtAt(s)?.link != null && e.fmtAt(s)?.link == e.fmtAt(s - 1)?.link } == true })
+        toolBox("Komentar", icon(R.drawable.ic_comment_add, C.TEXT, 24), onClick = { marks.addComment() })
+        toolBox("Catatan Kaki", icon(R.drawable.ic_footnote, C.TEXT, 24), onClick = { marks.insertNote() })
+        sep()
         toolBox("Pemisah Halaman", GlyphIcon(this, GlyphIcon.BREAK), onClick = { insertPageBreak() })
         toolBox("Baris Baru", icon(R.drawable.ic_line_break, C.TEXT, 24), onClick = { insertSoftBreak() })
         toolBox("Paragraf Baru", glyphText("¶", 18f), onClick = { insertParagraphAfter() })
@@ -1110,6 +1137,10 @@ class DocEditorActivity : AppCompatActivity() {
     var showMarks = false; private set
 
     private fun buildReview() {
+        toolBox("Komentar Baru", icon(R.drawable.ic_comment_add, C.TEXT, 24), onClick = { marks.addComment() })
+        toolBox("Semua Komentar", icon(R.drawable.ic_chat, C.TEXT, 24), onClick = { marks.listComments() })
+        toolBox("Catatan", icon(R.drawable.ic_footnote, C.TEXT, 24), onClick = { marks.listNotes() })
+        sep()
         toolBox("Cari & Ganti", icon(R.drawable.ic_search, C.TEXT, 24), onClick = { toggleFindBar() })
         toolBox("Jumlah Kata", glyphText("123", 14f), onClick = { showWordCount() })
         toolBox("Bacakan", icon(R.drawable.ic_volume, C.TEXT, 24), onClick = { readAloud() })
@@ -1118,48 +1149,12 @@ class DocEditorActivity : AppCompatActivity() {
             allEditors().forEach { it.invalidate() }
             toast(if (showMarks) "Titik · = spasi, → = tab, ↵ = baris baru, ¶ = akhir paragraf. Tidak ikut tersimpan atau tercetak." else "Tanda spasi disembunyikan")
         }, isActive = { showMarks })
-        toolBox("Tambah Catatan", icon(R.drawable.ic_note, C.TEXT, 24), onClick = { addDocumentComment() })
         sep()
         if (!secureMode) {
             toolBox("Cetak / PDF", icon(R.drawable.ic_print, C.TEXT, 24), onClick = { printDoc() })
             toolBox("Simpan Sebagai", icon(R.drawable.ic_download, C.TEXT, 24), onClick = { save(true) })
         }
         toolBox("Panduan", glyphText("?", 18f), onClick = { showHelp() })
-    }
-
-    private fun addDocumentComment() {
-        val fComment = field("Ketik catatan revisi / komentar…", multi = true)
-        val authorStr = "Editor (" + SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()).format(Date()) + ")"
-
-        sheet { body, dismiss ->
-            sheetHeader(body, R.drawable.ic_note, C.ACCENT, C.BLUE_BG, "Tambah Catatan / Komentar Revisi", "Catatan revisi akan disisipkan di posisi kursor", dismiss)
-            val pad = vbox().apply { setPadding(dp(16), 0, dp(16), dp(20)) }
-
-            val formBox = vbox(10).apply {
-                add(tv("Isi Komentar / Catatan", 12f, C.MUTED))
-                add(fComment)
-            }
-            pad.add(formBox)
-
-            val actionRow = hbox().apply {
-                add(btn("Sisipkan Catatan", true, C.PRIMARY, R.drawable.ic_check) {
-                    val commentText = fComment.text.toString().trim()
-                    if (commentText.isBlank()) {
-                        toast("Catatan tidak boleh kosong")
-                        return@btn
-                    }
-                    dismiss()
-                    command {
-                        syncAll()
-                        val formattedComment = " [Komentar $authorStr: $commentText] "
-                        insertText(formattedComment)
-                    }
-                    toast("Catatan revisi berhasil disisipkan!")
-                }, w = 0, weight = 1f)
-            }
-            pad.add(actionRow, top = 16)
-            body.add(pad)
-        }
     }
 
     private fun buildTableTab() {
@@ -1314,7 +1309,7 @@ class DocEditorActivity : AppCompatActivity() {
 
     /** Selesaikan pembangunan bertahap sekarang juga — sebelum operasi yang mengubah struktur dokumen. */
     private var flushRender: (() -> Unit)? = null
-    private fun ensureRendered() { flushRender?.invoke() }
+    internal fun ensureRendered() { flushRender?.invoke() }
 
     private fun blockView(b: EBlock, owner: Owner): View = when (b) {
         is EPara -> paraRow(b, owner).root
@@ -1453,6 +1448,7 @@ class DocEditorActivity : AppCompatActivity() {
             if (l == null) r.label.visibility = View.GONE
             else { r.label.visibility = View.VISIBLE; r.label.text = l }
         }
+        marks.refresh()
     }
 
     private fun renderParaImages(p: EPara) {
@@ -1741,13 +1737,27 @@ class DocEditorActivity : AppCompatActivity() {
     @Suppress("UNCHECKED_CAST")
     private fun asBlocks(l: MutableList<EPara>): MutableList<EBlock> = l as MutableList<EBlock>
 
-    private fun allEditors(): List<ParaEdit> = rows.values.map { it.editor }
+    internal fun allEditors(): List<ParaEdit> = rows.values.map { it.editor }
 
     // =========================================================================================
     // Fokus & seleksi
     // =========================================================================================
 
-    private fun cur(): ParaEdit? = current?.takeIf { rows[it.para]?.editor === it }
+    internal fun editorOf(p: EPara): ParaEdit? = rows[p]?.editor
+    internal fun textOf(p: EPara): String = rows[p]?.editor?.text?.toString() ?: p.text
+    internal fun lengthOf(p: EPara): Int = rows[p]?.editor?.length() ?: p.text.length
+    /** Paragraf-paragraf sewadah dengan [ed] (isi dokumen, atau satu sel tabel). */
+    internal fun siblings(ed: ParaEdit): List<EPara>? = owners[ed.para]?.list?.filterIsInstance<EPara>()
+    /** Bagian tiap paragraf dalam seleksi lintas paragraf; null = tidak ada seleksi seperti itu. */
+    internal fun spanParts(): List<Triple<EPara, Int, Int>>? = span?.let { s -> ArrayList<Triple<EPara, Int, Int>>().also { l -> forSpan(s) { p, a, b, _ -> l.add(Triple(p, a, b)) } } }
+    internal fun allNotesNow(): Set<NoteRef> { syncAll(); return doc.allParas().flatMapTo(HashSet()) { it.anno().notes } }
+    internal fun ptPxNow(): Float = ptPx()
+    /** Tinggi bilah atas yang menutupi area tulis. */
+    internal fun topInset(): Int = glass?.topBar?.let { if (it.visibility == View.VISIBLE) it.bottom else 0 } ?: 0
+    internal fun hideKeys() { (getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)?.hideSoftInputFromWindow(window.decorView.windowToken, 0) }
+    internal fun sheetActionsPublic(title: String, actions: List<Pair<String, () -> Unit>>) { sheetActions(title, actions) }
+
+    internal fun cur(): ParaEdit? = current?.takeIf { rows[it.para]?.editor === it }
 
     private fun focusEditor(e: ParaEdit, pos: Int) {
         e.requestFocus()
@@ -1893,7 +1903,7 @@ class DocEditorActivity : AppCompatActivity() {
             is ETable -> b.rows.forEach { r -> sep(); sb.append(r.cells.joinToString("\t") { c -> c.paras.joinToString(" ") { it.text } }) }
             else -> {}
         }
-        return sb.toString()
+        return DocMarksUi.plain(sb)
     }
 
     fun spanCopy(): Boolean {
@@ -1942,6 +1952,7 @@ class DocEditorActivity : AppCompatActivity() {
             if (merge) {
                 a.text = a.text.substring(0, ao) + b.text.substring(bo)
                 a.fmts = fm(a, 0, ao) + fm(b, bo, b.text.length)
+                a.points = (a.points + b.points).distinct(); a.marks = (a.marks + b.marks).distinct()
             } else {
                 a.text = a.text.substring(0, ao); a.fmts = fm(a, 0, ao)
                 b.text = b.text.substring(bo); b.fmts = fm(b, bo, b.text.length + bo)
@@ -2029,6 +2040,7 @@ class DocEditorActivity : AppCompatActivity() {
             }, R.drawable.ic_copy))
         }
         if (GlassMenus.canPaste(this)) items.add(SelectionGlass.Item("Tempel", { done(); spanPaste() }, R.drawable.ic_paste))
+        items.add(SelectionGlass.Item("Komentar", { SelectionGlass.hide(); marks.addComment() }, R.drawable.ic_comment_add))
         if (canSelectMore(anchor)) items.add(SelectionGlass.Item("Pilih semua", { selectAllFrom(anchor) }, R.drawable.ic_full))
         SelectionGlass.reshow = { if (spanActive()) spanEnds()?.a?.let { showSpanMenu(it) } }
         SelectionGlass.showAt(anchor, sc, r, items)
@@ -2054,6 +2066,8 @@ class DocEditorActivity : AppCompatActivity() {
 
     /** Zoom saat mengedit: teks yang diketuk diperbesar ke 200% (bila sedang lebih kecil), berpusat di titik ketukan. */
     private val editZoom = 2.0f
+
+    internal val zoomMoving: Boolean get() = ::zoomFrame.isInitialized && zoomFrame.moving
 
     private fun autoZoomForEdit() {
         val sc = scroll as? EditorScroll ?: return
@@ -2105,14 +2119,14 @@ class DocEditorActivity : AppCompatActivity() {
     // =========================================================================================
 
     /** Salin isi editor ke model — hanya editor yang benar-benar berubah (dokumen ratusan paragraf tetap ringan). */
-    private fun syncAll() { for (r in rows.values) if (r.editor.dirty) r.editor.sync() }
+    internal fun syncAll() { for (r in rows.values) if (r.editor.dirty) r.editor.sync() }
 
     private fun snapshot(): Snap {
         syncAll()
         val all = doc.allParas()
         val c = cur()
         // salinan BEKU berbagi-isi: blok yang tidak berubah sejak titik urungkan sebelumnya dipakai ulang
-        return Snap(doc.body.map { it.freeze() }, doc.page, c?.let { all.indexOf(it.para) } ?: -1, c?.selectionStart ?: 0)
+        return Snap(doc.body.map { it.freeze() }, doc.page, c?.let { all.indexOf(it.para) } ?: -1, c?.selectionStart ?: 0, doc.comments, doc.notes)
     }
 
     private fun pushUndo() {
@@ -2124,7 +2138,7 @@ class DocEditorActivity : AppCompatActivity() {
     }
 
     /** Jalankan perubahan sebagai satu langkah yang bisa diurungkan. */
-    private fun command(block: () -> Unit) {
+    internal fun command(block: () -> Unit) {
         unpick()
         if (!keepSpan) clearSpan()
         ensureRendered()
@@ -2156,7 +2170,8 @@ class DocEditorActivity : AppCompatActivity() {
     private fun restore(s: Snap) {
         unpick()
         clearSpan()
-        if (restoreInPlace(s)) return
+        doc.comments = s.comments; doc.notes = s.notes
+        if (restoreInPlace(s)) { marks.refresh(); return }
         doc.body.clear(); doc.body.addAll(s.body.map { it.deepCopy() }); doc.page = s.page
         applyPageLook()
         val focus = doc.allParas().getOrNull(s.focusIdx)
@@ -2201,7 +2216,7 @@ class DocEditorActivity : AppCompatActivity() {
             if (l.sameAs(f)) continue
             val pfChanged = l.pf != f.pf
             val imgChanged = l.images.size != f.images.size || l.images.indices.any { l.images[it] !== f.images[it] }
-            l.text = f.text; l.fmts = f.fmts; l.pf = f.pf; l.tpl = f.tpl
+            l.text = f.text; l.fmts = f.fmts; l.pf = f.pf; l.tpl = f.tpl; l.points = f.points; l.marks = f.marks
             if (imgChanged) l.images = ArrayList(f.images)
             if (pfChanged) listsChanged = true
             val r = rows[l] ?: continue
@@ -2254,7 +2269,7 @@ class DocEditorActivity : AppCompatActivity() {
     // =========================================================================================
 
     /** Rentang yang dikenai format: seleksi, atau kata di posisi kursor; null = format tertunda. */
-    private fun targetRange(e: ParaEdit): IntRange? {
+    internal fun targetRange(e: ParaEdit): IntRange? {
         val s = e.selectionStart; val en = e.selectionEnd
         if (s < 0) return null
         if (en > s) return s until en
@@ -2289,7 +2304,7 @@ class DocEditorActivity : AppCompatActivity() {
         if (r == null) {
             val base = pending?.takeIf { it.editor === e }?.fmt ?: e.readFmts().let { f ->
                 val i = e.selectionStart - 1
-                if (i >= 0 && i < f.size) f[i] else f.firstOrNull() ?: CharFmt.EMPTY
+                if (i >= 0 && i < f.size) { if (f[i].link != null || f[i].note != null) MarkRules.plainLook(f, i + 1, i + 1, marks.linkLook) else f[i].look } else f.firstOrNull()?.look ?: CharFmt.EMPTY
             }
             pending = Pending(e, e.selectionStart, clean(e, transform(base)))
             return
@@ -2305,10 +2320,10 @@ class DocEditorActivity : AppCompatActivity() {
     /** Nilai yang sama dengan gaya paragraf dijadikan "ikut gaya" (null) agar berkas tetap bersih. */
     private fun clean(e: ParaEdit, f: CharFmt): CharFmt {
         val b = e.base
-        return CharFmt(
-            f.b.takeIf { it != b.b }, f.i.takeIf { it != b.i }, f.u.takeIf { it != b.u }, f.s.takeIf { it != b.s },
-            f.color.takeIf { it != b.color }, f.bg.takeIf { it != b.bg }, f.sz.takeIf { it != b.sz },
-            f.font.takeIf { it != b.font }, f.va.takeIf { it != b.va }
+        return f.copy(
+            b = f.b.takeIf { it != b.b }, i = f.i.takeIf { it != b.i }, u = f.u.takeIf { it != b.u }, s = f.s.takeIf { it != b.s },
+            color = f.color.takeIf { it != b.color }, bg = f.bg.takeIf { it != b.bg }, sz = f.sz.takeIf { it != b.sz },
+            font = f.font.takeIf { it != b.font }, va = f.va.takeIf { it != b.va }
         )
     }
 
@@ -2346,7 +2361,7 @@ class DocEditorActivity : AppCompatActivity() {
         val r = targetRange(e) ?: run { pending = Pending(e, e.selectionStart, CharFmt.EMPTY); return }
         command {
             val f = e.readFmts()
-            for (k in r) if (k < f.size) f[k] = CharFmt.EMPTY
+            for (k in r) if (k < f.size) f[k] = CharFmt.EMPTY.marked(f[k]).let { if (it.link != null) MarkRules.linked(it, it.link, marks.linkLook) else if (it.note != null) it.copy(va = 1) else it }
             e.setFmts(f); e.relayout()
         }
     }
@@ -2598,11 +2613,13 @@ class DocEditorActivity : AppCompatActivity() {
         rows[last]?.editor?.let { ed ->
             // Format karakter berlanjut ke paragraf baru
             if (last.text.isEmpty()) {
-                val keep = firstFmts.lastOrNull() ?: CharFmt.EMPTY
+                val keep = if (firstFmts.isEmpty()) CharFmt.EMPTY else MarkRules.plainLook(firstFmts, firstFmts.size, firstFmts.size, marks.linkLook)
                 ed.setFmts(emptyArray(), keep)
             }
             focusEditor(ed, 0)
         }
+        // alamat yang diakhiri Enter juga menjadi tautan
+        marks.typedSpace(e, e.length())
         scheduleStatus()
     }
 
@@ -2637,6 +2654,7 @@ class DocEditorActivity : AppCompatActivity() {
                     val join = prev.text.length
                     prev.text += p.text
                     prev.fmts = prev.fmts + p.fmts
+                    prev.points = (prev.points + p.points).distinct(); prev.marks = (prev.marks + p.marks).distinct()
                     owner.list.removeAt(i)
                     rows.remove(p)?.let { owner.box.removeView(it.root) }
                     owners.remove(p)
@@ -3048,10 +3066,10 @@ class DocEditorActivity : AppCompatActivity() {
             val p = ps[(startIdx + step) % ps.size]
             val ed = rows[p]!!.editor
             val t = ed.text?.toString().orEmpty()
-            val i = t.indexOf(q, if (step == 0) from else 0, ignoreCase = !matchCase)
-            if (i >= 0) {
+            val r = MarkRules.find(t, q, if (step == 0) from else 0, matchCase)
+            if (r != null) {
                 ed.requestFocus()
-                ed.setSelection(i, i + q.length)
+                ed.setSelection(r.first, r.last + 1)
                 scrollToView(ed)
                 return true
             }
@@ -3073,9 +3091,9 @@ class DocEditorActivity : AppCompatActivity() {
         val e = cur()
         if (e != null && q.isNotEmpty()) {
             val s = e.selectionStart; val en = e.selectionEnd
-            val sel = e.text?.substring(max(0, s), max(0, en)).orEmpty()
+            val sel = DocMarksUi.plain(e.text?.substring(max(0, s), max(0, en)).orEmpty())
             if (sel.equals(q, ignoreCase = !matchCase) && en > s) {
-                command { e.text?.replace(s, en, r); e.setSelection(s + r.length) }
+                command { swapText(e.text ?: return@command, s, en, r); e.setSelection(s + r.length) }
             }
         }
         findNext(q, matchCase)
@@ -3088,33 +3106,40 @@ class DocEditorActivity : AppCompatActivity() {
         command {
             for (ed in allEditors()) {
                 val t = ed.text ?: continue
-                var i = t.toString().lastIndexOf(q, ignoreCase = !matchCase)
-                while (i >= 0) {
-                    t.replace(i, i + q.length, r); n++
-                    i = if (i == 0) -1 else t.toString().lastIndexOf(q, i - 1, ignoreCase = !matchCase)
+                var m = MarkRules.find(t.toString(), q, t.length, matchCase, last = true)
+                while (m != null) {
+                    swapText(t, m.first, m.last + 1, r); n++
+                    m = if (m.first == 0) null else MarkRules.find(t.toString(), q, m.first - 1, matchCase, last = true)
                 }
             }
         }
         toast(if (n == 0) "“$q” tidak ditemukan" else "$n bagian diganti")
     }
 
+    /** Ganti huruf [a]..<[b] dengan [r]; nomor catatan di tengahnya dipertahankan, pindah ke belakang teks pengganti. */
+    private fun swapText(t: android.text.Editable, a: Int, b: Int, r: String) {
+        for (k in b - 1 downTo a) if (t[k] == NOTE_CHAR) { swapText(t, k + 1, b, ""); swapText(t, a, k, r); return }
+        if (b > a || r.isNotEmpty()) t.replace(a, b, r)
+    }
+
     private fun showWordCount() {
         syncAll()
         val all = doc.allParas()
-        val text = all.joinToString("\n") { it.text }
+        val text = DocMarksUi.plain(all.joinToString("\n") { it.text })
         val words = countWords(text)
         val chars = text.count { it != '\n' }
         val charsNoSpace = text.count { !it.isWhitespace() }
         val paras = all.count { it.text.isNotBlank() }
         val pages = max(1, (words / 300.0).let { kotlin.math.ceil(it).toInt() })
+        val inNotes = doc.notes.let { m -> all.flatMap { it.anno().notes }.distinct().sumOf { r -> countWords(m[r]?.text.orEmpty()) } }
         AlertDialog.Builder(this).setTitle("Jumlah Kata")
-            .setMessage("Kata: $words\nKarakter (dengan spasi): $chars\nKarakter (tanpa spasi): $charsNoSpace\nParagraf: $paras\nPerkiraan halaman: ±$pages")
+            .setMessage("Kata: $words${if (inNotes > 0) " (ditambah $inNotes di catatan)" else ""}\nKarakter (dengan spasi): $chars\nKarakter (tanpa spasi): $charsNoSpace\nParagraf: $paras\nPerkiraan halaman: ±$pages")
             .setPositiveButton("OK", null).show()
     }
 
     private fun plainText(): String {
         syncAll()
-        return doc.allParas().joinToString("\n") { it.text }.trim()
+        return DocMarksUi.plain(doc.allParas().joinToString("\n") { it.text }).trim()
     }
 
     private fun readAloud() = VoiceReaderManager.showVoiceReaderDialog(this, docName, plainText())
@@ -3191,6 +3216,9 @@ class DocEditorActivity : AppCompatActivity() {
             "Pilih teks (tekan lama lalu geser), lalu pakai tombol di tab Beranda untuk tebal, warna, ukuran, dll.",
             "Tanpa memilih teks, format berlaku untuk kata di posisi kursor — atau untuk teks yang akan diketik.",
             "Tab Sisipkan: tabel, gambar, tanda tangan, pemisah halaman, simbol, dan tanggal.",
+            "Tautan: pilih teks, lalu Sisipkan → Tautan. Alamat web dan email yang diketik langsung menjadi tautan. Ketuk tautan untuk membuka, mengubah, atau melepasnya.",
+            "Komentar: pilih teks, lalu ketuk Komentar. Ketuk gelembung di tepi kanan halaman untuk membalas atau menandainya selesai.",
+            "Catatan kaki: taruh kursor sesudah kata, lalu Sisipkan → Catatan Kaki. Nomornya diurutkan sendiri; ketuk nomor atau catatannya untuk mengubah.",
             "Saat kursor berada di tabel, muncul tab “Tabel” untuk menambah/menghapus baris & kolom.",
             "Tab Tata Letak: ukuran kertas (A4/F4), orientasi, margin (termasuk 4-4-3-3 untuk skripsi), dan spasi.",
             "Ketuk gambar atau tanda tangan untuk mengubah ukuran, menggesernya ke atas/bawah, atau menghapusnya.",
