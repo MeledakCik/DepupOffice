@@ -241,4 +241,21 @@ class DocxKopTest {
         assertEquals(listOf(2 to "Tebal saja", 3 to "Bergaya"), open(d.saved()).headings().map { it.level to it.title })
         d.setLevel(b, 0); assertEquals(0, d.levelOf(b)); assertEquals(listOf("Tebal saja"), open(d.saved()).headings().map { it.title })
     }
+
+    // ------------------------------------------------------------------ mode baca
+    @Test fun mode_baca_menghitung_nomor_menurut_bagiannya() {
+        val h = DocxHtml.render(file(three, threeKop, "<w:evenAndOddHeaders/>").readBytes(), "uji.docx").html
+        assertTrue(h.contains("\"st\":1,\"nf\":\"lowerRoman\"")); assertTrue(h.contains("\"type\":\"oddPage\",\"st\":null,\"nf\":\"decimal\"")); assertTrue(h.contains("var EVEN=true"))
+        assertTrue(h.contains("<span class=\"fl\" data-k=\"P\">1</span>") && h.contains("<span class=\"fl\" data-k=\"N\">1</span>"))
+        assertFalse("hasil lama NUMPAGES tidak ikut tampil", h.contains(">9</span>"))
+    }
+
+    @Test fun mode_baca_menautkan_daftar_isi_dan_mendaftar_judulnya() {
+        val doc = DocxHtml.render(file(book(p(fld("FILENAME", "lama.docx"), ch("begin") + "<w:r><w:instrText> IF </w:instrText></w:r>" + fld("PAGE", "77") + "<w:r><w:instrText> = 1 \"a\" \"b\" </w:instrText></w:r>" + ch("separate") + r("hasil") + ch("end")))).readBytes(), "uji.docx"); val h = doc.html
+        assertTrue(h.contains("<span class=\"pr\" data-b=\"_Toc3\" data-i=\"2\">4</span>"))
+        assertEquals(listOf("1 BAB I Pendahuluan", "2 Latar Belakang", "1 BAB II Penutup"), doc.marks!!.heads.map { "${it.level} ${it.title}" })
+        // judul yang diawali ganti halaman: penandanya berada di halaman teksnya
+        assertTrue(h.indexOf("id=\"b-_Toc3\"") > h.indexOf("class=\"pb\""))
+        assertTrue(h.contains("uji.docx") && !h.contains("lama.docx")); assertTrue(h.contains("hasil") && !h.contains(">77<"))
+    }
 }

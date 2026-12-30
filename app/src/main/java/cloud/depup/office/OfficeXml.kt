@@ -462,7 +462,7 @@ class RenderedDoc(html: String, val res: DocRes, val title: String, val kind: St
     @Volatile var html: String = html
         private set
     fun dropHtml() { html = "" }
-    /** Komentar & catatan kaki dokumen Word; null = tidak ada. */
+    /** Judul, komentar & catatan kaki dokumen Word; null = tidak ada. */
     @Volatile var marks: ReadMarks? = null
     override fun close() = res.close()
 }
