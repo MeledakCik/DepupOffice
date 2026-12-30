@@ -3159,7 +3159,8 @@ class DocEditorActivity : AppCompatActivity() {
         syncAll()
         dropPrint()
         val waiting = busy(if (pdf) "Membuat PDF…" else "Menyiapkan cetak…")
-        val tmp = File(cacheDir, "print_$draftId.docx")
+        // awalan "decrypted_": sisa dokumen terkunci ikut dibuang saat aplikasi dibuka lagi (lihat DepupApp)
+        val tmp = File(cacheDir, "decrypted_print_$draftId.docx")
         // tumpukan besar: dokumen bertingkat dalam aman dari StackOverflow (sama dengan penampil)
         Thread(null, {
             val pages = try { synchronized(saveLock) { doc.save(tmp) }; OfficeView.render(this, Uri.fromFile(tmp), docName, "docx") } catch (_: Throwable) { null } finally { tmp.delete() }
