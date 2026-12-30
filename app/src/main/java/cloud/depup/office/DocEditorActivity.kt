@@ -1317,6 +1317,7 @@ class DocEditorActivity : AppCompatActivity() {
         is ETable -> tableView(b)
         is EImage -> newImageView(b, owner)
         is EBreak -> breakView(b, owner)
+        is EToc -> tv(b.entries.joinToString("\n") { e -> listOf(e.num, e.title, e.page).filter { it.isNotEmpty() }.joinToString("  ") }, 11f, Color.BLACK)
     }
 
     private fun paraRow(p: EPara, owner: Owner): ParaRow {
@@ -2208,6 +2209,7 @@ class DocEditorActivity : AppCompatActivity() {
                 }
                 is EImage -> if ((l as EImage).widthFrac != f.widthFrac) return false
                 is EBreak -> {}
+                is EToc -> if (!(l as EToc).same(f)) return false
             }
         }
         for ((l, f) in pairs) if (l.pageBreak != f.pageBreak || l.hasObject != f.hasObject || l.locked != f.locked) return false
@@ -2663,6 +2665,7 @@ class DocEditorActivity : AppCompatActivity() {
                 }
             }
             is EBreak, is EImage -> command { removeBlock(prev, owner) }
+            is EToc -> {}
             is ETable -> {
                 val lastCellPara = prev.rows.lastOrNull()?.cells?.lastOrNull()?.paras?.lastOrNull()
                 lastCellPara?.let { lp -> rows[lp]?.editor?.let { focusEditor(it, it.length()) } }
