@@ -72,7 +72,7 @@ internal class DocKopUi(private val a: DocEditorActivity) : PageHeads {
     private fun shown(key: String): Shown? {
         val d = book.story(key) ?: return null
         val v = views.getOrPut(key) {
-            val b = PagedBox(a).apply { paged = false }
+            val b = PagedBox(a).apply { paged = false; spacing = book.spacing }
             val s = DocEditorActivity.Stage(d, b)
             Shown(key, s, KopFrame(a, b).also { s.frame = it })
         }
@@ -181,7 +181,7 @@ internal class DocKopUi(private val a: DocEditorActivity) : PageHeads {
     /** Susun contoh kop surat [l] tanpa memasangnya; [ready] dipanggil lagi begitu logonya selesai dimuat. */
     fun loose(l: LetterHead, ready: (KopFrame) -> Unit) {
         val (xml, media) = KopXml.letter(l, book.page?.textWidth ?: 9026, book.styles.builtin("header"))
-        val b = PagedBox(a).apply { paged = false }
+        val b = PagedBox(a).apply { paged = false; spacing = book.spacing }
         val s = DocEditorActivity.Stage(book.looseStory(xml, media), b); val f = KopFrame(a, b)
         s.frame = f
         b.setPadding(box.paddingLeft, 0, box.paddingRight, 0)

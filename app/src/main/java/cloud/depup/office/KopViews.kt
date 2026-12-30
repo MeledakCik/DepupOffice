@@ -92,27 +92,38 @@ internal object WordLine {
 class EdgeRow(ctx: Context) : LinearLayout(ctx) {
     private var edges: ParaEdges? = null
     private var pt = 1f
+    private var l = 0; private var r = 0
+    /** Garis samping berada di luar area teks: baris ini melebar sejauh [outL]/[outR] ke margin ([PagedBox]), teksnya tetap di tempat. */
+    var outL = 0; private set
+    var outR = 0; private set
+    /** Paragrafnya tidak berisi apa pun. */
+    var bare: () -> Boolean = { false }
+    /** Inden kiri & kanan paragraf. */
+    val insetL get() = l
+    val insetR get() = r
     init { orientation = VERTICAL }
 
-    /** Inden kiri [l] & kanan [r] paragraf. */
-    fun inset(l: Int, r: Int) { if (l != paddingLeft || r != paddingRight) setPadding(l, paddingTop, r, paddingBottom) }
+    fun inset(l: Int, r: Int) { if (l != this.l || r != this.r) { this.l = l; this.r = r; setPadding(l + outL, paddingTop, r + outR, paddingBottom) } }
 
-    fun edge(e: ParaEdges?, ptPx: Float) {
+    /** [free] = berada langsung di halaman, bukan di dalam sel tabel yang tidak punya tempat di luar teksnya. */
+    fun edge(e: ParaEdges?, ptPx: Float, free: Boolean) {
         val x = e?.takeIf { it.any }
         if (x == edges && (x == null || ptPx == pt)) return
         edges = x; pt = ptPx
         fun room(l: ParaLine?) = if (l == null) 0 else ceil(WordLine.thick(l, pt) + l.space * pt).toInt()
-        setPadding(paddingLeft, room(x?.top), paddingRight, room(x?.bottom))
-        setWillNotDraw(x == null); invalidate()
+        outL = if (free) room(x?.left) else 0; outR = if (free) room(x?.right) else 0
+        setPadding(l + outL, room(x?.top), r + outR, room(x?.bottom))
+        setWillNotDraw(x == null); requestLayout(); invalidate()
     }
 
     override fun onDraw(c: Canvas) {
         val e = edges ?: return
-        val x0 = paddingLeft.toFloat() - (e.left?.let { it.space * pt } ?: 0f); val x1 = (width - paddingRight) + (e.right?.let { it.space * pt } ?: 0f)
+        val hl = e.left?.let { WordLine.thick(it, pt) } ?: 0f; val hr = e.right?.let { WordLine.thick(it, pt) } ?: 0f
+        val x0 = max(0f, paddingLeft - (e.left?.let { it.space * pt + hl } ?: 0f)); val x1 = min(width.toFloat(), width - paddingRight + (e.right?.let { it.space * pt + hr } ?: 0f))
         e.top?.let { WordLine.across(c, it, x0, x1, 0f, true, pt) }
         e.bottom?.let { WordLine.across(c, it, x0, x1, height - WordLine.thick(it, pt), false, pt) }
-        e.left?.let { WordLine.down(c, it, x0, 0f, height.toFloat(), pt) }
-        e.right?.let { WordLine.down(c, it, x1, 0f, height.toFloat(), pt) }
+        e.left?.let { WordLine.down(c, it, x0 + hl / 2, 0f, height.toFloat(), pt) }
+        e.right?.let { WordLine.down(c, it, x1 - hr / 2, 0f, height.toFloat(), pt) }
     }
 }
 

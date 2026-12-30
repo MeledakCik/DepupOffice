@@ -225,6 +225,45 @@ class DocxKopTest {
         assertTrue(g[1] % 220 == 0 && g[1] >= 880); assertEquals(0, g[2])
     }
 
+    // ------------------------------------------------------------------ apa yang jatuh di halaman mana
+    private val brk = "<w:r><w:br w:type=\"page\"/></w:r>"
+
+    @Test fun ganti_halaman_dibedakan_menurut_letaknya() {
+        val d = open(file(p(r("Penutup bab."), brk) + p(brk) + p(brk, r("BAB II")) + p(r("Format"), ppr = "<w:pageBreakBefore/>") + p(r("Biasa")) + sect()))
+        assertEquals(listOf("false true null", "true false null", "true false null", "false false true", "false false null"), d.allParas().map { "${it.pageBreak} ${it.breakAfter} ${it.pf.newPage}" })
+    }
+
+    @Test fun ganti_halaman_dihapus_dan_dipindah_tanpa_menyentuh_teksnya() {
+        val src = file(p(r("Penutup bab."), brk) + p(brk, r("BAB II")) + p(r("Format"), ppr = "<w:pageBreakBefore/>") + p(r("Akhir")) + sect()); val d = open(src); val (a, b, c, e) = d.allParas()
+        a.breakAfter = false; b.pageBreak = false; c.pf = c.pf.copy(newPage = null); e.breakAfter = true
+        val f = d.saved(); val x = xml(f); val g = open(f).allParas()
+        assertEquals(1, Regex("w:br ").findAll(x).count()); assertFalse(x.contains("pageBreakBefore"))
+        assertEquals(listOf("Penutup bab.", "BAB II", "Format", "Akhir"), g.map { it.text }); assertEquals(listOf(false, false, false, true), g.map { it.breakAfter }); assertTrue(g.none { it.pageBreak })
+        assertTrue(x.indexOf("Akhir") < x.indexOf("w:br "))
+    }
+
+    @Test fun jarak_antarparagraf_menurut_versi_dokumennya() {
+        fun of(s: String) = SpaceRule.of("<w:settings $w><w:compat>$s</w:compat></w:settings>")
+        val mode = { v: Int -> "<w:compatSetting w:name=\"compatibilityMode\" w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"$v\"/>" }
+        assertEquals(SpaceRule(sums = false, keepTop = false), of(mode(15))); assertEquals(SpaceRule(sums = false, keepTop = true), of(mode(14))); assertEquals(SpaceRule(sums = false, keepTop = true), of(""))
+        assertEquals(SpaceRule(sums = true, keepTop = false), of("<w:doNotUseHTMLParagraphAutoSpacing/>" + mode(15))); assertFalse(of("<w:doNotUseHTMLParagraphAutoSpacing w:val=\"0\"/>").sums)
+        assertEquals(400, SpaceRule().gap(400, 240)); assertEquals(640, SpaceRule(sums = true).gap(400, 240))
+    }
+
+    @Test fun mode_baca_tidak_menyisakan_baris_kosong_sesudah_ganti_halaman() {
+        val h = DocxHtml.render(file(p(r("Penutup bab."), brk) + p(r("BAB II")) + sect(), settings = "<w:compat><w:compatSetting w:name=\"compatibilityMode\" w:uri=\"x\" w:val=\"15\"/></w:compat>").readBytes(), "uji").html
+        val body = h.substring(h.indexOf("<div id=\"flow\">"), h.indexOf("<script>"))
+        assertEquals(2, Regex("<div class=\"p[ \"]").findAll(body).count()); assertTrue(body.indexOf("class=\"pb\"") in body.indexOf("Penutup bab.")..body.indexOf("BAB II"))
+        assertTrue(h.contains("var SUM=false;var KEEP=false;"))
+    }
+
+    @Test fun tinggi_baris_dan_jarak_sel_tabel_dibaca() {
+        fun c(t: String) = "<w:tc><w:tcPr><w:tcW w:w=\"4000\" w:type=\"dxa\"/></w:tcPr>${p(r(t))}</w:tc>"
+        val t = "<w:tbl><w:tblPr><w:tblW w:w=\"4000\" w:type=\"dxa\"/><w:tblCellMar><w:top w:w=\"55\" w:type=\"dxa\"/><w:left w:w=\"70\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w=\"4000\"/></w:tblGrid><w:tr><w:trPr><w:trHeight w:val=\"700\"/></w:trPr>${c("A")}</w:tr><w:tr>${c("B")}</w:tr></w:tbl>"
+        val b = open(file(t + p(r("x")) + sect())).body.filterIsInstance<ETable>().single()
+        assertEquals(listOf(700, 0), b.rows.map { it.minH }); assertEquals(listOf(55, 70, 0, 108), b.look!!.let { listOf(it.padT, it.padL, it.padB, it.padR) })
+    }
+
     // ------------------------------------------------------------------ judul
     @Test fun judul_tanpa_gaya_ditebak_dari_rupanya() {
         fun l(t: String, bold: Boolean = true, size: Int = 28, center: Boolean = true) = HeadingGuess.Line(t, bold, size, center, false, false)
