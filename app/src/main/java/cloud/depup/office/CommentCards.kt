@@ -138,6 +138,7 @@ internal class TalkHead(ctx: Context, many: Boolean, close: () -> Unit, step: (I
 internal class DocReadMarks(private val a: AppCompatActivity, private val web: WebView, private val m: ReadMarks, private val selectable: Boolean, private val reply: ((Int) -> Unit)?) {
     val talks = m.comments.filter { it.parent < 0 }
     val noteCount get() = m.notes.size
+    val headCount get() = m.heads.size
 
     fun open(path: String) {
         if (path.startsWith("c/")) path.drop(2).toIntOrNull()?.let(::thread)
@@ -202,6 +203,25 @@ internal class DocReadMarks(private val a: AppCompatActivity, private val web: W
         body.add(pad)
     }
 
+    /** Daftar judul: halaman tiap judul dan judul yang sedang dibaca ditanyakan ke halamannya, lalu ketuk untuk ke sana. */
+    fun outline() = try {
+        web.evaluateJavascript("window.__heads?__heads():null") { r -> if (!a.isFinishing && !a.isDestroyed) headings(try { org.json.JSONObject(r) } catch (_: Exception) { null }) }
+    } catch (_: Throwable) {}
+
+    private fun headings(at: org.json.JSONObject?) = a.sheet { body, dismiss ->
+        a.sheetHeader(body, R.drawable.ic_outline, C.ACCENT, C.BLUE_BG, "Daftar Judul", "${m.heads.size} judul, ketuk untuk membukanya", dismiss)
+        val pad = a.vbox().apply { setPadding(a.dp(16), 0, a.dp(16), a.dp(20)) }
+        val list = a.vbox(); val pages = at?.optJSONArray("p"); val now = at?.optInt("now", -1) ?: -1
+        a.fillSlow(list, m.heads.indices.toList(), 4) { k ->
+            val h = m.heads[k]
+            a.headingRow(h.level, (h.num + " " + h.title).trim(), pages?.optString(k).orEmpty().takeIf { it != "null" }.orEmpty(), k == now, "sedang dibaca", null) {
+                dismiss(); web.postDelayed({ try { web.evaluateJavascript("window.__head&&__head($k)", null) } catch (_: Throwable) {} }, 200)
+            }
+        }
+        pad.add(list)
+        body.add(pad)
+    }
+
     /** Semua catatan kaki & akhir. */
     fun notes() = a.sheet { body, dismiss ->
         a.sheetHeader(body, R.drawable.ic_footnote, C.ACCENT, C.BLUE_BG, "Catatan kaki dan akhir", "${m.notes.size} catatan", dismiss)
@@ -214,8 +234,8 @@ internal class DocReadMarks(private val a: AppCompatActivity, private val web: W
 }
 
 /** Isi [list] bertahap: selusin kartu langsung, sisanya menyusul per bingkai, supaya lembarnya terbuka seketika. */
-internal fun <T> Context.fillSlow(list: LinearLayout, items: List<T>, card: (T) -> View) {
-    fun put(from: Int, n: Int) { for (k in from until minOf(from + n, items.size)) list.add(card(items[k]), top = if (k == 0) 0 else 8) }
+internal fun <T> Context.fillSlow(list: LinearLayout, items: List<T>, gap: Int = 8, card: (T) -> View) {
+    fun put(from: Int, n: Int) { for (k in from until minOf(from + n, items.size)) list.add(card(items[k]), top = if (k == 0) 0 else gap) }
     fun more(i: Int, first: View?) { if (i < items.size && list.isAttachedToWindow && list.getChildAt(0) === first) { put(i, 8); list.post { more(i + 8, first) } } }
     put(0, 12)
     if (items.size > 12) { val first = list.getChildAt(0); list.post { more(12, first) } }
