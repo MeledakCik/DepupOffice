@@ -32,11 +32,29 @@ data class CharFmt(
     val bg: Int? = null,     // ARGB stabilo/latar; NONE = tanpa stabilo (eksplisit)
     val sz: Int? = null,
     val font: String? = null,
-    val va: Int? = null      // 0 normal, 1 superskrip, 2 subskrip
+    val va: Int? = null,     // 0 normal, 1 superskrip, 2 subskrip
+    // --- yang menempel di huruf selain bentuknya (lihat DocxMarks.kt) ---
+    /** Tujuan tautan: alamat, atau `#penanda` di dokumen ini. */
+    val link: String? = null,
+    /** Komentar yang menyorot huruf ini (id percakapan, urut naik); null = tidak ada. */
+    val cm: List<Int>? = null,
+    /** Huruf ini ([NOTE_CHAR]) adalah nomor catatan. */
+    val note: NoteRef? = null
 ) {
     fun over(o: CharFmt?): CharFmt = if (o == null) this else CharFmt(
-        o.b ?: b, o.i ?: i, o.u ?: u, o.s ?: s, o.color ?: color, o.bg ?: bg, o.sz ?: sz, o.font ?: font, o.va ?: va
+        o.b ?: b, o.i ?: i, o.u ?: u, o.s ?: s, o.color ?: color, o.bg ?: bg, o.sz ?: sz, o.font ?: font, o.va ?: va,
+        o.link ?: link, o.cm ?: cm, o.note ?: note
     )
+
+    /** Bentuk hurufnya saja, tanpa tautan/komentar/nomor catatan. */
+    val look: CharFmt get() = if (link == null && cm == null && note == null) this else copy(link = null, cm = null, note = null)
+    fun sameLook(o: CharFmt) = b == o.b && i == o.i && u == o.u && s == o.s && color == o.color && bg == o.bg && sz == o.sz && font == o.font && va == o.va
+
+    /** Tautan & komentar [o] dipasang ke bentuk huruf ini. */
+    fun marked(o: CharFmt): CharFmt = if (link == o.link && cm == o.cm && note == o.note) this else copy(link = o.link, cm = o.cm, note = o.note)
+
+    fun plusCm(id: Int): CharFmt = if (cm?.contains(id) == true) this else copy(cm = ((cm ?: emptyList()) + id).sorted())
+    fun minusCm(id: Int): CharFmt = if (cm?.contains(id) != true) this else copy(cm = (cm - id).ifEmpty { null })
 
     companion object {
         const val AUTO = 0x00000001
@@ -124,9 +142,32 @@ class EPara(
     var pageBreak = false
     /** Paragraf pembawa pemisah bagian (section) tidak boleh dihapus. */
     var locked = false
+    /** Komentar yang menempel di paragraf ini tanpa menyorot satu huruf pun. Tidak pernah diubah di tempat. */
+    var points: List<Int> = emptyList()
+    /** Nama penanda (bookmark) di paragraf ini: tujuan tautan dalam dokumen. Tidak pernah diubah di tempat. */
+    var marks: List<String> = emptyList()
 
     override fun deepCopy(): EPara = EPara(origin, text, fmts.copyOf(), pf, tpl).also {
-        it.images = ArrayList(images); it.hasObject = hasObject; it.pageBreak = pageBreak; it.locked = locked
+        it.images = ArrayList(images); it.hasObject = hasObject; it.pageBreak = pageBreak; it.locked = locked; it.points = points; it.marks = marks
+    }
+
+    /** Komentar & nomor catatan yang ada di paragraf ini, urut kemunculannya. Dihitung sekali per larik format. */
+    class Anno(val cms: List<Int>, val notes: List<NoteRef>)
+    private var annoOf: Array<CharFmt>? = null
+    private var annoNow: Anno = NO_ANNO
+    fun anno(): Anno {
+        val f = fmts
+        if (annoOf === f) return annoNow
+        var c: LinkedHashSet<Int>? = null; var n: ArrayList<NoteRef>? = null; var last: CharFmt? = null
+        for (x in f) {
+            if (x === last && x.note == null) continue
+            last = x
+            x.cm?.let { (c ?: LinkedHashSet<Int>().also { s -> c = s }).addAll(it) }
+            x.note?.let { (n ?: ArrayList<NoteRef>().also { s -> n = s }).add(it) }
+        }
+        val a = if (c == null && n == null) NO_ANNO else Anno(c?.toList() ?: emptyList(), n ?: emptyList())
+        annoOf = f; annoNow = a
+        return a
     }
 
     /** Salinan beku terakhir paragraf hidup ini (dipakai ulang selama isinya belum berubah). */
@@ -134,7 +175,7 @@ class EPara(
 
     /** Isi sama persis dengan [o] (perbandingan identitas — murah). */
     fun sameAs(o: EPara): Boolean {
-        if (o.text !== text || o.fmts !== fmts || o.pf !== pf || o.tpl != tpl || o.pageBreak != pageBreak || o.hasObject != hasObject || o.locked != locked) return false
+        if (o.text !== text || o.fmts !== fmts || o.pf !== pf || o.tpl != tpl || o.pageBreak != pageBreak || o.hasObject != hasObject || o.locked != locked || o.points != points || o.marks != marks) return false
         val a = o.images; val b = images
         if (a.size != b.size) return false
         for (i in a.indices) if (a[i] !== b[i]) return false
@@ -145,11 +186,13 @@ class EPara(
         frozen?.let { if (it.sameAs(this)) return it }
         return EPara(origin, text, fmts, pf, tpl).also {
             it.images = if (images.isEmpty()) ArrayList(0) else ArrayList(images); it.hasObject = hasObject; it.pageBreak = pageBreak; it.locked = locked
+            it.points = points; it.marks = marks
             it.src = this; frozen = it
         }
     }
 
     companion object {
+        private val NO_ANNO = Anno(emptyList(), emptyList())
         fun blank(tpl: Int, pf: ParaFmt, fmt: CharFmt = CharFmt.EMPTY, text: String = "") =
             EPara(-1, text, Array(text.length) { fmt }, pf, tpl)
     }
@@ -264,6 +307,27 @@ class DocxDocument private constructor(
     private var numberingPart: String? = null
     private val mainDir get() = mainPart.substringBeforeLast('/', "")
 
+    // ---- tautan, komentar, catatan (lihat DocxMarks.kt)
+    /** Alamat tautan ke luar dokumen: id relasi → alamat. */
+    private val extern = LinkedHashMap<String, String>()
+    /** Berkas pendukung menurut jenis relasinya (comments, footnotes, settings, …). */
+    private val partOf = HashMap<String, String>()
+    /** Komentar dokumen beserta balasannya. Diganti utuh, tidak pernah diubah di tempat. */
+    var comments: List<DocComment> = emptyList()
+    /** Isi catatan kaki & akhir. Diganti utuh, tidak pernah diubah di tempat. */
+    var notes: Map<NoteRef, DocNote> = emptyMap()
+    private var fileCms: List<DocComment> = emptyList()
+    private var fileNotes: Map<NoteRef, DocNote> = emptyMap()
+    /** Percakapan & catatan yang rujukannya di luar isi utama (mis. komentar di dalam catatan kaki): tetap disimpan. */
+    private var farCms: Set<Int> = emptySet()
+    private var farNotes: Set<NoteRef> = emptySet()
+    private var footNum = NoteNumbering.FOOT
+    private var endNum = NoteNumbering.END
+    private var nextCm = 0
+    private var nextNote = intArrayOf(1, 1)
+    /** Id semua komentar di berkas asli. */
+    internal val fileComments: Set<Int> get() = fileCms.mapTo(HashSet()) { it.id }
+
     companion object {
         const val REL_STYLES = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles"
         const val REL_NUMBERING = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering"
@@ -325,18 +389,132 @@ class DocxDocument private constructor(
                 val id = XmlLite.attr(t.raw, "Id") ?: continue
                 val target = XmlLite.attr(t.raw, "Target") ?: continue
                 val type = XmlLite.attr(t.raw, "Type").orEmpty()
-                if (XmlLite.attr(t.raw, "TargetMode") == "External") continue
+                if (XmlLite.attr(t.raw, "TargetMode") == "External") { if (type.endsWith("/hyperlink")) extern[id] = target; continue }
                 rels[id] = target
+                partOf.putIfAbsent(type.substringAfterLast('/'), resolve(mainDir, target))
                 if (type == REL_STYLES) stylesPart = resolve(mainDir, target)
                 if (type == REL_NUMBERING) numberingPart = resolve(mainDir, target)
             }
         }
         styles = Styles.parse(readPart(z, stylesPart))
         numbering = Numbering.parse(readPart(z, numberingPart))
-        val p = Parsed(docXml)
+        // berkas pendukung yang rusak tidak boleh menggagalkan pembukaan dokumennya
+        fun part(kind: String) = try { readPart(z, partOf[kind]) } catch (_: Exception) { null }
+        try { part("comments")?.let { fileCms = AnnoXml.comments(Parsed(it), part("commentsExtended")) } } catch (_: Exception) {}
+        for (end in listOf(false, true)) try {
+            part(if (end) "endnotes" else "footnotes")?.let { x ->
+                val np = Parsed(x)
+                fileNotes = fileNotes + AnnoXml.notes(np, end).associateBy { it.ref }
+                nextNote[if (end) 1 else 0] = maxOf(1, AnnoXml.lastNoteId(np, end) + 1)
+            }
+        } catch (_: Exception) {}
+        try { part("settings")?.let { footNum = AnnoXml.numbering(it, false, footNum); endNum = AnnoXml.numbering(it, true, endNum) } } catch (_: Exception) {}
+        val p = parsed()
         page = p.pageSetup()
         origPage = page
         body.addAll(p.buildModel(styles))
+        if (p.customNotes.isNotEmpty()) fileNotes = fileNotes.mapValues { (r, n) -> if (r in p.customNotes) n.copy(custom = true) else n }
+        comments = fileCms; notes = fileNotes
+        val seenC = HashSet<Int>(); val seenN = HashSet<NoteRef>()
+        for (e in allParas()) { e.anno().let { seenC.addAll(it.cms); seenN.addAll(it.notes) }; seenC.addAll(e.points) }
+        farCms = fileCms.filter { it.parent < 0 && it.id !in seenC }.mapTo(HashSet()) { it.id }
+        farNotes = fileNotes.keys.filterTo(HashSet()) { it !in seenN && it in p.noteTok }
+        nextCm = (fileCms.maxOfOrNull { it.id } ?: -1).coerceAtLeast(p.cmAt.keys.maxOrNull() ?: -1) + 1
+        for (r in fileNotes.keys + p.noteTok.keys) { val k = if (r.end) 1 else 0; if (r.id >= nextNote[k]) nextNote[k] = r.id + 1 }
+    }
+
+    private fun parsed() = Parsed(docXml, extern::get, fileCms.filter { it.parent < 0 }.mapTo(HashSet()) { it.id })
+
+    // ---------------------------------------------------------------------------------------
+    // Tautan, komentar, catatan
+    // ---------------------------------------------------------------------------------------
+
+    /**
+     * Di berkas, sebuah komentar menempel pada SATU rentang utuh dari huruf pertama sampai huruf terakhirnya. Yang
+     * disisipkan di tengahnya (paragraf baru, nomor catatan, tempelan) ikut terkomentari, sama seperti di Word; tanpa
+     * ini layar dan berkas hasil simpan berbeda. Mengembalikan paragraf yang berubah.
+     */
+    fun joinComments(): List<EPara> {
+        if (comments.isEmpty()) return emptyList()
+        val ps = allParas()
+        val from = LinkedHashMap<Int, Int>(); val to = HashMap<Int, Int>()
+        ps.forEachIndexed { i, e -> for (id in e.anno().cms) { from.putIfAbsent(id, i); to[id] = i } }
+        val out = LinkedHashSet<EPara>()
+        for ((id, a) in from) {
+            val z = to.getValue(id)
+            for (i in a..z) {
+                val e = ps[i]
+                val x = if (i == a) e.fmts.indexOfFirst { it.cm?.contains(id) == true } else 0
+                val y = if (i == z) e.fmts.indexOfLast { it.cm?.contains(id) == true } else e.fmts.lastIndex
+                if ((x..y).all { e.fmts[it].cm?.contains(id) == true }) continue
+                e.fmts = Array(e.fmts.size) { k -> if (k in x..y) e.fmts[k].plusCm(id) else e.fmts[k] }
+                out.add(e)
+            }
+        }
+        return out.toList()
+    }
+
+    /** Komentar yang teksnya masih ada, urut dokumen; tiap percakapan diikuti balasannya. */
+    fun liveComments(): List<DocComment> {
+        if (comments.isEmpty()) return emptyList()
+        val roots = comments.filter { it.parent < 0 }.associateBy { it.id }
+        val kids = comments.filter { it.parent >= 0 }.groupBy { it.parent }
+        val order = LinkedHashSet<Int>()
+        for (e in allParas()) { order.addAll(e.anno().cms); order.addAll(e.points) }
+        order.addAll(farCms)
+        val out = ArrayList<DocComment>(comments.size)
+        for (id in order) { out.add(roots[id] ?: continue); kids[id]?.let { out.addAll(it) } }
+        return out
+    }
+
+    /** Percakapan [root] berada di luar isi yang bisa disunting di sini (mis. di dalam catatan kaki). */
+    fun isFar(root: Int) = root in farCms
+
+    fun newCommentId(): Int { nextCm = maxOf(nextCm, (comments.maxOfOrNull { it.id } ?: -1) + 1); return nextCm++ }
+    fun newNoteRef(end: Boolean): NoteRef { val k = if (end) 1 else 0; return NoteRef(end, nextNote[k]++) }
+
+    /** Nomor yang tampil untuk tiap catatan, urut kemunculannya di dokumen (catatan bertanda sendiri: teks kosong). */
+    fun noteLabels(): Map<NoteRef, String> {
+        val out = LinkedHashMap<NoteRef, String>()
+        val n = intArrayOf(footNum.start, endNum.start)
+        for (e in allParas()) {
+            for (r in e.anno().notes) {
+                if (r in out) continue
+                val k = if (r.end) 1 else 0
+                out[r] = if (notes[r]?.custom == true) "" else (if (r.end) endNum else footNum).label(n[k]++)
+            }
+            if (e.locked) { if (footNum.perSection) n[0] = footNum.start; if (endNum.perSection) n[1] = endNum.start }
+        }
+        return out
+    }
+
+    /** Bentuk huruf tautan & nomor catatan di dokumen ini (dari gayanya, atau bawaan Word). */
+    fun linkLook(): CharFmt = styles.charStyle(styles.builtin("Hyperlink"))
+
+    /** Judul dokumen yang bisa dituju tautan. */
+    class Place(val para: EPara, val title: String, val level: Int)
+    fun places(): List<Place> = allParas().mapNotNull { e ->
+        val l = styles.headingLevel(e.pf.style)
+        val t = e.text.replace(NOTE_CHAR.toString(), "").replace('\n', ' ').trim()
+        if (l > 0 && t.isNotEmpty()) Place(e, t, l) else null
+    }
+
+    /** Paragraf yang dituju `#nama`; null = bagiannya sudah tidak ada. */
+    fun placeOf(url: String): EPara? {
+        val n = url.removePrefix("#")
+        val ps = allParas()
+        if (n.equals("_top", true) || n.isEmpty()) return ps.firstOrNull()
+        return ps.firstOrNull { e -> e.marks.any { it.equals(n, true) } }
+    }
+
+    /** Alamat `#nama` untuk paragraf [e]; penandanya dibuat bila belum ada. */
+    fun linkTo(e: EPara): String {
+        val have = e.marks.firstOrNull { !it.startsWith("_GoBack") }
+        if (have != null) return "#$have"
+        val taken = allParas().flatMapTo(HashSet()) { p -> p.marks.map { it.lowercase() } }
+        val n = DocLinks.placeName(e.text.replace(NOTE_CHAR, ' ')) { it.lowercase() in taken || docXml.contains("\"$it\"") }
+        e.marks = e.marks + n
+        return "#$n"
     }
 
     // ---------------------------------------------------------------------------------------
@@ -401,14 +579,14 @@ class DocxDocument private constructor(
     // ---------------------------------------------------------------------------------------
 
     fun save(out: File) {
-        val parts = PartWriter()
-        val p = Parsed(docXml)
+        val parts = PartWriter(extern)
+        val p = parsed()
         val pt = Patcher(p, this, parts)
         pt.apply()
         val newDoc = p.render()
+        val anno = annoParts(parts)
 
         // Gaya & penomoran baru
-        val stylesAdd = styles.pendingXml()
         val numAdd = numbering.pendingXml()
 
         val tmp = File(out.parentFile, out.name + ".part")
@@ -422,6 +600,22 @@ class DocxDocument private constructor(
                 val replace = HashMap<String, ByteArray>()
                 val added = LinkedHashMap<String, ByteArray>()
                 replace[mainPart] = newDoc.toByteArray(docCharset)
+
+                // komentar & catatan: hanya berkas yang isinya berubah
+                for ((kind, make, type, ct1) in anno) {
+                    val name = partOf[kind]?.takeIf { it in existing }
+                    val old = readPart(z, name)
+                    val xml = make(z) ?: continue
+                    if (xml == old) continue
+                    if (name != null) { replace[name] = xml.toByteArray(z.getInputStream(z.getEntry(name)).use { s -> charsetOf(byteArrayOf(s.read().toByte(), s.read().toByte())) }); continue }
+                    var file = "$kind.xml"; var n = 1
+                    while ((if (mainDir.isEmpty()) "" else "$mainDir/") + file in existing) file = "$kind${n++}.xml"
+                    val full = (if (mainDir.isEmpty()) "" else "$mainDir/") + file
+                    added[full] = xml.toByteArray(Charsets.UTF_8)
+                    ctNew = PartWriter.addOverride(ctNew, "/$full", ct1)
+                    relsNew = PartWriter.addRel(relsNew, PartWriter.freeId(relsNew, "rIdDp" + kind.replaceFirstChar { it.uppercase() }), type, file)
+                }
+                val stylesAdd = styles.pendingXml()
 
                 if (stylesAdd != null) {
                     val sp = stylesPart
@@ -443,6 +637,9 @@ class DocxDocument private constructor(
                         relsNew = PartWriter.addRel(relsNew, PartWriter.freeId(relsNew, "rIdDpNumbering"), REL_NUMBERING, "numbering.xml")
                     }
                 }
+                for ((url, id) in parts.links) relsNew = PartWriter.addRel(relsNew, id, AnnoXml.REL_LINK, url, external = true)
+                // alamat yang tidak lagi ditautkan dari mana pun tidak ditinggal di berkas
+                for (id in extern.keys) if (docXml.contains("\"$id\"") && !newDoc.contains("\"$id\"")) relsNew = PartWriter.dropRel(relsNew, id)
                 for (m in parts.media) {
                     val name = (if (mainDir.isEmpty()) "" else "$mainDir/") + "media/" + m.file
                     added[name] = m.bytes
@@ -452,7 +649,7 @@ class DocxDocument private constructor(
                 if (ctNew != ct) replace["[Content_Types].xml"] = ctNew.toByteArray(Charsets.UTF_8)
                 val rp = relsPath()
                 val relsOld = readPart(z, rp)
-                if (relsOld == null) { if (parts.media.isNotEmpty() || stylesAdd != null || numAdd != null) added[rp] = relsNew.toByteArray(Charsets.UTF_8) }
+                if (relsOld == null) { if (relsNew.contains("<Relationship ")) added[rp] = relsNew.toByteArray(Charsets.UTF_8) }
                 else if (relsNew != relsOld) replace[rp] = relsNew.toByteArray(Charsets.UTF_8)
 
                 ZipOutputStream(FileOutputStream(tmp).buffered()).use { zo ->
@@ -480,6 +677,48 @@ class DocxDocument private constructor(
         }
     }
 
+    private class AnnoPart(val kind: String, val make: (ZipFile) -> String?, val type: String, val ct: String) {
+        operator fun component1() = kind; operator fun component2() = make; operator fun component3() = type; operator fun component4() = ct
+    }
+
+    /** Berkas komentar & catatan yang perlu ditulis untuk keadaan dokumen sekarang. */
+    private fun annoParts(parts: PartWriter): List<AnnoPart> {
+        val out = ArrayList<AnnoPart>()
+        val patcher = { q: Parsed -> q.resolve(styles); Patcher(q, this, parts) }
+        val cms = liveComments()
+        if (cms.toSet() != fileCms.toSet()) {
+            val fresh = cms.any { c -> c.id !in fileComments }
+            val ts = if (fresh) styles.use("annotation text") else null
+            val rs = if (fresh) styles.use("annotation reference") else null
+            var made: AnnoXml.Out? = null
+            fun made(z: ZipFile) = made ?: AnnoXml.writeComments(readPart(z, partOf["comments"]), readPart(z, partOf["commentsExtended"]), readPart(z, partOf["commentsIds"]),
+                readPart(z, partOf["commentsExtensible"]), fileCms, cms, patcher, ts, rs) { docXml.contains(it) }.also { made = it }
+            out.add(AnnoPart("comments", { made(it).main }, AnnoXml.REL_COMMENTS, AnnoXml.CT_COMMENTS))
+            out.add(AnnoPart("commentsExtended", { made(it).ext }, AnnoXml.REL_EXT, AnnoXml.CT_EXT))
+            out.add(AnnoPart("commentsIds", { made(it).ids }, "", ""))
+            out.add(AnnoPart("commentsExtensible", { made(it).cex }, "", ""))
+        }
+        val used = LinkedHashSet<NoteRef>(farNotes)
+        for (e in allParas()) used.addAll(e.anno().notes)
+        for (end in listOf(false, true)) {
+            val old = fileNotes.filterKeys { it.end == end }
+            val now = LinkedHashMap<NoteRef, DocNote>()
+            // catatan asli yang memang tak pernah dirujuk dibiarkan; yang rujukannya dihapus ikut dibuang
+            for ((r, n) in old) if (r in used || r in orphanNotes) now[r] = notes[r] ?: n
+            for (r in used) if (r.end == end && r !in now) notes[r]?.let { now[r] = it }
+            if (now.values.toSet() == old.values.toSet()) continue
+            val fresh = now.keys.any { it !in old }
+            val kind = if (end) "endnotes" else "footnotes"
+            val ts = if (fresh) styles.use(if (end) "endnote text" else "footnote text") else null
+            val rs = if (fresh) styles.use(if (end) "endnote reference" else "footnote reference") else null
+            out.add(AnnoPart(kind, { z -> AnnoXml.writeNotes(readPart(z, partOf[kind]), end, old, now, patcher, ts, rs) }, if (end) AnnoXml.REL_END else AnnoXml.REL_FOOT, if (end) AnnoXml.CT_END else AnnoXml.CT_FOOT))
+        }
+        return out
+    }
+
+    /** Catatan yang di berkas aslinya pun tidak dirujuk dari isi dokumen. */
+    private val orphanNotes: Set<NoteRef> by lazy { val p = parsed(); fileNotes.keys.filterTo(HashSet()) { it !in p.noteTok } }
+
     internal fun pageChanged() = page != null && page != origPage
 
     // ---------------------------------------------------------------------------------------
@@ -490,12 +729,14 @@ class DocxDocument private constructor(
         val pg = page ?: PageSetup(11906, 16838, false, 1440, 1440, 1440, 1440)
         fun mm(tw: Int) = "%.1fmm".format(java.util.Locale.US, tw / 1440.0 * 25.4)
         val labels = listLabels()
+        val noteNo = noteLabels()
         val sb = StringBuilder()
         sb.append("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>").append(XmlLite.esc(title)).append("</title><style>")
             .append("@page{size:${mm(pg.w)} ${mm(pg.h)};margin:${mm(pg.top)} ${mm(pg.right)} ${mm(pg.bottom)} ${mm(pg.left)}}")
             .append("body{margin:0;color:#000}p{margin:0;white-space:pre-wrap;word-wrap:break-word}")
             .append("table{border-collapse:collapse;margin:2pt 0}td{vertical-align:top;padding:1pt 4pt}")
-            .append(".pb{page-break-after:always;height:0}img{max-width:100%}</style></head><body>")
+            .append(".pb{page-break-after:always;height:0}img{max-width:100%}a{color:inherit;text-decoration:none}")
+            .append(".notes{font-size:10pt;margin-top:12pt}.notes hr{width:33%;margin:0 0 4pt;border:0;border-top:0.5pt solid #000}.notes p{line-height:1.17}</style></head><body>")
         fun para(p: EPara) {
             val e = effPara(p.pf)
             val base = runBase(p.pf)
@@ -508,13 +749,22 @@ class DocxDocument private constructor(
             else css.append("line-height:${line / 20.0}pt;")
             if (p.pageBreak) sb.append("<div class=\"pb\"></div>")
             sb.append("<p style=\"").append(css).append("\">")
+            for (n in p.marks) sb.append("<a id=\"").append(XmlLite.esc(n)).append("\"></a>")
             labels[p]?.let { sb.append("<span style=\"").append(runCss(base, base)).append("\">").append(XmlLite.esc(it)).append("&#160;</span>") }
             var k = 0
             while (k < p.text.length) {
-                var j = k
-                while (j < p.text.length && p.fmts[j] == p.fmts[k]) j++
-                sb.append("<span style=\"").append(runCss(base, base.over(p.fmts[k]))).append("\">")
+                var j = k + 1
+                val f = p.fmts[k]
+                if (f.note != null) {
+                    sb.append("<sup style=\"").append(runCss(base, base.over(f.look).copy(va = 0))).append("font-size:smaller\">").append(XmlLite.esc(noteNo[f.note].orEmpty())).append("</sup>")
+                    k = j; continue
+                }
+                while (j < p.text.length && p.fmts[j] == f) j++
+                val href = f.link?.let { if (it.startsWith("#")) it else OxUtil.safeHref(it) }
+                if (href != null) sb.append("<a href=\"").append(XmlLite.esc(href)).append("\">")
+                sb.append("<span style=\"").append(runCss(base, base.over(f))).append("\">")
                     .append(XmlLite.esc(p.text.substring(k, j)).replace("\n", "<br>").replace("\t", "&emsp;")).append("</span>")
+                if (href != null) sb.append("</a>")
                 k = j
             }
             if (p.text.isEmpty()) sb.append("<span style=\"").append(runCss(base, base)).append("\">&#8203;</span>")
@@ -547,6 +797,11 @@ class DocxDocument private constructor(
                 sb.append("<p style=\"text-align:${when (b.align) { 0 -> "left"; 2 -> "right"; else -> "center" }}\">").append(picHtml(it, wPt, wPt * b.ratio, b.crop, b.style)).append("</p>")
             }
             is EBreak -> sb.append("<div class=\"pb\"></div>")
+        }
+        if (noteNo.isNotEmpty()) {
+            sb.append("<div class=\"notes\"><hr>")
+            for ((r, no) in noteNo) sb.append("<p>").append(if (no.isEmpty()) "" else "<sup>${XmlLite.esc(no)}</sup> ").append(XmlLite.esc(notes[r]?.text.orEmpty()).replace("\n", "<br>")).append("</p>")
+            sb.append("</div>")
         }
         return sb.append("</body></html>").toString()
     }
@@ -923,9 +1178,16 @@ internal object Fmt {
 
     private fun getRaw(e: XmlLite.Elem, w: String, l: String) = e.children.firstOrNull { it.first == q(w, l) }?.second
 
+    /** rPr dengan gaya huruf [style] (null = tanpa gaya huruf). */
+    fun withStyle(raw: String, style: String?, w: String): String {
+        val e = XmlLite.parseElem(raw) ?: XmlLite.Elem("<${q(w, "rPr")}>", "</${q(w, "rPr")}>", ArrayList(), q(w, "rPr"))
+        set(e, w, "rStyle", style?.let { "<${q(w, "rStyle")} ${q(w, "val")}=\"${XmlLite.esc(it)}\"/>" })
+        return emit(e, RPR_ORDER, w)
+    }
+
     /** Ubah properti yang dikelola dari [from] menjadi [to]; properti lain dibiarkan apa adanya. */
     fun rprWith(raw: String, from: CharFmt, to: CharFmt, w: String): String {
-        if (from == to) return raw
+        if (from.sameLook(to)) return raw
         val e = XmlLite.parseElem(raw) ?: XmlLite.Elem("<${q(w, "rPr")}>", "</${q(w, "rPr")}>", ArrayList(), q(w, "rPr"))
         fun tg(l: String, v: String?) = if (v == null) "<${q(w, l)}/>" else "<${q(w, l)} ${q(w, "val")}=\"$v\"/>"
         if (from.b != to.b) { set(e, w, "b", to.b?.let { if (it) tg("b", null) else tg("b", "0") }); set(e, w, "bCs", to.b?.let { if (it) tg("bCs", null) else tg("bCs", "0") }) }
@@ -1140,6 +1402,43 @@ class Styles private constructor(private val w: String) {
         return 0
     }
 
+    /** id gaya bernama [name] dan berjenis [type] (paragraph/character). */
+    fun byName(name: String, type: String): String? = defs.values.firstOrNull { it.type == type && it.name.equals(name, true) }?.id
+
+    /** Gaya tautan Word ("Hyperlink" / "FollowedHyperlink"). */
+    fun isLinkStyle(id: String?): Boolean = id != null && defs[id]?.name.let { it.equals("Hyperlink", true) || it.equals("FollowedHyperlink", true) }
+
+    /** Gaya bawaan Word untuk tautan, komentar, dan catatan; ditambahkan ke dokumen bila belum ada. */
+    internal fun builtin(name: String): String {
+        val para = name.endsWith(" text")
+        byName(name, if (para) "paragraph" else "character")?.let { return it }
+        val base = when (name) {
+            "Hyperlink" -> "Hyperlink"
+            "annotation reference" -> "CommentReference"; "annotation text" -> "CommentText"
+            "footnote reference" -> "FootnoteReference"; "footnote text" -> "FootnoteText"
+            "endnote reference" -> "EndnoteReference"; else -> "EndnoteText"
+        }
+        var id = base; var n = 1
+        while (defs.containsKey(id)) id = base + "Dp" + n++
+        val basedOn = if (para) defaultPara else defs.values.firstOrNull { it.type == "character" && it.name.equals("Default Paragraph Font", true) }?.id
+        val rp = when (name) {
+            "Hyperlink" -> CharFmt(color = 0xFF0563C1.toInt(), u = true)
+            "annotation reference" -> CharFmt(sz = 16)
+            "footnote reference", "endnote reference" -> CharFmt(va = 1)
+            else -> CharFmt(sz = 20)
+        }
+        val body = when (name) {
+            "Hyperlink" -> "<w:unhideWhenUsed/><w:rPr><w:color w:val=\"0563C1\" w:themeColor=\"hyperlink\"/><w:u w:val=\"single\"/></w:rPr>"
+            "annotation reference" -> "<w:semiHidden/><w:unhideWhenUsed/><w:rPr><w:sz w:val=\"16\"/><w:szCs w:val=\"16\"/></w:rPr>"
+            "footnote reference", "endnote reference" -> "<w:semiHidden/><w:unhideWhenUsed/><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr>"
+            else -> "<w:unhideWhenUsed/><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr><w:rPr><w:sz w:val=\"20\"/><w:szCs w:val=\"20\"/></w:rPr>"
+        }
+        defs[id] = Def(id, name, if (para) "paragraph" else "character", basedOn, rp, if (para) ParaFmt(before = 0, after = 0, line = 240, lineRule = "auto") else ParaFmt())
+        pending[id] = "<w:style w:type=\"${if (para) "paragraph" else "character"}\" w:styleId=\"$id\"><w:name w:val=\"$name\"/>" +
+            (if (basedOn != null) "<w:basedOn w:val=\"${XmlLite.esc(basedOn)}\"/>" else "") + "<w:uiPriority w:val=\"99\"/>$body</w:style>"
+        return id
+    }
+
     internal fun addStd(s: StdStyle): String {
         val id = when (s) {
             StdStyle.TITLE -> "Title"; StdStyle.SUBTITLE -> "Subtitle"; StdStyle.H1 -> "Heading1"
@@ -1170,6 +1469,9 @@ class Styles private constructor(private val w: String) {
     }
 
     private data class Quad(val a: CharFmt, val b: ParaFmt, val c: String, val d: String)
+
+    /** Gaya bawaan [name] yang pasti ikut ditulis bila belum ada di dokumen. */
+    internal fun use(name: String): String = builtin(name).also { used = used + it }
 
     /** XML gaya yang perlu ditambahkan, hanya untuk gaya yang benar-benar dipakai. */
     internal var used: Set<String> = emptySet()
@@ -1359,9 +1661,20 @@ internal fun mainPrefix(toks: List<XTok>): String {
 // Bagian-bagian paket tambahan (gambar baru, relasi, content types)
 // =============================================================================================
 
-internal class PartWriter {
+/** [extern]: tautan yang sudah ada di berkas (id relasi → alamat), dipakai ulang bila alamatnya sama. */
+internal class PartWriter(private val extern: Map<String, String> = emptyMap()) {
     class Media(val rId: String, val file: String, val ext: String, val bytes: ByteArray)
     val media = ArrayList<Media>()
+    /** Tautan baru: alamat → id relasi. */
+    val links = LinkedHashMap<String, String>()
+    private var n = 0
+    private val idOf by lazy { HashMap<String, String>().also { m -> extern.forEach { (id, u) -> m.putIfAbsent(u, id) } } }
+
+    fun linkId(url: String): String {
+        idOf[url]?.let { return it }
+        val u = DocLinks.safeTarget(url)
+        return idOf[u] ?: links.getOrPut(u) { do n++ while (extern.containsKey("rIdDpLink$n")); "rIdDpLink$n" }
+    }
 
     companion object {
         fun freeId(rels: String, base: String): String {
@@ -1370,9 +1683,21 @@ internal class PartWriter {
             return id
         }
 
-        fun addRel(rels: String, id: String, type: String, target: String): String {
+        /** Buang relasi [id]. */
+        fun dropRel(rels: String, id: String): String {
+            val sb = StringBuilder(rels.length)
+            var skip = false
+            for (t in XmlLite.tokenize(rels)) {
+                if (skip) { if (t.kind == XTok.END && XmlLite.local(t.name) == "Relationship") skip = false; continue }
+                if ((t.kind == XTok.EMPTY || t.kind == XTok.START) && XmlLite.local(t.name) == "Relationship" && XmlLite.attr(t.raw, "Id") == id) { skip = t.kind == XTok.START; continue }
+                sb.append(t.raw)
+            }
+            return sb.toString()
+        }
+
+        fun addRel(rels: String, id: String, type: String, target: String, external: Boolean = false): String {
             val end = rels.lastIndexOf("</Relationships>")
-            val r = "<Relationship Id=\"$id\" Type=\"$type\" Target=\"$target\"/>"
+            val r = "<Relationship Id=\"$id\" Type=\"$type\" Target=\"${if (external) XmlLite.esc(target) else target}\"${if (external) " TargetMode=\"External\"" else ""}/>"
             if (end < 0) {
                 val selfClose = Regex("<Relationships([^>]*)/>").find(rels)
                 return if (selfClose != null) rels.replaceRange(selfClose.range, "<Relationships${selfClose.groupValues[1]}>$r</Relationships>") else rels
@@ -1402,6 +1727,8 @@ internal class Atom(val tok: Int, val off: Int, val run: Int)
 
 internal class RInfo(val start: Int) {
     var end = start
+    /** Token pembuka elemen induknya. */
+    var par = -1
     var rPr: IntRange? = null
     var direct = CharFmt.EMPTY
     var rStyle: String? = null
@@ -1436,6 +1763,13 @@ internal class PInfo(val id: Int, val start: Int, val emptyTag: Boolean) {
     var pageBreak = false
     val images = ArrayList<ImgRef>()
     var cell = -1
+    /** Rentang huruf bertautan/berkomentar, nomor catatan (indeks huruf), komentar tanpa sorotan, dan nama penanda. */
+    val segs = ArrayList<Seg>(0)
+    val notes = ArrayList<Pair<Int, NoteRef>>(0)
+    val points = ArrayList<Int>(0)
+    val marks = ArrayList<String>(0)
+
+    fun linkAt(k: Int): LinkAt? { for (s in segs) if (k >= s.from && k < s.to) return s.link; return null }
 }
 
 internal class CInfo(val id: Int, val start: Int) {
@@ -1468,7 +1802,8 @@ internal class TInfo(val id: Int, val start: Int) {
 
 internal class SectInfo { var pgSz = -1; var pgMar = -1 }
 
-internal class Parsed(xml: String) {
+/** [url]: id relasi → alamat tautan; [roots]: id komentar yang memulai percakapan (sorotan balasan sama dengan induknya). */
+internal class Parsed(xml: String, private val url: (String) -> String? = { null }, private val roots: Set<Int> = emptySet()) {
     val toks = XmlLite.tokenize(xml)
     val w = mainPrefix(toks)
     val paras = ArrayList<PInfo>()
@@ -1482,8 +1817,22 @@ internal class Parsed(xml: String) {
     var bodyEnd = -1
     val tOwner = HashMap<Int, Int>() // TEXT -> token <w:t>
     val tRun = HashMap<Int, Int>()   // TEXT -> run
+    val links = ArrayList<LinkAt>()
+    val cmAt = HashMap<Int, CmAt>()
+    /** Penanda (bookmark) → tokennya, id terbesar yang terpakai, dan catatan bernomor sendiri. */
+    val markTok = HashMap<String, Int>()
+    var markId = 0
+    val customNotes = HashSet<NoteRef>()
+    /** Semua nomor catatan di dokumen, termasuk yang di luar isi utama (kotak teks): token rujukannya. */
+    val noteTok = HashMap<NoteRef, Int>()
+    /** Tanda awal, pemisah, dan akhir tiap field, serta token teks instruksinya. */
+    class FieldAt(val ends: IntArray, val instr: List<Int>)
+    val fields = ArrayList<FieldAt>()
 
     init { walk() }
+
+    /** Field Word yang sedang dibaca. */
+    private class Fld(val begin: Int) { val instr = StringBuilder(); val toks = ArrayList<Int>(); var link: LinkAt? = null; var body = false; var sep = -1 }
 
     private fun walk() {
         val stack = ArrayList<String>()
@@ -1500,12 +1849,24 @@ internal class Parsed(xml: String) {
         var tcPrStart = -1
         var trPrStart = -1
         var sect: SectInfo? = null
+        val at = ArrayList<Int>()                 // token pembuka tiap elemen di [stack]
+        val open = ArrayList<Fld>()
+        val linkStack = ArrayList<LinkAt>()
+        var curInstr = -1
+        var hid = 0                               // di dalam teks yang sudah dihapus (lacak perubahan)
+        var openCm: List<Int>? = null
+        val covered = HashSet<Int>()
+        val looseMarks = ArrayList<String>()
+        // sorotan komentar hanya berlaku bila penutupnya memang ada (sesudah pembukanya)
+        val closeAt = HashMap<Int, Int>()
+        if (roots.isNotEmpty()) toks.forEachIndexed { i, t -> if (t.kind != XTok.TEXT && t.kind != XTok.END && XmlLite.local(t.name) == "commentRangeEnd") XmlLite.attr(t.raw, Fmt.q(w, "id"))?.toIntOrNull()?.let { closeAt[it] = i } }
 
         fun parentL(n: Int = 1): String? = stack.getOrNull(stack.size - n)?.let { if (XmlLite.prefix(it) == w) XmlLite.local(it) else "~" + XmlLite.local(it) }
 
         fun newP(i: Int, emptyTag: Boolean): PInfo {
             val p = PInfo(paras.size, i, emptyTag)
             p.editable = skip == 0
+            if (p.editable && looseMarks.isNotEmpty()) { p.marks.addAll(looseMarks); looseMarks.clear() }
             paras.add(p)
             if (p.editable) {
                 val c = cell
@@ -1518,9 +1879,19 @@ internal class Parsed(xml: String) {
         }
 
         fun addAtom(p: PInfo, a: Atom, ch: Char) {
+            if (hid > 0) return
             if (p.firstRun < 0) p.firstRun = a.run
+            val lk = linkStack.lastOrNull(); val cm = openCm
+            if (lk != null || cm != null) {
+                val k = p.atoms.size
+                val s = p.segs.lastOrNull()
+                if (s != null && s.to == k && s.link === lk && s.cm === cm) s.to++ else p.segs.add(Seg(k, k + 1, lk, cm))
+                lk?.paras?.add(p.id)
+                if (cm != null) covered.addAll(cm)
+            }
             p.atoms.add(a); p.text.append(ch)
         }
+        fun mark(t: XTok, l: String) = XmlLite.attr(t.raw, Fmt.q(w, l))?.toIntOrNull()
 
         for (i in toks.indices) {
             val t = toks[i]
@@ -1533,7 +1904,48 @@ internal class Parsed(xml: String) {
                     val start = t.kind == XTok.START
                     if (isWn) when (l) {
                         "p" -> { val np = newP(i, !start); if (start) pStack.add(np) }
-                        "r" -> if (start) { runs.add(RInfo(i)); runStack.add(runs.lastIndex) }
+                        "r" -> if (start) { runs.add(RInfo(i).also { it.par = at.lastOrNull() ?: -1 }); runStack.add(runs.lastIndex) }
+                        "hyperlink" -> if (start) {
+                            val id = XmlLite.attrLocal(t.raw, "id")
+                            linkStack.add(LinkAt(LinkAt.ELEM, i, DocLinks.join(id?.let(url).orEmpty(), XmlLite.attr(t.raw, Fmt.q(w, "anchor")).orEmpty())).also { it.par = at.lastOrNull() ?: -1; links.add(it) })
+                        }
+                        "fldSimple" -> if (start) XmlLite.attr(t.raw, Fmt.q(w, "instr"))?.let(DocLinks::ofField)?.let { u -> linkStack.add(LinkAt(LinkAt.SIMPLE, i, u).also { it.par = at.lastOrNull() ?: -1; links.add(it) }) }
+                        "fldChar" -> if (par == "r") when (XmlLite.attr(t.raw, Fmt.q(w, "fldCharType"))) {
+                            "begin" -> open.add(Fld(i))
+                            "separate" -> open.lastOrNull()?.let { f ->
+                                f.body = true; f.sep = i
+                                if (f.toks.isNotEmpty()) DocLinks.ofField(f.instr.toString())?.let { u -> f.link = LinkAt(LinkAt.FIELD, f.begin, u).also { it.sep = i; it.instr = f.toks; linkStack.add(it) } }
+                            }
+                            "end" -> open.removeLastOrNull()?.let { f ->
+                                fields.add(FieldAt(intArrayOf(f.begin, f.sep, i), f.toks))
+                                f.link?.let { it.end = i; links.add(it); linkStack.remove(it) }
+                            }
+                        }
+                        "instrText" -> if (start) curInstr = i
+                        "del", "moveFrom" -> if (start) hid++
+                        "footnoteReference", "endnoteReference" -> if (par == "r" && p != null && hid == 0) mark(t, "id")?.let { id ->
+                            val ref = NoteRef(l == "endnoteReference", id)
+                            noteTok.putIfAbsent(ref, i)
+                            if (!Fmt.isOff(XmlLite.attr(t.raw, Fmt.q(w, "customMarkFollows")) ?: "0")) customNotes.add(ref)
+                            runStack.lastOrNull()?.let { p.notes.add(p.atoms.size to ref); addAtom(p, Atom(i, -1, it), NOTE_CHAR) }
+                        }
+                        "commentRangeStart" -> mark(t, "id")?.let { id ->
+                            cmAt.getOrPut(id) { CmAt() }.let { if (it.start < 0) it.start = i }
+                            if (id in roots && skip == 0 && (closeAt[id] ?: -1) > i && openCm?.contains(id) != true) openCm = ((openCm ?: emptyList()) + id).sorted()
+                        }
+                        "commentRangeEnd" -> mark(t, "id")?.let { id ->
+                            cmAt.getOrPut(id) { CmAt() }.end = i
+                            openCm?.let { o -> if (id in o) openCm = (o - id).ifEmpty { null } }
+                        }
+                        "commentReference" -> mark(t, "id")?.let { id ->
+                            cmAt.getOrPut(id) { CmAt() }.let { if (it.ref < 0) { it.ref = i; it.run = runStack.lastOrNull() ?: -1; it.para = pStack.firstOrNull()?.id ?: -1 } }
+                        }
+                        "bookmarkStart" -> {
+                            mark(t, "id")?.let { if (it > markId) markId = it }
+                            XmlLite.attr(t.raw, Fmt.q(w, "name"))?.takeIf { it != "_GoBack" }?.let { n ->
+                                if (markTok.putIfAbsent(n, i) == null) { val host = pStack.firstOrNull(); if (host == null) looseMarks.add(n) else if (host.editable) host.marks.add(n) }
+                            }
+                        }
                         "rPr" -> if (start) rPrStarts.add(i) else {
                             if (par == "r") runStack.lastOrNull()?.let { runs[it].rPr = i..i }
                             if (par == "pPr" && p != null) p.markRPr = i..i
@@ -1616,14 +2028,18 @@ internal class Parsed(xml: String) {
                             if (v != null && v != "nil" && v != "none") table?.bordered = true
                         }
                     }
-                    if (start) stack.add(t.name)
+                    if (start) { stack.add(t.name); at.add(i) }
                 }
                 XTok.END -> {
                     val isWn = XmlLite.prefix(t.name) == w
                     val l = XmlLite.local(t.name)
-                    if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex)
+                    if (stack.isNotEmpty()) { stack.removeAt(stack.lastIndex); at.removeAt(at.lastIndex) }
                     val par = parentL(1)
                     if (isWn) when (l) {
+                        "hyperlink" -> linkStack.lastOrNull { it.kind == LinkAt.ELEM }?.let { it.end = i; linkStack.remove(it) }
+                        "fldSimple" -> linkStack.lastOrNull { it.kind == LinkAt.SIMPLE }?.let { it.end = i; linkStack.remove(it) }
+                        "instrText" -> curInstr = -1
+                        "del", "moveFrom" -> hid--
                         "p" -> pStack.removeLastOrNull()?.let { it.end = i }
                         "r" -> {
                             val ri = runStack.removeLastOrNull()
@@ -1664,7 +2080,8 @@ internal class Parsed(xml: String) {
                 XTok.TEXT -> {
                     val p = pStack.lastOrNull()
                     val ri = runStack.lastOrNull()
-                    if (curT >= 0 && p != null && ri != null) {
+                    if (curInstr >= 0) open.lastOrNull()?.let { if (!it.body) { it.instr.append(XmlLite.decode(t.raw)); it.toks.add(i) } }
+                    if (curT >= 0 && p != null && ri != null && hid == 0) {
                         tOwner[i] = curT; tRun[i] = ri
                         val s = XmlLite.decode(t.raw)
                         for (k in s.indices) addAtom(p, Atom(i, k, ri), s[k])
@@ -1676,6 +2093,24 @@ internal class Parsed(xml: String) {
             val (f, sect) = Fmt.parsePPr(toks, p.pPr, w)
             p.direct = f; if (sect) p.hasSect = true
         }
+        // field tautan yang tidak pernah ditutup (berkas rusak): isinya teks biasa
+        val torn = open.mapNotNullTo(HashSet()) { it.link }
+        if (torn.isNotEmpty()) for (p in paras) for (k in p.segs.indices) p.segs[k].let { if (it.link in torn) p.segs[k] = Seg(it.from, it.to, null, it.cm) }
+        // komentar tanpa satu huruf pun di sorotannya: menempel di paragraf rujukannya
+        for ((id, c) in cmAt) if (id in roots && id !in covered) paras.getOrNull(c.para)?.let { if (it.editable && (it.bodyLevel || it.cell >= 0)) it.points.add(id) }
+        paras.forEach { if (it.points.size > 1) it.points.sort() }
+    }
+
+    /** Format tiap huruf paragraf [p] (gaya huruf + format langsung) beserta tautan, komentar, dan nomor catatannya. */
+    fun fmtsOf(p: PInfo): Array<CharFmt> {
+        val out = Array(p.atoms.size) { runs[p.atoms[it].run].merged }
+        for (s in p.segs) {
+            if (s.link?.url == null && s.cm == null) continue
+            var last: CharFmt? = null; var made: CharFmt = CharFmt.EMPTY
+            for (k in s.from until s.to) { val f = out[k]; if (f !== last) { last = f; made = f.copy(link = s.link?.url, cm = s.cm) }; out[k] = made }
+        }
+        for ((k, ref) in p.notes) out[k] = out[k].copy(note = ref)
+        return out
     }
 
     fun pageSetup(): PageSetup? {
@@ -1688,15 +2123,22 @@ internal class Parsed(xml: String) {
         return PageSetup(pw, ph, land, a(m, "top") ?: 1440, a(m, "right") ?: 1440, a(m, "bottom") ?: 1440, a(m, "left") ?: 1440)
     }
 
-    fun buildModel(styles: Styles): List<EBlock> {
+    /** Hitung format tiap run (gaya huruf + format langsung). */
+    fun resolve(styles: Styles) {
         for (r in runs) {
             val (d, rs) = Fmt.parseRPr(toks, r.rPr, w)
             r.direct = d; r.rStyle = rs
             r.merged = styles.charStyle(rs).over(d)
         }
+    }
+
+    fun buildModel(styles: Styles): List<EBlock> {
+        resolve(styles)
         fun para(p: PInfo): EPara {
-            val e = EPara(p.id, p.text.toString(), Array(p.atoms.size) { runs[p.atoms[it].run].merged }, p.direct)
+            val e = EPara(p.id, p.text.toString(), fmtsOf(p), p.direct)
             e.images = ArrayList(p.images); e.hasObject = p.hasObject; e.pageBreak = p.pageBreak; e.locked = p.hasSect
+            if (p.points.isNotEmpty()) e.points = p.points.toList()
+            if (p.marks.isNotEmpty()) e.marks = p.marks.toList()
             return e
         }
         return order.map { o ->
@@ -1730,7 +2172,13 @@ internal class Parsed(xml: String) {
     /** Per token TEXT: hapus per karakter, override rPr per karakter, sisipan per offset. */
     val tDel = HashMap<Int, BooleanArray>()
     val tOvr = HashMap<Int, Array<String?>>()
-    val tIns = HashMap<Int, HashMap<Int, MutableList<Pair<Char, String?>>>>()
+    val tIns = HashMap<Int, HashMap<Int, MutableList<Em>>>()
+    /** XML setingkat run (penanda komentar, pembungkus tautan) tepat sebelum / sesudah huruf asli yang tetap ada. */
+    val tPre = HashMap<Int, HashMap<Int, String>>()
+    val tPost = HashMap<Int, HashMap<Int, String>>()
+
+    /** Satu huruf yang ditulis di dalam run ([ov] = rPr pengganti), atau [xml] setingkat run yang memecahnya. */
+    class Em(val ch: Char, val ov: String?, val xml: String? = null)
 
     fun before(i: Int): StringBuilder = before.getOrPut(i) { StringBuilder() }
     fun after(i: Int): StringBuilder = after.getOrPut(i) { StringBuilder() }
@@ -1748,20 +2196,26 @@ internal class Parsed(xml: String) {
         else -> XmlLite.esc(c.toString())
     }
 
-    /** Isi di dalam <w:t> yang terbuka pada run berformat [orig]; override memecah run. */
-    fun emitInRun(seq: List<Pair<Char, String?>>, orig: String): String {
+    /** Isi di dalam <w:t> yang terbuka pada run berformat [orig]; rPr pengganti dan XML setingkat run memecah run. */
+    fun emitInRun(seq: List<Em>, orig: String): String {
         val sb = StringBuilder()
+        var open = true
         var cur: String? = null
-        for ((c, ov) in seq) {
-            if (ov != cur) {
-                sb.append(tClose()).append("</${wq("r")}><${wq("r")}>").append(ov ?: orig).append(tOpen())
-                cur = ov
-            }
-            sb.append(charXml(c))
+        fun shut() { if (open) { sb.append(tClose()).append("</${wq("r")}>"); open = false } }
+        fun reopen(ov: String?) { sb.append("<${wq("r")}>").append(ov ?: orig).append(tOpen()); open = true; cur = ov }
+        for (e in seq) {
+            if (e.xml != null) { shut(); sb.append(e.xml); continue }
+            if (open && e.ov != cur) shut()
+            if (!open) reopen(e.ov)
+            sb.append(charXml(e.ch))
         }
-        if (cur != null) sb.append(tClose()).append("</${wq("r")}><${wq("r")}>").append(orig).append(tOpen())
+        if (cur != null) shut()
+        if (!open) reopen(null)
         return sb.toString()
     }
+
+    /** XML setingkat run di dalam run yang terbuka (di luar <w:t>): run ditutup lalu dibuka lagi dengan format yang sama. */
+    fun splitRun(xml: String, orig: String) = "</${wq("r")}>$xml<${wq("r")}>$orig"
 
     fun rangeRaw(r: IntRange?): String {
         if (r == null) return ""
@@ -1793,7 +2247,7 @@ internal class Parsed(xml: String) {
     fun render(): String {
         val sb = StringBuilder()
         val preserve = HashSet<Int>()
-        for (i in tDel.keys + tOvr.keys + tIns.keys) tOwner[i]?.let { preserve.add(it) }
+        for (i in tDel.keys + tOvr.keys + tIns.keys + tPre.keys + tPost.keys) tOwner[i]?.let { preserve.add(it) }
         for (i in toks.indices) {
             repl[i]?.let { sb.append(it) }
             if (del[i]) continue
@@ -1802,13 +2256,17 @@ internal class Parsed(xml: String) {
             when {
                 i in blank -> {}
                 i in preserve -> sb.append("<${t.name} xml:space=\"preserve\">")
-                t.kind == XTok.TEXT && (tDel.containsKey(i) || tOvr.containsKey(i) || tIns.containsKey(i)) -> {
+                t.kind == XTok.TEXT && (tDel.containsKey(i) || tOvr.containsKey(i) || tIns.containsKey(i) || tPre.containsKey(i) || tPost.containsKey(i)) -> {
                     val s = XmlLite.decode(t.raw)
-                    val d = tDel[i]; val o = tOvr[i]; val ins = tIns[i]
-                    val seq = ArrayList<Pair<Char, String?>>(s.length + 8)
+                    val d = tDel[i]; val o = tOvr[i]; val ins = tIns[i]; val pre = tPre[i]; val post = tPost[i]
+                    val seq = ArrayList<Em>(s.length + 8)
                     for (k in 0..s.length) {
                         ins?.get(k)?.let { seq.addAll(it) }
-                        if (k < s.length && (d == null || !d[k])) seq.add(s[k] to o?.get(k))
+                        if (k < s.length && (d == null || !d[k])) {
+                            pre?.get(k)?.let { seq.add(Em(' ', null, it)) }
+                            seq.add(Em(s[k], o?.get(k)))
+                            post?.get(k)?.let { seq.add(Em(' ', null, it)) }
+                        }
                     }
                     val run = tRun[i]
                     sb.append(emitInRun(seq, run?.let { rangeRaw(runs[it].rPr) } ?: ""))
@@ -1826,13 +2284,25 @@ internal class Parsed(xml: String) {
 // =============================================================================================
 
 internal class Patcher(private val p: Parsed, private val doc: DocxDocument, private val parts: PartWriter) {
+    private companion object { val HAD = listOf(-1) }
     private val w = p.w
     private var imgN = 0
     private val usedStyles = HashSet<String>()
     private val usedNums = HashSet<Int>()
 
+    /** Penanda (komentar, bookmark) yang ditulis baru di sebuah paragraf, menurut indeks huruf barunya. */
+    private class Marks {
+        val pre = HashMap<Int, StringBuilder>(); val post = HashMap<Int, StringBuilder>()
+        val head = StringBuilder(); val tail = StringBuilder()
+    }
+    private val marksOf = java.util.IdentityHashMap<EPara, Marks>()
+    private fun marks(e: EPara) = marksOf.getOrPut(e) { Marks() }
+
     fun apply() {
-        p.buildModel(doc.styles) // isi format gabungan per run
+        p.resolve(doc.styles) // isi format gabungan per run
+        // emoji (dua huruf UTF-16) tidak boleh terbelah format, tautan, atau komentar
+        for (e in doc.allParas()) for (k in 1 until minOf(e.text.length, e.fmts.size))
+            if (e.text[k].isLowSurrogate() && e.text[k - 1].isHighSurrogate() && e.fmts[k] != e.fmts[k - 1]) e.fmts = e.fmts.copyOf().also { it[k] = it[k - 1] }
 
         val presentP = HashSet<Int>(); val presentT = HashSet<Int>(); val presentR = HashSet<Int>(); val presentC = HashSet<Int>()
         fun markPara(e: EPara) { if (e.origin >= 0) presentP.add(e.origin); e.pf.style?.let { usedStyles.add(it) }; e.pf.numId?.let { usedNums.add(it) } }
@@ -1865,6 +2335,10 @@ internal class Patcher(private val p: Parsed, private val doc: DocxDocument, pri
                 if (now == null) p.delRange(im.runStart..im.runEnd) else if (im.editable) patchPic(im, now)
             }
         }
+        mendFields()
+        planComments()
+        planPlaces()
+        planWideLinks()
 
         // Body
         flush(doc.body, { b ->
@@ -1926,47 +2400,346 @@ internal class Patcher(private val p: Parsed, private val doc: DocxDocument, pri
 
     // ------------------------------- paragraf --------------------------------------------
 
-    private fun runRaw(ri: Int?): String = ri?.let { p.copyRange(p.runs[it].rPr) } ?: ""
-    private fun runFmt(ri: Int?): CharFmt = ri?.let { p.runs[it].merged } ?: CharFmt.EMPTY
+    /** Bahan format untuk run baru: rPr mentah, gaya huruf, format langsung. */
+    private class Tpl(val raw: String, val sid: String?, val direct: CharFmt) { val memo = HashMap<CharFmt, String>() }
+    private val tpls = HashMap<Int, Tpl>()
+    private fun tplRun(ri: Int): Tpl = tpls.getOrPut(ri) { p.runs[ri].let { Tpl(p.copyRange(it.rPr), it.rStyle, it.direct) } }
+    private fun tplPara(pi: PInfo?): Tpl = when {
+        pi != null && pi.firstRun >= 0 -> tplRun(pi.firstRun)
+        pi != null && pi.anyRun >= 0 -> tplRun(pi.anyRun)
+        pi?.markRPr != null -> Fmt.parseRPr(p.toks, pi.markRPr, w).let { (d, s) -> Tpl(p.copyRange(pi.markRPr), s, d) }
+        else -> Tpl("", null, CharFmt.EMPTY)
+    }
 
-    /** Run-run baru untuk teks [text] dengan format per karakter, relatif terhadap run acuan. */
-    private fun runsXml(text: String, fmts: Array<CharFmt>, tplRaw: String, tplFmt: CharFmt): String {
+    /**
+     * rPr untuk huruf berformat [want] dengan bahan [t]. [had]: huruf acuannya dulu bagian dari tautan. Gaya huruf ikut
+     * diperhitungkan: tautan baru memakai gaya "Hyperlink", tautan yang dilepas kehilangan gayanya, dan nilai "ikut
+     * paragraf" ditulis tersurat bila gaya hurufnya menentukan lain.
+     */
+    private fun rpr(t: Tpl, had: Boolean, want: CharFmt, pf: ParaFmt): String {
+        val linked = want.link != null
+        val key = want.copy(link = if (linked) "+" else null, cm = if (had) HAD else null, note = null)
+        return t.memo.getOrPut(key) {
+            val hyper = doc.styles.isLinkStyle(t.sid)
+            val sid = when {
+                hyper && had && !linked -> null
+                !hyper && !had && linked -> doc.styles.builtin("Hyperlink").let { l -> val s = doc.styles.charStyle(l); if (want.color == s.color && want.u == s.u) l else t.sid }
+                else -> t.sid
+            }
+            sid?.let { usedStyles.add(it) }
+            val s = doc.styles.charStyle(sid)
+            val b = doc.styles.runBase(pf.style)
+            fun <T> need(d: T?, s: T?, x: T?, b: T?): T? = if ((d ?: s) == x) d else if (x == null) (if (s == null) null else b) else if (x == s) null else x
+            val d = t.direct
+            val n = CharFmt(need(d.b, s.b, want.b, b.b), need(d.i, s.i, want.i, b.i), need(d.u, s.u, want.u, b.u), need(d.s, s.s, want.s, b.s),
+                need(d.color, s.color, want.color, b.color), need(d.bg, s.bg, want.bg, b.bg), need(d.sz, s.sz, want.sz, b.sz), need(d.font, s.font, want.font, b.font), need(d.va, s.va, want.va, b.va))
+            Fmt.rprWith(if (sid == t.sid) t.raw else Fmt.withStyle(t.raw, sid, w), d, n, w)
+        }
+    }
+
+    private val emptyT = p.tOpen() + p.tClose()
+
+    /** Run nomor catatan [ref], seukuran teks di sekitarnya. */
+    private fun noteRun(ref: NoteRef, t: Tpl): String {
+        val st = doc.styles.builtin(if (ref.end) "endnote reference" else "footnote reference").also { usedStyles.add(it) }
+        val raw = Fmt.rprWith(Fmt.withStyle(t.raw, st, w), CharFmt(va = t.direct.va, u = t.direct.u), CharFmt.EMPTY, w)
+        // tanda buatan sendiri (mis. "*") ditulis sesudahnya sebagai huruf biasa: tetap tidak ikut dinomori
+        val own = if (doc.notes[ref]?.custom == true) "${Fmt.q(w, "customMarkFollows")}=\"1\" " else ""
+        return "<${p.wq("r")}>$raw<${p.wq(if (ref.end) "endnoteReference" else "footnoteReference")} $own${Fmt.q(w, "id")}=\"${ref.id}\"/></${p.wq("r")}>"
+    }
+
+    /** Run-run baru untuk huruf [from]..<[to] paragraf [e], lengkap dengan tautan, komentar, dan nomor catatannya. */
+    private fun runsXml(e: EPara, from: Int, to: Int, t: Tpl, had: Boolean, mk: Marks?): String {
         val sb = StringBuilder()
-        var k = 0
-        while (k < text.length) {
-            var j = k
-            while (j < text.length && fmts.getOrElse(j) { CharFmt.EMPTY } == fmts.getOrElse(k) { CharFmt.EMPTY }) j++
-            sb.append("<${p.wq("r")}>").append(Fmt.rprWith(tplRaw, tplFmt, fmts.getOrElse(k) { CharFmt.EMPTY }, w))
-                .append(p.tOpen())
-            for (c in text.substring(k, j)) sb.append(p.charXml(c))
-            sb.append(p.tClose()).append("</${p.wq("r")}>")
+        fun f(j: Int) = e.fmts.getOrElse(j) { CharFmt.EMPTY }
+        var link: String? = null
+        var k = from
+        while (k < to) {
+            val g = f(k)
+            if (g.link != link) { if (link != null) sb.append(linkClose(false)); link = g.link; if (link != null) sb.append(linkOpen(link, false)) }
+            mk?.pre?.get(k)?.let { sb.append(it) }
+            var j = k + 1
+            if (e.text[k] == NOTE_CHAR) { g.note?.let { sb.append(noteRun(it, t)) } }
+            else {
+                while (j < to && e.text[j] != NOTE_CHAR && f(j) == g && mk?.pre?.containsKey(j) != true && mk?.post?.containsKey(j - 1) != true) j++
+                sb.append("<${p.wq("r")}>").append(rpr(t, had, g, e.pf)).append(p.tOpen())
+                for (c in e.text.substring(k, j)) sb.append(p.charXml(c))
+                sb.append(p.tClose()).append("</${p.wq("r")}>")
+            }
+            mk?.post?.get(j - 1)?.let { sb.append(it) }
             k = j
         }
+        if (link != null) sb.append(linkClose(false))
         return sb.toString()
     }
 
     private fun newParaXml(e: EPara): String {
         val tpl = p.paras.getOrNull(e.tpl)
-        val tplPf = tpl?.direct ?: ParaFmt()
-        val pPr = Fmt.pprWith(p.copyRange(tpl?.pPr), tplPf, e.pf, w)
-        val ri = tpl?.let { if (it.firstRun >= 0) it.firstRun else if (it.anyRun >= 0) it.anyRun else null }
-        val (rRaw, rFmt) = if (ri != null) runRaw(ri) to runFmt(ri)
-        else (tpl?.markRPr?.let { p.copyRange(it) } ?: "") to (tpl?.markRPr?.let { Fmt.parseRPr(p.toks, it, w).first } ?: CharFmt.EMPTY)
+        val pPr = Fmt.pprWith(p.copyRange(tpl?.pPr), tpl?.direct ?: ParaFmt(), e.pf, w)
         val br = if (e.pageBreak && e.origin < 0) "<${p.wq("r")}><${p.wq("br")} ${Fmt.q(w, "type")}=\"page\"/></${p.wq("r")}>" else ""
-        return "<${p.wq("p")}>$pPr$br${runsXml(e.text, e.fmts, rRaw, rFmt)}</${p.wq("p")}>"
+        val mk = marksOf[e]
+        return "<${p.wq("p")}>$pPr${mk?.head ?: ""}$br${runsXml(e, 0, e.text.length, tplPara(tpl), false, mk)}${mk?.tail ?: ""}</${p.wq("p")}>"
     }
 
+    // ---- tautan
+
+    private val nsR = p.toks.firstOrNull { it.kind == XTok.START }?.let { Regex("xmlns:([A-Za-z0-9_.-]+)\\s*=\\s*[\"']" + Regex.escape(AnnoXml.NS_R) + "[\"']").find(it.raw)?.groupValues?.get(1) }
+
+    /** Pembuka tautan; [field] = bentuk field, untuk teks di dalam perubahan yang dilacak (di sana w:hyperlink tidak sah). */
+    private fun linkOpen(url: String, field: Boolean): String {
+        val r = p.wq("r")
+        return when {
+            field -> "<$r><${p.wq("fldChar")} ${Fmt.q(w, "fldCharType")}=\"begin\"/></$r><$r><${p.wq("instrText")} xml:space=\"preserve\">${XmlLite.esc(DocLinks.toField(url))}</${p.wq("instrText")}></$r>" +
+                "<$r><${p.wq("fldChar")} ${Fmt.q(w, "fldCharType")}=\"separate\"/></$r>"
+            url.startsWith("#") -> "<${p.wq("hyperlink")} ${Fmt.q(w, "anchor")}=\"${XmlLite.esc(url.drop(1))}\" ${Fmt.q(w, "history")}=\"1\">"
+            else -> "<${p.wq("hyperlink")}${if (nsR == null) " xmlns:r=\"${AnnoXml.NS_R}\"" else ""} ${nsR ?: "r"}:id=\"${parts.linkId(url)}\" ${Fmt.q(w, "history")}=\"1\">"
+        }
+    }
+    private fun linkClose(field: Boolean) = if (field) "<${p.wq("r")}><${p.wq("fldChar")} ${Fmt.q(w, "fldCharType")}=\"end\"/></${p.wq("r")}>" else "</${p.wq("hyperlink")}>"
+
+    /** Hapus elemen tanpa isi yang dibuka di token [i] (`<a/>` atau `<a></a>`). */
+    private fun dropElem(i: Int) {
+        p.del[i] = true
+        if (p.toks[i].kind != XTok.START) return
+        var k = i + 1
+        while (k < p.toks.size) { p.del[k] = true; if (p.toks[k].kind == XTok.END && p.toks[k].name == p.toks[i].name) break; k++ }
+    }
+
+    /** Buang run [ri] bila isinya tinggal rPr. */
+    private fun tidyRun(ri: Int) {
+        val r = p.runs.getOrNull(ri) ?: return
+        for (k in r.start + 1 until r.end) if (!p.del[k] && r.rPr?.contains(k) != true && !(p.toks[k].kind == XTok.TEXT && p.toks[k].raw.isBlank())) return
+        p.delRange(r.start..r.end)
+    }
+
+    /** Run terdalam yang memuat token [tok]; -1 = di luar run. */
+    private fun runOf(tok: Int): Int {
+        var lo = 0; var hi = p.runs.lastIndex; var best = -1
+        while (lo <= hi) { val m = (lo + hi) ushr 1; if (p.runs[m].start <= tok) { best = m; lo = m + 1 } else hi = m - 1 }
+        while (best >= 0 && p.runs[best].end < tok) best--
+        return best
+    }
+
+    /** Terapkan keputusan untuk pembungkus [h]: tujuan baru, atau dibongkar (isinya tetap). */
+    private fun settle(h: LinkAt) {
+        if (h.gone) {
+            if (h.kind == LinkAt.FIELD) {
+                val runs = LinkedHashSet<Int>()
+                for (i in listOf(h.start, h.sep, h.end)) { runs.add(runOf(i)); dropElem(i) }
+                for (i in h.instr) { runs.add(runOf(i)); for (k in i - 1..i + 1) p.del[k] = true }
+                runs.forEach(::tidyRun)
+            } else { p.del[h.start] = true; p.del[h.end] = true }
+            return
+        }
+        val url = h.now
+        if (url == null || url == h.url) return
+        val t = p.toks[h.start]
+        when (h.kind) {
+            LinkAt.FIELD -> h.instr.forEachIndexed { k, i -> p.toks[i].raw = if (k == 0) XmlLite.esc(DocLinks.toField(url)) else "" }
+            LinkAt.SIMPLE -> t.raw = XmlLite.tag(t.name, XmlLite.attrs(t.raw).also { it[Fmt.q(w, "instr")] = XmlLite.esc(DocLinks.toField(url)) }, false)
+            else -> {
+                val a = XmlLite.attrs(t.raw)
+                val rk = a.keys.firstOrNull { it != Fmt.q(w, "id") && XmlLite.local(it) == "id" } ?: "${nsR ?: "r"}:id"
+                a.remove(rk); a.remove(Fmt.q(w, "anchor")); a.remove(Fmt.q(w, "docLocation"))
+                // keterangan melayang yang memuat alamat lama akan menyesatkan
+                val tip = a[Fmt.q(w, "tooltip")]?.let { XmlLite.decode(it) }
+                if (tip != null && h.url != null && tip.contains(h.url)) a.remove(Fmt.q(w, "tooltip"))
+                val n = LinkedHashMap<String, String>()
+                if (url.startsWith("#")) n[Fmt.q(w, "anchor")] = XmlLite.esc(url.drop(1))
+                else { if (nsR == null && "xmlns:r" !in a) n["xmlns:r"] = AnnoXml.NS_R; n[rk] = parts.linkId(url) }
+                n.putAll(a)
+                t.raw = XmlLite.tag(t.name, n, false)
+            }
+        }
+    }
+
+    /** Field yang sebagian tandanya terhapus bersama paragrafnya (mis. baris pertama daftar isi): sisanya ikut dibuang, hasilnya tetap teks. */
+    private fun mendFields() {
+        for (f in p.fields) {
+            val a = f.ends.filter { it >= 0 }
+            if (a.none { p.del[it] } || a.all { p.del[it] }) continue
+            val runs = LinkedHashSet<Int>()
+            for (i in a) if (!p.del[i]) { runs.add(runOf(i)); dropElem(i) }
+            for (i in f.instr) if (!p.del[i]) { runs.add(runOf(i)); for (k in i - 1..i + 1) p.del[k] = true }
+            runs.forEach(::tidyRun)
+        }
+    }
+
+    /** Paragraf yang harus ditulis ulang karena tautan lintas paragrafnya dibongkar. */
+    private val relink = HashSet<Int>()
+
+    /** Tautan (field) yang membentang beberapa paragraf diputuskan bersama, sebelum paragrafnya disunting satu per satu. */
+    private fun planWideLinks() {
+        val wide = p.links.filter { it.paras.size > 1 }
+        if (wide.isEmpty()) return
+        val model = HashMap<Int, EPara>()
+        for (e in doc.allParas()) if (e.origin >= 0) model[e.origin] = e
+        for (h in wide) {
+            val want = HashSet<String?>()
+            if (p.del[h.start] || p.del[h.sep] || p.del[h.end]) want.addAll(listOf(null, "")) // sebagian field ikut terhapus: dibungkus ulang
+            for (id in h.paras) {
+                val e = model[id] ?: continue
+                val map = alignOf(p.paras[id], e).oldToNew
+                for (s in p.paras[id].segs) if (s.link === h) for (k in s.from until s.to) if (map[k] >= 0) want.add(e.fmts[map[k]].link)
+            }
+            val u = want.singleOrNull()
+            if (want.size == 1 && u == h.url) continue
+            if (u != null) h.now = u else { h.gone = true; h.now = null; relink.addAll(h.paras) }
+            settle(h)
+        }
+    }
+
+    // ---- penyelarasan teks lama -> baru
+
+    private val aligned = java.util.IdentityHashMap<EPara, TextDiff.Result>()
+
+    private fun alignOf(pi: PInfo, e: EPara): TextDiff.Result = aligned.getOrPut(e) { align(pi.text.toString(), pi.notes, e.text, e.fmts) }
+
+    /** [TextDiff.align] yang membedakan nomor catatan satu dengan lainnya (semuanya huruf yang sama di dalam teks). */
+    private fun align(ot: String, on: List<Pair<Int, NoteRef>>, nt: String, nf: Array<CharFmt>): TextDiff.Result {
+        if (on.isEmpty() && nt.indexOf(NOTE_CHAR) < 0) return TextDiff.align(ot, nt)
+        val ids = HashMap<NoteRef, Char>()
+        fun key(r: NoteRef) = ids.getOrPut(r) { (0xE000 + ids.size % 0x1900).toChar() }
+        val a = ot.toCharArray(); val an = arrayOfNulls<NoteRef>(a.size)
+        for ((k, r) in on) { a[k] = key(r); an[k] = r }
+        val b = nt.toCharArray()
+        for (j in b.indices) nf.getOrNull(j)?.note?.let { b[j] = key(it) }
+        val r = TextDiff.align(String(a), String(b))
+        // huruf biasa yang kebetulan sama dengan kunci: pasangannya dilepas (dihapus + disisipkan)
+        var ok = true
+        for (k in a.indices) { val j = r.oldToNew[k]; if (j >= 0 && nf.getOrNull(j)?.note != an[k]) { r.oldToNew[k] = -1; ok = false } }
+        if (ok) return r
+        val taken = BooleanArray(b.size); val ins = ArrayList<TextDiff.Ins>()
+        for (j in r.oldToNew) if (j >= 0) taken[j] = true
+        var at = 0; var j = 0
+        for (k in 0..a.size) {
+            val stop = if (k == a.size) b.size else r.oldToNew[k]
+            if (stop < 0) continue
+            if (j < stop) ins.add(TextDiff.Ins(at, j, stop))
+            j = stop + 1; at = k + 1
+        }
+        return TextDiff.Result(r.oldToNew, ins)
+    }
+
+    // ---- komentar & penanda
+
+    /** Buang penanda komentar [ids] dari isi dokumen. */
+    private fun dropComments(ids: Set<Int>) {
+        if (ids.isEmpty()) return
+        for (i in p.toks.indices) {
+            val t = p.toks[i]
+            if (p.del[i] || t.kind == XTok.TEXT || t.kind == XTok.END || !t.name.contains("comment")) continue
+            val l = XmlLite.local(t.name)
+            if (l != "commentRangeStart" && l != "commentRangeEnd" && l != "commentReference" || XmlLite.attr(t.raw, Fmt.q(w, "id"))?.toIntOrNull() !in ids) continue
+            dropElem(i)
+            if (l == "commentReference") tidyRun(runOf(i))
+        }
+    }
+
+    private fun startXml(ids: List<Int>) = ids.joinToString("") { "<${p.wq("commentRangeStart")} ${Fmt.q(w, "id")}=\"$it\"/>" }
+    private fun endXml(ids: List<Int>, range: Boolean = true): String {
+        val st = doc.styles.builtin("annotation reference").also { usedStyles.add(it) }
+        val r = p.wq("r")
+        return ids.joinToString("") { id ->
+            (if (range) "<${p.wq("commentRangeEnd")} ${Fmt.q(w, "id")}=\"$id\"/>" else "") +
+                "<$r><${p.wq("rPr")}><${p.wq("rStyle")} ${Fmt.q(w, "val")}=\"${XmlLite.esc(st)}\"/></${p.wq("rPr")}><${p.wq("commentReference")} ${Fmt.q(w, "id")}=\"$id\"/></$r>"
+        }
+    }
+
+    /**
+     * Penanda komentar. Yang asli dibiarkan selama masih mengapit huruf yang sama; selain itu (ujungnya terhapus,
+     * paragrafnya digabung, teks ditambah tepat di tepinya) penanda satu percakapan ditulis ulang di tempat barunya.
+     */
+    private fun planComments() {
+        val live = doc.liveComments()
+        dropComments(doc.fileComments - live.mapTo(HashSet()) { it.id })
+        if (live.isEmpty()) return
+        class Cov(val fp: Int, val fj: Int) { var lp = fp; var lj = fj }
+        val ps = doc.allParas()
+        val cov = HashMap<Int, Cov>()
+        val point = HashMap<Int, EPara>()
+        for ((x, e) in ps.withIndex()) {
+            e.points.forEach { point.putIfAbsent(it, e) }
+            if (e.anno().cms.isEmpty()) continue
+            for (j in e.fmts.indices) e.fmts[j].cm?.forEach { id -> cov.getOrPut(id) { Cov(x, j) }.let { it.lp = x; it.lj = j } }
+        }
+        val back = java.util.IdentityHashMap<EPara, IntArray>()
+        /** Token huruf asli di posisi [j]; -1 = huruf baru. */
+        fun tok(e: EPara, j: Int): Int {
+            val pi = p.paras.getOrNull(e.origin) ?: return -1
+            val k = back.getOrPut(e) { IntArray(e.text.length) { -1 }.also { b -> alignOf(pi, e).oldToNew.forEachIndexed { k, n -> if (n >= 0) b[n] = k } } }[j]
+            return if (k < 0) -1 else pi.atoms[k].tok
+        }
+        val redo = HashSet<Int>()
+        val write = ArrayList<() -> Unit>()
+        for (root in live) if (root.parent < 0) {
+            val kids = live.filter { it.parent == root.id }.map { it.id }
+            val all = listOf(root.id) + kids
+            val m = p.cmAt[root.id]
+            val c = cov[root.id]
+            val here = point[root.id]
+            var ok = m != null && m.ref >= 0 && !p.del[m.ref]
+            if (c != null) {
+                if (ok) {
+                    var bx = c.fp; var bj = c.fj - 1
+                    while (bj < 0 && bx > 0) { bx--; bj = ps[bx].text.length - 1 }
+                    var ax = c.lp; var aj = c.lj + 1
+                    while (ax < ps.size && aj >= ps[ax].text.length) { ax++; aj = 0 }
+                    ok = m!!.start >= 0 && m.end >= 0 && !p.del[m.start] && !p.del[m.end] && tok(ps[c.fp], c.fj) > m.start && tok(ps[c.lp], c.lj).let { it >= 0 && it < m.end } &&
+                        (bj < 0 || tok(ps[bx], bj).let { it >= 0 && it < m.start }) && (ax >= ps.size || tok(ps[ax], aj) > m.end)
+                }
+                if (!ok) { redo.addAll(all); write.add { marks(ps[c.fp]).pre.getOrPut(c.fj) { StringBuilder() }.append(startXml(all)); marks(ps[c.lp]).post.getOrPut(c.lj) { StringBuilder() }.append(endXml(all)) } }
+            } else if (here != null) {
+                ok = ok && m!!.para == here.origin
+                if (!ok) { redo.addAll(all); write.add { marks(here).tail.append(startXml(all)).append(endXml(all)) } }
+            }
+            // balasan baru menempel di penanda percakapannya yang tetap ada
+            if (ok) {
+                val add = kids.filter { p.cmAt[it]?.ref.let { r -> r == null || r < 0 } }
+                if (add.isEmpty()) continue
+                var last = m!!.run
+                for (id in kids) p.cmAt[id]?.run?.let { if (it >= 0 && (last < 0 || p.runs[it].end > p.runs[last].end)) last = it }
+                val range = m.start >= 0 && m.end >= 0
+                if (range) p.after(m.start).append(startXml(add))
+                if (last >= 0) p.after(p.runs[last].end).append(endXml(add, range))
+            }
+        }
+        dropComments(redo)
+        write.forEach { it() }
+    }
+
+    /** Penanda tujuan tautan yang belum ada di berkas (dibuat pengguna, atau pindah karena paragrafnya digabung). */
+    private fun planPlaces() {
+        val done = HashSet<String>()
+        for (e in doc.allParas()) for (n in e.marks) {
+            val t = p.markTok[n]
+            if (t != null && !p.del[t] || !done.add(n)) continue
+            // sisa penutup penanda lama yang pembukanya ikut terhapus
+            if (t != null) XmlLite.attr(p.toks[t].raw, Fmt.q(w, "id"))?.let { old ->
+                for (i in t until p.toks.size) if (!p.del[i] && XmlLite.local(p.toks[i].name) == "bookmarkEnd" && p.toks[i].kind != XTok.END && XmlLite.attr(p.toks[i].raw, Fmt.q(w, "id")) == old) { dropElem(i); break }
+            }
+            val id = ++p.markId
+            marks(e).head.append("<${p.wq("bookmarkStart")} ${Fmt.q(w, "id")}=\"$id\" ${Fmt.q(w, "name")}=\"${XmlLite.esc(n)}\"/>")
+            marks(e).tail.append("<${p.wq("bookmarkEnd")} ${Fmt.q(w, "id")}=\"$id\"/>")
+        }
+    }
+
+    // ---- sunting paragraf asli
+
+    /** XML tepat sebelum token [i], juga bila token itu sudah dihapus. */
+    private fun put(i: Int, xml: CharSequence) { if (p.del[i]) p.repl[i] = (p.repl[i] ?: "") + xml else p.before(i).append(xml) }
+
     private fun editPara(pi: PInfo, e: EPara) {
-        val origText = pi.text.toString()
-        val origFmts = Array(pi.atoms.size) { p.runs[pi.atoms[it].run].merged }
+        val mk = marksOf[e]
+        val origFmts = p.fmtsOf(pi)
         val pfChanged = e.pf != pi.direct
-        val textChanged = origText != e.text || !origFmts.contentEquals(e.fmts)
-        if (!pfChanged && !textChanged) return
+        val textChanged = !pi.text.contentEquals(e.text) || !origFmts.contentEquals(e.fmts) || pi.id in relink
+        if (!pfChanged && !textChanged && mk == null) return
 
         if (pi.emptyTag) {
             val t = p.toks[pi.start]
-            val pPr = Fmt.pprWith("", ParaFmt(), e.pf, w)
-            t.raw = t.raw.removeSuffix("/>").trimEnd() + ">" + pPr + runsXml(e.text, e.fmts, "", CharFmt.EMPTY) + "</${t.name}>"
+            t.raw = t.raw.removeSuffix("/>").trimEnd() + ">" + Fmt.pprWith("", ParaFmt(), e.pf, w) + (mk?.head ?: "") +
+                runsXml(e, 0, e.text.length, Tpl("", null, CharFmt.EMPTY), false, mk) + (mk?.tail ?: "") + "</${t.name}>"
             return
         }
         if (pfChanged) {
@@ -1974,61 +2747,208 @@ internal class Patcher(private val p: Parsed, private val doc: DocxDocument, pri
             val r = pi.pPr
             if (r != null) p.replRange(r, newPPr) else if (newPPr.isNotEmpty()) p.after(pi.start).append(newPPr)
         }
-        if (!textChanged) return
+        if (textChanged || mk != null && (mk.pre.isNotEmpty() || mk.post.isNotEmpty())) {
+            if (pi.atoms.isNotEmpty()) editText(pi, e, origFmts, mk)
+            else if (e.text.isNotEmpty()) p.before(pi.end).append(runsXml(e, 0, e.text.length, tplPara(pi), false, mk))
+        }
+        if (mk != null) {
+            if (mk.head.isNotEmpty()) put((pi.pPr?.last ?: pi.start) + 1, mk.head)
+            if (mk.tail.isNotEmpty()) p.before(pi.end).append(mk.tail)
+        }
+    }
 
-        if (pi.atoms.isEmpty()) {
-            if (e.text.isEmpty()) return
-            val ri = if (pi.anyRun >= 0) pi.anyRun else null
-            val (raw, f) = if (ri != null) runRaw(ri) to runFmt(ri)
-            else (pi.markRPr?.let { p.copyRange(it) } ?: "") to (pi.markRPr?.let { Fmt.parseRPr(p.toks, it, w).first } ?: CharFmt.EMPTY)
-            p.before(pi.end).append(runsXml(e.text, e.fmts, raw, f))
-            return
+    private fun editText(pi: PInfo, e: EPara, of: Array<CharFmt>, mk: Marks?) {
+        val d = alignOf(pi, e)
+        val n = pi.atoms.size; val m = e.text.length
+        fun f(j: Int) = e.fmts.getOrElse(j) { CharFmt.EMPTY }
+
+        // 1. Pembungkus tautan asli: tetap, ganti tujuan, atau dibongkar
+        val lk = arrayOfNulls<LinkAt>(n)
+        for (s in pi.segs) if (s.link != null) for (k in s.from until s.to) lk[k] = s.link
+        for (h in pi.segs.mapNotNullTo(LinkedHashSet()) { it.link }) {
+            if (h.paras.size > 1) continue
+            // tautan rusak (alamatnya tidak ada di berkas): dibuka hanya bila tautan baru dibuat di paragraf ini
+            if (h.url == null) { if (e.fmts.any { it.link != null }) { h.gone = true; settle(h) }; continue }
+            val from = lk.indexOf(h); val to = lk.lastIndexOf(h) + 1
+            val want = HashSet<String?>()
+            for (k in from until to) d.oldToNew[k].let { if (it >= 0) want.add(f(it).link) }
+            for (x in d.inserts) if (x.at in from + 1 until to) for (j in x.from until x.to) want.add(f(j).link)
+            // seluruh teksnya diganti: penggantinya di tepi tetap di dalam tautan bila memang bertujuan sama
+            if (want.isEmpty()) want.add(if (d.inserts.any { x -> (x.at == from || x.at == to) && (x.from until x.to).any { h.url != null && f(it).link == h.url } }) h.url else null)
+            val u = want.singleOrNull()
+            if (want.size == 1 && u == h.url) continue
+            h.now = u; h.gone = u == null
+            settle(h)
+        }
+        fun wrap(k: Int): LinkAt? = lk.getOrNull(k)?.takeIf { !it.gone && it.now != null }
+
+        // 2. Tempat tiap sisipan: di run huruf sebelah kiri/kanannya, atau di luar pembungkus tautan yang berbeda tujuan
+        val host = IntArray(m) { -1 }
+        for (k in 0 until n) d.oldToNew[k].let { if (it >= 0) host[it] = k }
+        val left = HashMap<Int, ArrayList<IntRange>>(); val right = HashMap<Int, ArrayList<IntRange>>()
+        fun at(from: Int, to: Int, k: Int, after: Boolean) {
+            if (from >= to) return
+            (if (after) right else left).getOrPut(k) { ArrayList() }.add(from until to)
+            for (j in from until to) host[j] = k
+        }
+        for (x in d.inserts) {
+            val l = x.at - 1; val r = x.at
+            val wl = wrap(l); val wr = wrap(r)
+            if (wl === wr) {
+                when {
+                    l >= 0 && d.oldToNew[l] < 0 -> at(x.from, x.to, l, true)
+                    r < n && d.oldToNew[r] < 0 -> at(x.from, x.to, r, false)
+                    l >= 0 -> at(x.from, x.to, l, true)
+                    else -> at(x.from, x.to, 0, false)
+                }
+                continue
+            }
+            var a = x.from; var b = x.to
+            if (wl != null) while (a < b && f(a).link == wl.now) a++
+            if (wr != null) while (b > a && f(b - 1).link == wr.now) b--
+            at(x.from, a, l, true)
+            if (a < b) when {
+                wl == null && l >= 0 -> at(a, b, l, true)
+                wr == null && r < n -> at(a, b, r, false)
+                else -> {
+                    val near = if (wl != null) l else r
+                    val xml = runsXml(e, a, b, tplRun(pi.atoms[near].run), true, mk)
+                    val h = (wl ?: wr)!!
+                    if (wl != null) p.after(if (h.kind == LinkAt.FIELD) p.runs[runOf(h.end)].end else h.end).append(xml)
+                    else p.before(if (h.kind == LinkAt.FIELD) p.runs[runOf(h.start)].start else h.start).append(xml)
+                }
+            }
+            at(b, x.to, r, false)
         }
 
-        val d = TextDiff.align(origText, e.text)
-        val n = origText.length
-        // Hapus
-        for (k in 0 until n) if (d.oldToNew[k] < 0) {
+        // 3. Tautan baru membungkus run-run bersaudara yang berurutan
+        val pre = arrayOfNulls<String>(m); val post = arrayOfNulls<String>(m)
+        fun run(j: Int) = pi.atoms[host[j]].run
+        var j = 0
+        while (j < m) {
+            val u = f(j).link
+            if (u == null || host[j] < 0 || wrap(host[j]) != null) { j++; continue }
+            val par = parentOf(run(j))
+            var x = j + 1
+            while (x < m && f(x).link == u && host[x] >= 0 && wrap(host[x]) == null && (run(x) == run(x - 1) || parentOf(run(x)) == par && joined(run(x - 1), run(x)))) x++
+            when (XmlLite.local(p.toks.getOrNull(par)?.name.orEmpty())) {
+                "p", "sdtContent", "smartTag", "customXml", "fldSimple", "dir", "bdo" -> { pre[j] = linkOpen(u, false); post[x - 1] = linkClose(false) }
+                "ins", "moveTo" -> { pre[j] = linkOpen(u, true); post[x - 1] = linkClose(true) }
+            }
+            j = x
+        }
+        if (mk != null) for (k in 0 until m) if (host[k] >= 0) {
+            mk.pre[k]?.let { pre[k] = it.toString() + (pre[k] ?: "") }
+            mk.post[k]?.let { post[k] = (post[k] ?: "") + it }
+        }
+
+        // Penanda di awal/akhir run ditulis di luar run-nya, bukan memecahnya
+        if (pre.any { it != null } || post.any { it != null }) {
+            val first = LinkedHashMap<Int, Int>(); val last = LinkedHashMap<Int, Int>()
+            fun seen(x: Int) { val r = run(x); first.putIfAbsent(r, x); last[r] = x }
+            for (k in 0 until n) { left[k]?.forEach { it.forEach(::seen) }; d.oldToNew[k].let { if (it >= 0) seen(it) }; right[k]?.forEach { it.forEach(::seen) } }
+            val all = HashSet<Int>(); val live = HashSet<Int>()
+            pi.atoms.forEachIndexed { k, a -> all.add(a.tok); if (d.oldToNew[k] >= 0) live.add(a.tok) }
+            for ((r, x) in first) if (pre[x] != null && bare(r, p.runs[r].start + 1, pi.atoms[host[x]].tok, all, live)) { p.before(p.runs[r].start).append(pre[x]); pre[x] = null }
+            for ((r, x) in last) if (post[x] != null && bare(r, pi.atoms[host[x]].tok + 1, p.runs[r].end, all, live)) { p.after(p.runs[r].end).append(post[x]); post[x] = null }
+        }
+
+        // 4. Tulis
+        fun insert(r: IntRange, k: Int, after: Boolean) {
             val a = pi.atoms[k]
-            if (a.off >= 0) p.tDel.getOrPut(a.tok) { BooleanArray(XmlLite.decode(p.toks[a.tok].raw).length) }[a.off] = true
-            else p.blank.add(a.tok)
+            val t = tplRun(a.run); val had = of[k].link != null
+            val seq = ArrayList<Parsed.Em>(r.last - r.first + 3)
+            for (x in r) {
+                pre[x]?.let { seq.add(Parsed.Em(' ', null, it)) }
+                if (e.text[x] == NOTE_CHAR) f(x).note?.let { seq.add(Parsed.Em(' ', null, noteRun(it, t))) }
+                else seq.add(Parsed.Em(e.text[x], rpr(t, had, f(x), e.pf).takeIf { it != t.raw }))
+                post[x]?.let { seq.add(Parsed.Em(' ', null, it)) }
+            }
+            if (a.off >= 0) p.tIns.getOrPut(a.tok) { HashMap() }.getOrPut(if (after) a.off + 1 else a.off) { ArrayList() }.addAll(seq)
+            else (if (after) p.after(a.tok) else p.before(a.tok)).append((p.tOpen() + p.emitInRun(seq, t.raw) + p.tClose()).replace(emptyT, ""))
         }
-        // Format karakter yang dipertahankan
         for (k in 0 until n) {
-            val j = d.oldToNew[k]
-            if (j < 0) continue
             val a = pi.atoms[k]
-            if (a.off < 0) continue
-            val want = e.fmts.getOrElse(j) { origFmts[k] }
-            if (want != origFmts[k]) {
-                p.tOvr.getOrPut(a.tok) { arrayOfNulls(XmlLite.decode(p.toks[a.tok].raw).length) }[a.off] =
-                    Fmt.rprWith(runRaw(a.run), origFmts[k], want, w)
-            }
-        }
-        // Sisipan
-        for (ins in d.inserts) {
-            val k = ins.at
-            val (ai, afterAtom) = when {
-                k > 0 && d.oldToNew[k - 1] < 0 -> (k - 1) to true
-                k < n && d.oldToNew[k] < 0 -> k to false
-                k > 0 -> (k - 1) to true
-                else -> 0 to false
-            }
-            val a = pi.atoms[ai]
-            val host = origFmts[ai]
-            val raw = runRaw(a.run)
-            val seq = (ins.from until ins.to).map { j ->
-                val f = e.fmts.getOrElse(j) { host }
-                e.text[j] to (if (f == host) null else Fmt.rprWith(raw, host, f, w))
-            }
-            if (a.off >= 0) {
-                val pos = if (afterAtom) a.off + 1 else a.off
-                p.tIns.getOrPut(a.tok) { HashMap() }.getOrPut(pos) { ArrayList() }.addAll(seq)
+            left[k]?.forEach { insert(it, k, false) }
+            val x = d.oldToNew[k]
+            if (x < 0) {
+                if (a.off >= 0) p.tDel.getOrPut(a.tok) { BooleanArray(XmlLite.decode(p.toks[a.tok].raw).length) }[a.off] = true else p.blank.add(a.tok)
             } else {
-                val xml = p.tOpen() + p.emitInRun(seq, raw) + p.tClose()
-                (if (afterAtom) p.after(a.tok) else p.before(a.tok)).append(xml)
+                val want = f(x)
+                if (a.off >= 0 && (!want.sameLook(of[k]) || (want.link == null) != (of[k].link == null))) {
+                    val t = tplRun(a.run)
+                    rpr(t, of[k].link != null, want, e.pf).takeIf { it != t.raw }?.let { p.tOvr.getOrPut(a.tok) { arrayOfNulls(XmlLite.decode(p.toks[a.tok].raw).length) }[a.off] = it }
+                }
+                if (a.off >= 0) { pre[x]?.let { p.tPre.getOrPut(a.tok) { HashMap() }[a.off] = it }; post[x]?.let { p.tPost.getOrPut(a.tok) { HashMap() }[a.off] = it } }
+                else { val raw = tplRun(a.run).raw; pre[x]?.let { p.before(a.tok).append(p.splitRun(it, raw)) }; post[x]?.let { p.after(a.tok).append(p.splitRun(it, raw)) } }
             }
+            right[k]?.forEach { insert(it, k, true) }
         }
+    }
+
+    private val linkOpens by lazy { HashMap<Int, LinkAt>().also { m -> p.links.forEach { if (it.kind != LinkAt.FIELD) m[it.start] = it } } }
+
+    /** Token pembuka induk run [ri], menembus pembungkus tautan yang dibongkar. */
+    private fun parentOf(ri: Int): Int {
+        var q = p.runs[ri].par
+        while (true) q = linkOpens[q]?.takeIf { it.gone }?.par ?: return q
+    }
+
+    /** Dua run bersaudara boleh dibungkus bersama: di antaranya tidak ada tautan atau awal/akhir field. */
+    private fun joined(a: Int, b: Int): Boolean {
+        for (i in p.runs[a].end + 1 until p.runs[b].start) if (!p.del[i]) when (XmlLite.local(p.toks[i].name)) { "hyperlink", "fldChar", "fldSimple" -> return false }
+        return true
+    }
+
+    /** Tidak ada isi yang ikut tertulis di token [from]..<[to] milik run [r]. [all]/[live]: token huruf semua / yang masih ada. */
+    private fun bare(r: Int, from: Int, to: Int, all: Set<Int>, live: Set<Int>): Boolean {
+        val rp = p.runs[r].rPr
+        for (i in from until to) {
+            if (p.del[i] || rp != null && i in rp || i in all && i !in live) continue
+            val t = p.toks[i]
+            if (t.kind == XTok.TEXT && t.raw.isBlank() && i !in live) continue
+            val l = XmlLite.local(t.name)
+            if (t.kind == XTok.TEXT || i in live || l != "t" && l != "lastRenderedPageBreak") return false
+        }
+        return true
+    }
+
+    // ---- isi komentar / catatan
+
+    /** Ganti isi satu komentar/catatan: paragraf, format, dan tautan yang tidak berubah tetap seperti aslinya. */
+    fun retext(item: AnnoXml.Item, text: String) {
+        val ps = item.paras
+        if (ps.isEmpty()) return
+        val old = item.text
+        val new = old.takeWhile { it == ' ' || it == '\t' || it == '\n' } + text
+        val fm = ArrayList<CharFmt>(old.length)
+        val sep = HashMap<Int, Int>()          // posisi pemisah paragraf → paragraf sesudahnya
+        ps.forEachIndexed { i, pi -> if (i > 0) { sep[fm.size] = i; fm.add(CharFmt.EMPTY) }; fm.addAll(p.fmtsOf(pi)) }
+        val back = IntArray(new.length) { -1 }
+        TextDiff.align(old, new).oldToNew.forEachIndexed { k, j -> if (j >= 0) back[j] = k }
+        val out = ArrayList<EPara>()
+        var origin = 0
+        val sb = StringBuilder(); val fs = ArrayList<CharFmt>()
+        fun close() {
+            val o = ps.getOrNull(origin)
+            out.add(EPara(o?.id ?: -1, sb.toString(), fs.toTypedArray(), (o ?: ps.first()).direct, o?.id ?: out.lastOrNull()?.tpl ?: ps.first().id))
+            sb.setLength(0); fs.clear()
+        }
+        for (j in new.indices) {
+            val k = back[j]
+            if (new[j] == '\n' && (k < 0 || k in sep)) { close(); origin = if (k < 0) -1 else sep[k]!!; continue }
+            sb.append(new[j])
+            fs.add(if (k >= 0) fm[k] else {
+                val a = back.getOrElse(j - 1) { -1 }.let { if (it >= 0 && it !in sep) fm[it] else fs.lastOrNull() }
+                val b = back.getOrElse(j + 1) { -1 }.let { if (it >= 0 && it !in sep) fm[it] else null }
+                (a ?: b ?: CharFmt.EMPTY).let { f -> if (f.link != null && b?.link != f.link) f.copy(link = null, color = null, u = null) else f }.let { if (it.note != null) it.look else it }
+            })
+        }
+        close()
+        val stay = out.mapTo(HashSet()) { it.origin }
+        for (pi in ps) if (pi.id !in stay) p.delRange(pi.start..pi.end)
+        flush(out, { e -> if (e.origin >= 0) p.paras[e.origin].let { it.start..it.end } else null }, ::newParaXml, item.at.last)
+        for (e in out) if (e.origin >= 0) editPara(p.paras[e.origin], e)
     }
 
     // ------------------------------- tabel -----------------------------------------------
