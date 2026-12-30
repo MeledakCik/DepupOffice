@@ -225,6 +225,31 @@ object OfficeView {
 
     private fun notFound() = WebResourceResponse("text/plain", "utf-8", 404, "Not Found", null, ByteArrayInputStream(ByteArray(0)))
 
+    /**
+     * Tunggu halaman di [wv] selesai ditata (tanda `data-ready` dari skrip halaman), paling lama [limitMs]. Memakai Handler
+     * sendiri: WebView yang tidak terpasang di layar (cetak dari editor) menahan `postDelayed`-nya sampai dipasang.
+     */
+    fun whenLaid(wv: WebView, limitMs: Long, done: (Boolean) -> Unit) {
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        var settled = false
+        fun end(ok: Boolean) { if (!settled) { settled = true; main.removeCallbacksAndMessages(null); done(ok) } }
+        val ask = object : Runnable {
+            override fun run() {
+                if (settled) return
+                try {
+                    wv.evaluateJavascript("(function(){var b=document.body;return b&&b.getAttribute('data-ready')=='1'&&b.getAttribute('data-pages')>0})()") { v ->
+                        if (v == "true") end(true) else if (!settled) main.postDelayed(this, 120)
+                    }
+                } catch (_: Throwable) { end(false) }
+            }
+        }
+        main.postDelayed(ask, 120)
+        main.postDelayed({ end(false) }, limitMs)
+    }
+
+    /** Alamat ketukan komentar/catatan dari skrip halaman (`send` di [DocxHtml]). */
+    private const val MARK_PATH = "/_m/"
+
     fun webView(ctx: Context, doc: RenderedDoc, onReady: (() -> Unit)? = null): WebView = load(newWebView(ctx, doc.kind), doc, onReady)
 
     /**
@@ -266,9 +291,10 @@ object OfficeView {
 
     /**
      * Tampilkan [doc] di [wv] (dari [newWebView] dengan jenis yang sama). [onCrash]: mesin tampilan WebView berhenti
-     * (dokumen ekstrem / memori habis) — tanpa penanganan ini Android ikut menutup SELURUH aplikasi.
+     * (dokumen ekstrem / memori habis) — tanpa penanganan ini Android ikut menutup SELURUH aplikasi. [onMark]: komentar
+     * ("c/5") atau nomor catatan ("n/f:3") di halaman Word diketuk, lihat [DocReadMarks].
      */
-    fun load(wv: WebView, doc: RenderedDoc, onReady: (() -> Unit)? = null, onCrash: (() -> Unit)? = null): WebView {
+    fun load(wv: WebView, doc: RenderedDoc, onReady: (() -> Unit)? = null, onMark: ((String) -> Unit)? = null, onCrash: (() -> Unit)? = null): WebView {
         val ctx = wv.context
         val images = ImageCache(if (Perf.low) 12 shl 20 else 28 shl 20)
         wv.webViewClient = object : WebViewClient() {
@@ -308,6 +334,7 @@ object OfficeView {
             override fun onPageFinished(view: WebView, url: String?) {
                 markSelection(view)
                 (view as? GlassWebView)?.pushInsets()
+                if (onMark != null) view.evaluateJavascript("window.__taps=1", null)
                 if (readyFired || onReady == null) return
                 readyFired = true
                 // Beri waktu skrip pemenggalan halaman & font selesai sebelum dicetak.
@@ -316,7 +343,10 @@ object OfficeView {
 
             override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
                 val u = req.url
-                if (u.host == "doc.local") return true
+                if (u.host == "doc.local") {
+                    u.path?.takeIf { it.startsWith(MARK_PATH) }?.let { onMark?.invoke(it.removePrefix(MARK_PATH)) }
+                    return true
+                }
                 // tautan di dokumen dibuka di aplikasi lain (browser / email), bukan di dalam pembaca
                 if (u.scheme == "http" || u.scheme == "https" || u.scheme == "mailto" || u.scheme == "tel") {
                     try { ctx.startActivity(Intent(Intent.ACTION_VIEW, u).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {}

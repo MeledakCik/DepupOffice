@@ -709,6 +709,10 @@ class ViewerActivity : AppCompatActivity() {
                 fun locked(t: String): CharSequence = if (secure) withIcon(t, R.drawable.ic_lock, C.MUTED, 15) else t
                 pm.menu.add(0, 1, 0, locked("Bagikan"))
                 pm.menu.add(0, 2, 1, locked("Cetak Dokumen"))
+                reads?.let { r ->
+                    if (r.talks.isNotEmpty()) pm.menu.add(0, 14, 2, "Komentar (${r.talks.size})")
+                    if (r.noteCount > 0) pm.menu.add(0, 15, 2, "Catatan Kaki dan Akhir (${r.noteCount})")
+                }
                 if (isPdfLoaded) pm.menu.add(0, 8, 2, "Bacakan Suara (Voice Reader)")
                 if (isPdfLoaded) pm.menu.add(0, 13, 3, locked("Isi Formulir"))
                 if (isPdfLoaded) pm.menu.add(0, 3, 3, locked("Tanda Tangan & Edit PDF"))
@@ -727,6 +731,8 @@ class ViewerActivity : AppCompatActivity() {
                             1 -> requirePassword("Bagikan Dokumen") { try { Files.share(this@ViewerActivity, shareTarget(uri), mime, false) } catch (_: Exception) { toast("Tidak bisa dibagikan") } }
                             2 -> requirePassword("Cetak Dokumen") { if (office) officeWeb?.let { officePrint(it, name) } else printPdfUri(uri, name) }
                             8 -> startVoiceReaderForPdf(uri, name)
+                            14 -> reads?.list()
+                            15 -> reads?.notes()
                             13 -> requirePassword("Isi Formulir") { fillForm(rawUri, uri) }
                             3 -> requirePassword("Tanda Tangan & Edit PDF") { showPdfEditDialog(uri, name) }
                             4 -> showRenameDialog(rawUri, uri, name)
@@ -984,6 +990,8 @@ class ViewerActivity : AppCompatActivity() {
     private var officeWeb: android.webkit.WebView? = null
     /** Dokumen Office yang tampil — memegang berkas zip terbuka untuk gambar; ditutup di [onDestroy]. */
     private var officeDoc: RenderedDoc? = null
+    /** Komentar & catatan kaki dokumen Word yang tampil; null = tidak ada. */
+    private var reads: DocReadMarks? = null
     /** WebView yang disiapkan selagi dokumen diurai (lihat [renderOffice]). */
     private var preWeb: android.webkit.WebView? = null
 
@@ -1035,7 +1043,7 @@ class ViewerActivity : AppCompatActivity() {
                     val wv = try {
                         Result.success(OfficeView.load(ready ?: OfficeView.newWebView(this, doc.kind), doc, if (!auto) null else {
                             { if (!isFinishing && !isDestroyed) officeWeb?.let { officeSavePdf(it, name) } }
-                        }, onCrash = {
+                        }, onMark = { p -> if (!isFinishing && !isDestroyed) reads?.open(p) }, onCrash = {
                             officeWeb = null
                             if (!isFinishing && !isDestroyed) officeError(holder, uri, name, mime, stage, "Tampilan dokumen terhenti",
                                 IllegalStateException("Dokumen terlalu berat/rumit untuk mesin tampilan perangkat ini"))
@@ -1043,6 +1051,12 @@ class ViewerActivity : AppCompatActivity() {
                     } catch (e: Throwable) { Result.failure(e) }
                     wv.onSuccess {
                         officeWeb = it
+                        reads = doc.marks?.let { m ->
+                            // membalas & menyunting dikerjakan editor, langsung di percakapan yang sedang dibaca
+                            DocReadMarks(this, it, m, selectable = !secure, reply = if (secure) null else { id ->
+                                startActivity(android.content.Intent(this, DocEditorActivity::class.java).putExtra(DocEditorActivity.EXTRA_URI, uri.toString()).putExtra(DocEditorActivity.EXTRA_COMMENT, id)); finish()
+                            })
+                        }
                         it.overScrollMode = View.OVER_SCROLL_NEVER
                         if (secure) { lockWeb(it); AiShield.apply(it) }
                         // WebView dipasang DI BAWAH layar memuat: pemenggalan halaman (dokumen tebal bisa beberapa
@@ -1849,7 +1863,7 @@ class ViewerActivity : AppCompatActivity() {
         Perf.removeTrim(trimHook)
         if (::rv.isInitialized) rv.removeCallbacks(showFloats)
         try { officeWeb?.destroy() } catch (_: Exception) {}
-        officeWeb = null
+        officeWeb = null; reads = null
         officeDoc?.close(); officeDoc = null
         try { preWeb?.destroy() } catch (_: Exception) {}
         preWeb = null
