@@ -1564,11 +1564,21 @@ class ZoomFrame(ctx: Context) : android.widget.FrameLayout(ctx) {
         val nz = z.coerceIn(minZoom, maxZoom)
         if (Math.abs(nz - zoom) < 1e-4f) return
         val c = getChildAt(0) ?: return
-        val fxAbs = (hScroll?.scrollX ?: 0) + fx; val fyAbs = (vScroll?.scrollY ?: 0) + fy
-        anchor = floatArrayOf((fxAbs - c.left) / zoom, (fyAbs - c.top) / zoom, fx, fy)
+        // titik di layar gulir → titik di wadah ini: bilah atas menambah jarak di awal isi gulir. Tanpa ini halaman
+        // melompat setinggi bilah itu setiap kali diperbesar.
+        val px = fx - edgeIn(hScroll, true); val py = fy - edgeIn(vScroll, false)
+        val fxAbs = (hScroll?.scrollX ?: 0) + px; val fyAbs = (vScroll?.scrollY ?: 0) + py
+        anchor = floatArrayOf((fxAbs - c.left) / zoom, (fyAbs - c.top) / zoom, px, py)
         zoom = nz
         requestLayout(); invalidate()
         onZoom?.invoke(zoom)
+    }
+
+    /** Jarak tepi wadah ini dari awal isi layar gulir [s]. */
+    private fun edgeIn(s: View?, across: Boolean): Int {
+        var n = 0; var v: View = this
+        while (v !== s) { n += if (across) v.left else v.top; v = v.parent as? View ?: return 0 }
+        return n
     }
 
     /**
