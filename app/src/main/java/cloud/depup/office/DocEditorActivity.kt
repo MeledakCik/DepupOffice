@@ -67,6 +67,7 @@ class DocEditorActivity : AppCompatActivity() {
     companion object {
         /** Ukuran cepat gambar: bagian dari lebar area tulis. */
         private val PIC_SIZES = listOf("Ukuran kecil (30%)" to 0.3f, "Ukuran sedang (50%)" to 0.5f, "Ukuran besar (75%)" to 0.75f, "Selebar halaman (100%)" to 1f)
+        private const val TAB_KOP = 5
         /** Jumlah baris tabel per potongan pembangunan bertahap. */
         private const val TABLE_CHUNK = 8
         /** Anggaran membangun tampilan maks. per frame (ms) di 60 Hz — sisa frame untuk ukur/gambar & masukan pengguna. */
@@ -118,14 +119,45 @@ class DocEditorActivity : AppCompatActivity() {
     }
 
     class Pending(val editor: ParaEdit, val pos: Int, val fmt: CharFmt)
-    private class Owner(val list: MutableList<EBlock>, val box: LinearLayout, val cell: ECell?, val row: ERow?, val table: ETable?,
+    internal class Owner(val list: MutableList<EBlock>, val box: LinearLayout, val cell: ECell?, val row: ERow?, val table: ETable?,
         /** Lebar isi sel (px); 0 = selebar area tulis halaman. */
         val cellW: Int = 0)
-    private class Snap(val body: List<EBlock>, val page: PageSetup?, val focusIdx: Int, val focusPos: Int, val comments: List<DocComment>, val notes: Map<NoteRef, DocNote>)
-    private class ParaRow(val root: LinearLayout, val label: TextView, val editor: ParaEdit, val images: LinearLayout)
+    internal class Snap(val body: List<EBlock>, val page: PageSetup?, val focusIdx: Int, val focusPos: Int, val comments: List<DocComment>, val notes: Map<NoteRef, DocNote>,
+        /** Kop & kaki halaman; null = titik urungkan di dalam penyuntingan kop itu sendiri. */
+        val kop: DocKopUi.Snap? = null)
+    internal class ParaRow(val root: EdgeRow, val label: TextView, val editor: ParaEdit, val images: LinearLayout)
 
-    internal lateinit var doc: DocxDocument
+
+    /**
+     * Satu lembar sunting: isi dokumen, atau satu kop/kaki halaman ([DocKopUi]). Penyuntingnya sama (paragraf, tabel,
+     * gambar, seleksi, urungkan); yang berganti hanya dokumennya, kotaknya, dan peta barisnya.
+     */
+    internal class Stage(val doc: DocxDocument, val box: PagedBox) {
+        val rows = HashMap<EPara, ParaRow>()
+        val owners = HashMap<EPara, Owner>()
+        var current: ParaEdit? = null
+        val undo = ArrayDeque<Snap>()
+        val redo = ArrayDeque<Snap>()
+        /** Halaman yang isi otomatisnya (nomor halaman, …) sedang ditampilkan; hanya untuk kop & kaki. */
+        var page: PageCtx? = null
+        /** Wadah kop ini beserta gambar mengambangnya; null = isi dokumen. */
+        var frame: KopFrame? = null
+        val isKop get() = doc.host != null
+    }
+    private lateinit var st: Stage
+    /** Panggung isi dokumen. */
+    private lateinit var home: Stage
+    /** Dokumen utama, juga selagi kopnya yang disunting. */
+    internal lateinit var book: DocxDocument
         private set
+    /** Dokumen yang sedang disunting: [book], atau isi salah satu kopnya. */
+    internal val doc: DocxDocument get() = st.doc
+    internal val stage: Stage get() = st
+    /** Jalankan [run] seolah-olah [s] yang sedang disunting. */
+    internal fun <T> on(s: Stage, run: () -> T): T { val old = st; st = s; try { return run() } finally { st = old } }
+    internal fun switchTo(s: Stage) { unpick(); clearSpan(); typing = false; handler.removeCallbacks(endTyping); pending = null; st = s; updateUndoButtons(); updateTableTab() }
+    internal val kop = DocKopUi(this)
+    internal val toc = DocTocUi(this)
     /** Tautan, komentar, dan catatan kaki (lihat [DocMarksUi]). */
     internal val marks = DocMarksUi(this)
     private var docName = "Dokumen"
@@ -147,7 +179,8 @@ class DocEditorActivity : AppCompatActivity() {
     internal lateinit var scroll: ScrollView
         private set
     private lateinit var pageCard: LinearLayout
-    internal lateinit var pageBox: PagedBox
+    internal val pageBox: PagedBox get() = st.box
+    internal lateinit var pageStack: PageStack
         private set
     private lateinit var titleTv: TextView
     private lateinit var subTv: TextView
@@ -169,9 +202,9 @@ class DocEditorActivity : AppCompatActivity() {
     private var findBar: View? = null
     private var glass: GlassScaffold? = null
 
-    private val rows = HashMap<EPara, ParaRow>()
-    private val owners = HashMap<EPara, Owner>()
-    private var current: ParaEdit? = null
+    private val rows get() = st.rows
+    private val owners get() = st.owners
+    private var current: ParaEdit? get() = st.current; set(v) { st.current = v }
     private var tab = 0
     private var tableTabShown = false
     private lateinit var zoomFrame: ZoomFrame
@@ -179,8 +212,8 @@ class DocEditorActivity : AppCompatActivity() {
     var pending: Pending? = null
     var softBreak = false
 
-    private val undo = ArrayDeque<Snap>()
-    private val redo = ArrayDeque<Snap>()
+    private val undo get() = st.undo
+    private val redo get() = st.redo
     private var typing = false
     private var inCommand = false
     private val handler = Handler(Looper.getMainLooper())
@@ -249,7 +282,7 @@ class DocEditorActivity : AppCompatActivity() {
     override fun onStop() {
         super.onStop()
         if (isFinishing) { clearDraft(); return }
-        if (!dirty || !::doc.isInitialized || secureMode || lockedProt != null) return
+        if (!dirty || !::book.isInitialized || secureMode || lockedProt != null) return
         try { syncAll() } catch (_: Throwable) {}
         // Modul 08: draf ditulis di penulis serial (bukan thread UI — dokumen besar bisa ratusan ms; tidak menunggu
         // kunci simpan di thread UI). Revisi yang sama tidak ditulis dua kali.
@@ -258,7 +291,7 @@ class DocEditorActivity : AppCompatActivity() {
         val name = docName; val saved = savedFile?.path; val app = applicationContext
         Perf.writer.execute {
             val ok = Perf.traced("depup:draft") {
-                DocDrafts.write(app, draftId, name, saved) { f -> synchronized(saveLock) { doc.save(f) } }
+                DocDrafts.write(app, draftId, name, saved) { f -> synchronized(saveLock) { book.save(f) } }
             }
             if (ok) draftRev = rev
         }
@@ -283,8 +316,9 @@ class DocEditorActivity : AppCompatActivity() {
 
     /** Papan ketik fisik: pintasan yang sama dengan Word (Ctrl+K tautan, Ctrl+Alt+M komentar, Ctrl+Alt+F catatan kaki). */
     override fun onKeyShortcut(keyCode: Int, event: KeyEvent): Boolean {
-        if (event.isCtrlPressed && ::pageBox.isInitialized) {
+        if (event.isCtrlPressed && ::st.isInitialized) {
             if (keyCode == KeyEvent.KEYCODE_K && !event.isAltPressed) { marks.insertLink(); return true }
+            if (st.isKop && event.isAltPressed) return super.onKeyShortcut(keyCode, event)
             if (keyCode == KeyEvent.KEYCODE_M && event.isAltPressed) { marks.addComment(); return true }
             if (keyCode == KeyEvent.KEYCODE_F && event.isAltPressed) { marks.insertNote(); return true }
         }
@@ -307,7 +341,7 @@ class DocEditorActivity : AppCompatActivity() {
                 if (editUnlocked) { secureMode = true; guard.enable() }
                 if (opened == null) { toast("Dokumen tidak dapat dibuka."); finish(); return@runOnUiThread }
                 if (openedFlat) toast("Format dokumen tidak dikenali penuh; hanya teks yang dimuat.")
-                doc = opened
+                book = opened
                 buildUi()
                 intent.getIntExtra(EXTRA_COMMENT, -1).takeIf { it >= 0 }?.let { id ->
                     intent.removeExtra(EXTRA_COMMENT)      // sekali saja, tidak terulang saat layar dibuat ulang
@@ -388,16 +422,19 @@ class DocEditorActivity : AppCompatActivity() {
             isFocusableInTouchMode = true
             descendantFocusability = ViewGroup.FOCUS_BEFORE_DESCENDANTS
         }
-        pageBox = PagedBox(this).apply {
+        st = Stage(book, PagedBox(this).apply {
             // ratusan kolom teks: jangan dilacak Autofill / Content Capture sistem tiap kali digulir
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
-        }
-        pageCard.add(pageBox)
+        })
+        home = st
+        pageStack = PageStack(this, pageBox)
+        pageCard.add(pageStack)
         pad.addView(pageCard, LinearLayout.LayoutParams(WRAP, WRAP))
         // zoom visual (cubit): halaman tidak pernah ditata ulang saat diperbesar/diperkecil
         zoomFrame = ZoomFrame(this).apply {
             vScroll = scroll; hScroll = hsv
-            onZoom = { z -> if (::zoomTv.isInitialized) zoomTv.rollTo((z * 100).roundToInt(), "%") }
+            onZoom = { z -> if (::zoomTv.isInitialized) zoomTv.rollTo((z * 100).roundToInt(), "%"); pageStack.zoom = z }
+            onPan = { l, r -> val x = (pageCard.left + pageStack.left).toFloat(); pageStack.window(l - x, r - x) }
             addView(pad, FrameLayout.LayoutParams(WRAP, WRAP))
         }
         (scroll as EditorScroll).zoomFrame = zoomFrame
@@ -405,7 +442,7 @@ class DocEditorActivity : AppCompatActivity() {
         hsv.addView(zoomFrame)
         scroll.addView(hsv)
         // Ketuk area kosong di bawah halaman -> kursor ke akhir dokumen
-        pad.setOnClickListener { focusEnd() }
+        pad.setOnClickListener { if (kop.on) kop.finish() else focusEnd() }
         docArea.addView(scroll, FrameLayout.LayoutParams(MATCH, MATCH))
         // Diagnostic controls install global frame/looper listeners and must never ship to production.
         if (BuildConfig.DEBUG) installPerfHud(docArea)
@@ -424,6 +461,7 @@ class DocEditorActivity : AppCompatActivity() {
 
         onBackPressedDispatcher.addCallback(this, PreviewBack(this) { askClose() })
 
+        kop.attach(); toc.attach()
         applyPageLook()
         marks.attach()
         renderAll()
@@ -836,7 +874,7 @@ class DocEditorActivity : AppCompatActivity() {
         statusDot.boing(0.4f)
     }
 
-    private val tabNames = listOf("Beranda", "Sisipkan", "Tata Letak", "Tinjau", "Tabel")
+    private val tabNames = listOf("Beranda", "Sisipkan", "Tata Letak", "Tinjau", "Tabel", "Kop & Kaki")
     /** Teks sekunder di atas bilah warna utama (kontras tetap >= 4.5:1 di kedua tema). */
     private val onBarMuted: Int get() = C.MUTED
     private val tabViews = ArrayList<TextView>()
@@ -861,7 +899,7 @@ class DocEditorActivity : AppCompatActivity() {
             tabViews.add(t)
             tabRow.add(t, w = WRAP, weight = 1f)
         }
-        tabViews[4].visibility = View.GONE
+        tabViews[4].visibility = View.GONE; tabViews[TAB_KOP].visibility = View.GONE
         // kontrol segmen selebar layar seperti iOS (segmen dibagi rata); bila tab tidak muat, bisa digeser
         return HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
@@ -890,10 +928,11 @@ class DocEditorActivity : AppCompatActivity() {
             chipMode = i != 0
             when (i) {
                 0 -> buildHome()
-                1 -> buildInsert()
+                1 -> if (st.isKop) buildInsertInKop() else buildInsert()
                 2 -> buildLayout()
                 3 -> buildReview()
                 4 -> buildTableTab()
+                TAB_KOP -> buildKop()
             }
         }
         ribbonScroll.scrollTo(0, 0)
@@ -927,6 +966,7 @@ class DocEditorActivity : AppCompatActivity() {
 
     private fun updateStatus() {
         if (!::statusTv.isInitialized) return
+        if (st.isKop) { statusTv.text = kop.status(); return }
         var words = 0
         for (ed in allEditors()) {
             val c = wordCache[ed]
@@ -1116,6 +1156,12 @@ class DocEditorActivity : AppCompatActivity() {
         toolBox("Komentar", icon(R.drawable.ic_comment_add, C.TEXT, 24), onClick = { marks.addComment() })
         toolBox("Catatan Kaki", icon(R.drawable.ic_footnote, C.TEXT, 24), onClick = { marks.insertNote() })
         sep()
+        toolBox("Kop Halaman", icon(R.drawable.ic_kop, C.TEXT, 24), onClick = { kop.open(false) })
+        toolBox("Kaki Halaman", icon(R.drawable.ic_kaki, C.TEXT, 24), onClick = { kop.open(true) })
+        toolBox("Nomor Halaman", icon(R.drawable.ic_page_number, C.TEXT, 24), onClick = { kop.numberSheet() })
+        toolBox("Kop Surat", icon(R.drawable.ic_letterhead, C.TEXT, 24), onClick = { kop.letterSheet() })
+        toolBox("Daftar Isi", icon(R.drawable.ic_toc, C.TEXT, 24), onClick = { toc.open() })
+        sep()
         toolBox("Pemisah Halaman", GlyphIcon(this, GlyphIcon.BREAK), onClick = { insertPageBreak() })
         toolBox("Baris Baru", icon(R.drawable.ic_line_break, C.TEXT, 24), onClick = { insertSoftBreak() })
         toolBox("Paragraf Baru", glyphText("¶", 18f), onClick = { insertParagraphAfter() })
@@ -1123,6 +1169,53 @@ class DocEditorActivity : AppCompatActivity() {
         toolBox("Simbol", glyphText("Ω", 18f), onClick = { pickSymbol() })
         toolBox("Tanggal & Waktu", icon(R.drawable.ic_clock, C.TEXT, 24), onClick = { pickDate() })
     }
+
+    /** Yang bisa disisipkan ke kop & kaki: tanpa komentar, catatan kaki, dan pemisah halaman, sama seperti di Word. */
+    private fun buildInsertInKop() {
+        toolBox("Isi Otomatis", icon(R.drawable.ic_spark, C.TEXT, 24), onClick = { kop.fieldSheet() })
+        sep()
+        toolBox("Tabel", GlyphIcon(this, GlyphIcon.TABLE), onClick = { pickTable() })
+        toolBox("Gambar / Logo", icon(R.drawable.ic_image, C.TEXT, 24), onClick = { pickImage.launch("image/*") })
+        toolBox("Tanda Tangan", icon(R.drawable.ic_sign, C.TEXT, 24), onClick = { drawSignature() })
+        toolBox("Tautan", icon(R.drawable.ic_link, C.TEXT, 24), onClick = { marks.insertLink() })
+        sep()
+        toolBox("Baris Baru", icon(R.drawable.ic_line_break, C.TEXT, 24), onClick = { insertSoftBreak() })
+        toolBox("Paragraf Baru", glyphText("¶", 18f), onClick = { insertParagraphAfter() })
+        toolBox("Simbol", glyphText("Ω", 18f), onClick = { pickSymbol() })
+        toolBox("Tanggal & Waktu", icon(R.drawable.ic_clock, C.TEXT, 24), onClick = { pickDate() })
+    }
+
+    /** Tab yang hanya ada selagi kop atau kaki halaman disunting. */
+    private fun buildKop() {
+        toolBox("Selesai", icon(R.drawable.ic_check, C.ACCENT, 22), onClick = { kop.finish() })
+        sep()
+        toolBox("Kop", icon(R.drawable.ic_kop, C.TEXT, 24), onClick = { kop.open(false) }, isActive = { kop.on && !kop.editingFoot })
+        toolBox("Kaki", icon(R.drawable.ic_kaki, C.TEXT, 24), onClick = { kop.open(true) }, isActive = { kop.on && kop.editingFoot })
+        sep()
+        toolBox("Isi Otomatis", icon(R.drawable.ic_spark, C.TEXT, 24), onClick = { kop.fieldSheet() })
+        toolBox("Nomor Halaman", icon(R.drawable.ic_page_number, C.TEXT, 24), onClick = { kop.numberSheet() })
+        toolBox("Gambar / Logo", icon(R.drawable.ic_image, C.TEXT, 24), onClick = { pickImage.launch("image/*") })
+        toolBox("Garis", icon(R.drawable.ic_minus, C.TEXT, 24), onClick = { kop.ruleSheet() }, isActive = { cur()?.let { effOf(it.para).edges }?.any == true })
+        toolBox("Kop Surat", icon(R.drawable.ic_letterhead, C.TEXT, 24), onClick = { kop.letterSheet() })
+        sep()
+        toolBox("Opsi", icon(R.drawable.ic_tune, C.TEXT, 24), onClick = { kop.optionSheet() })
+        toolBox("Hapus", icon(R.drawable.ic_trash, C.RED, 24), onClick = { kop.remove(kop.editingFoot) })
+    }
+
+    /** Tab yang terbuka sebelum kop disunting; dikembalikan sesudahnya. */
+    private var tabBefore = 0
+
+    /** Pita mengikuti yang disunting: kop & kaki punya tabnya sendiri; tata letak dan tinjauan milik isi dokumen. */
+    internal fun kopRibbon(on: Boolean) {
+        if (on) { if (tab < 4) tabBefore = tab; if (findBar != null) toggleFindBar() }
+        for (i in intArrayOf(2, 3)) tabViews[i].visibility = if (on) View.GONE else View.VISIBLE
+        tabViews[TAB_KOP].visibility = if (on) View.VISIBLE else View.GONE
+        showTab(if (on) TAB_KOP else tabBefore)
+        updateStatus()
+        // tab barunya baru mendapat tempat sesudah ditata: bilah tab digeser supaya tetap terlihat
+        tabRow.post { (tabRow.parent as? HorizontalScrollView)?.let { h -> tabViews[tab].let { t -> h.smoothScrollTo((t.left - (h.width - t.width) / 2).coerceAtLeast(0), 0) } } }
+    }
+    internal fun refreshRibbon() { refreshTools(); updateStatus() }
 
     private fun buildLayout() {
         toolBox("Ukuran Kertas", GlyphIcon(this, GlyphIcon.PAGE), onClick = { pickPaper() })
@@ -1138,6 +1231,8 @@ class DocEditorActivity : AppCompatActivity() {
     var showMarks = false; private set
 
     private fun buildReview() {
+        toolBox("Daftar Judul", icon(R.drawable.ic_outline, C.TEXT, 24), onClick = { toc.outline() })
+        sep()
         toolBox("Komentar Baru", icon(R.drawable.ic_comment_add, C.TEXT, 24), onClick = { marks.addComment() })
         toolBox("Semua Komentar", icon(R.drawable.ic_chat, C.TEXT, 24), onClick = { marks.listComments() })
         toolBox("Catatan", icon(R.drawable.ic_footnote, C.TEXT, 24), onClick = { marks.listNotes() })
@@ -1177,23 +1272,26 @@ class DocEditorActivity : AppCompatActivity() {
     // =========================================================================================
 
     /** Lebar lembar saat ditata: kertas pas selebar layar (seperti tata letak cetak Word). Zoom hanya visual ([ZoomFrame]). */
-    private fun pageWpx(): Int = resources.displayMetrics.widthPixels - dp(16)
+    internal fun pageWpx(): Int = resources.displayMetrics.widthPixels - dp(16)
     /** 1 pt kertas dalam px — skala ASLI kertas, jadi baris & lembar terpotong mirip Word. */
-    private fun ptPx(): Float = pageWpx() / ((doc.page?.w ?: 11906) / 20f)
-    private fun twPx(tw: Int?): Int = (((tw ?: 0) / 20f) * ptPx()).roundToInt()
+    private fun ptPx(): Float = pageWpx() / ((book.page?.w ?: 11906) / 20f)
+    internal fun twPx(tw: Int?): Int = (((tw ?: 0) / 20f) * ptPx()).roundToInt()
     private fun innerWidth(): Int = pageWpx() - pageBox.paddingLeft - pageBox.paddingRight
 
     /** Lebar yang benar-benar tersedia untuk [p]: isi selnya bila di dalam tabel, selain itu area tulis halaman. */
     private fun roomFor(p: EPara): Int = owners[p]?.cellW?.takeIf { it > 0 } ?: innerWidth()
 
     private fun applyPageLook() {
-        val pg = doc.page
+        val pg = book.page
         val w = pageWpx()
+        val pageBox = pageStack.main
         pageBox.ratio = (pg?.h ?: 16838).toFloat() / (pg?.w ?: 11906).coerceAtLeast(1)
-        fun m(tw: Int?, def: Int) = twPx(tw ?: def).coerceAtLeast(dp(4))
+        // margin atas/bawah negatif di Word berarti "persis segini, jangan didorong kop"
+        fun m(tw: Int?, def: Int) = twPx(kotlin.math.abs(tw ?: def)).coerceAtLeast(dp(4))
         pageBox.setPadding(m(pg?.left, 1440), 0, m(pg?.right, 1440), 0)
         pageBox.mTop = m(pg?.top, 1440); pageBox.mBottom = m(pg?.bottom, 1440)
-        pageBox.layoutParams = (pageBox.layoutParams ?: LinearLayout.LayoutParams(w, WRAP)).apply { width = w }
+        pageStack.layoutParams = (pageStack.layoutParams ?: LinearLayout.LayoutParams(w, WRAP)).apply { width = w }
+        kop.reflow(); toc.reflow()
         pageBox.requestLayout()
     }
 
@@ -1206,6 +1304,11 @@ class DocEditorActivity : AppCompatActivity() {
      * dokumen besar masih dimuat.
      */
     private fun renderAll(focus: EPara? = null, focusPos: Int = -1) {
+        if (st.isKop) {
+            clearSpan(); buildStage(); updateStatus(); updateTableTab()
+            focus?.let { rows[it]?.editor }?.let { e -> pageBox.post { if (e.isAttachedToWindow) focusEditor(e, if (focusPos < 0) e.length() else focusPos) } }
+            return
+        }
         val gen = ++renderGen
         flushRender = null
         clearSpan()
@@ -1263,6 +1366,16 @@ class DocEditorActivity : AppCompatActivity() {
         pageBox.postOnAnimation(step)
     }
 
+    /** Bangun isi kop/kaki sekaligus: isinya hanya beberapa baris. */
+    internal fun buildStage() {
+        st.frame?.clearFloats()
+        pageBox.removeAllViews()
+        rows.clear(); owners.clear(); current = null
+        val owner = Owner(doc.body, pageBox, null, null, null)
+        for (b in doc.body) pageBox.addView(blockView(b, owner))
+        refreshLists()
+    }
+
     /**
      * Anggaran membangun blok per frame (ES-02/ES-04): ± 1/3 interval frame layar SEBENARNYA (120 Hz → ± 3 ms,
      * 60 Hz → 6 ms), karena setiap blok yang ditambahkan juga harus diukur & digambar di frame yang sama. Selama jari
@@ -1292,6 +1405,7 @@ class DocEditorActivity : AppCompatActivity() {
     override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
         lastTouchAt = SystemClock.uptimeMillis()
         // ketuk di luar gambar terpilih & menunya → pilihan dilepas
+        if (ev.actionMasked == android.view.MotionEvent.ACTION_DOWN) if (offered != null && !SelectionGlass.hit(ev.rawX, ev.rawY)) dropOffer()
         if (ev.actionMasked == android.view.MotionEvent.ACTION_DOWN) picked?.let { v ->
             val r = android.graphics.Rect()
             if (!(v.getGlobalVisibleRect(r) && r.contains(ev.rawX.toInt(), ev.rawY.toInt())) && !SelectionGlass.hit(ev.rawX, ev.rawY) &&
@@ -1317,21 +1431,23 @@ class DocEditorActivity : AppCompatActivity() {
         is ETable -> tableView(b)
         is EImage -> newImageView(b, owner)
         is EBreak -> breakView(b, owner)
-        is EToc -> tv(b.entries.joinToString("\n") { e -> listOf(e.num, e.title, e.page).filter { it.isNotEmpty() }.joinToString("  ") }, 11f, Color.BLACK)
+        is EToc -> toc.view(b)
     }
 
     private fun paraRow(p: EPara, owner: Owner): ParaRow {
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val root = EdgeRow(this)
         if (p.pageBreak) { root.add(breakLabel()); pageBox.breakBefore.add(root) }
+        if (p.locked) pageBox.sectAfter.add(root)
         val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val label = TextView(this).apply { includeFontPadding = true; visibility = View.GONE }
         val ed = ParaEdit(this, this)
+        ed.stage = st.takeIf { it.isKop }
         line.add(label, w = WRAP)
         line.add(ed, w = 0, weight = 1f)
         root.add(line)
         val imgs = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.add(imgs)
-        if (p.hasObject) root.add(tv("Ada kotak teks / objek di sini. Terlihat di mode baca dan tetap ikut tersimpan.", 10.5f, C.MUTED).apply {
+        if (p.hasObject && !st.isKop) root.add(tv("Ada kotak teks / objek di sini. Terlihat di mode baca dan tetap ikut tersimpan.", 10.5f, C.MUTED).apply {
             gravity = Gravity.CENTER; background = shape(C.SURFACE2, 6); setPadding(dp(6), dp(5), dp(6), dp(5))
         }, top = 2)
         val pr = ParaRow(root, label, ed, imgs)
@@ -1390,7 +1506,7 @@ class DocEditorActivity : AppCompatActivity() {
         ed.isFallbackLineSpacing = false
         val fm = ed.paint.fontMetrics
         ed.setLineSpacing(target - (fm.descent - fm.ascent), 1f)
-        ed.lineTarget = target
+        ed.lineTarget = target; ed.lineExact = e.lineRule == "exact"
 
         val maxIndent = (roomFor(p) * 0.45f).toInt()
         val left = twPx(e.left).coerceIn(0, maxIndent)
@@ -1403,10 +1519,10 @@ class DocEditorActivity : AppCompatActivity() {
         if (isList) {
             val hang = if (first < 0) -first else dp(18)
             r.label.minWidth = hang
-            r.root.setPadding(max(0, left - hang), 0, right, 0)
+            r.root.inset(max(0, left - hang), right)
             ed.updateFirstLine(0)
         } else {
-            r.root.setPadding(max(0, left + min(0, first)), 0, right, 0)
+            r.root.inset(max(0, left + min(0, first)), right)
             ed.updateFirstLine(max(0, first))
         }
         r.label.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ed.textSize)
@@ -1426,9 +1542,14 @@ class DocEditorActivity : AppCompatActivity() {
         val r = rows[p] ?: return
         var top = twPx(eff.before)
         var bottom = twPx(eff.after)
+        val list = owners[p]?.list
+        val i = if (eff.contextual == true || eff.edges != null) list?.indexOf(p) ?: -1 else -1
+        // garis tepi paragraf; yang berurutan dengan garis & inden sama menjadi satu kotak, seperti di Word
+        r.root.edge(eff.edges?.let { e ->
+            fun mate(q: EBlock?) = q is EPara && doc.effPara(q.pf).let { it.edges == e && it.left == eff.left && it.right == eff.right }
+            e.copy(top = if (mate(list?.getOrNull(i - 1))) null else e.top, bottom = if (mate(list?.getOrNull(i + 1))) e.between else e.bottom, between = null)
+        }, ptPx())
         if (eff.contextual == true) {
-            val list = owners[p]?.list
-            val i = list?.indexOf(p) ?: -1
             fun same(q: EBlock?) = q is EPara && doc.effPara(q.pf).let { it.contextual == true && it.style == eff.style }
             if (i >= 0) {
                 if (same(list!!.getOrNull(i - 1))) top = 0
@@ -1451,13 +1572,16 @@ class DocEditorActivity : AppCompatActivity() {
             else { r.label.visibility = View.VISIBLE; r.label.text = l }
         }
         marks.refresh()
+        if (!st.isKop) toc.poke()
     }
 
     private fun renderParaImages(p: EPara) {
         val r = rows[p] ?: return
         r.images.removeAllViews()
+        val afloat = ArrayList<KopFrame.Float>()
         for (im in p.images) {
-            val room = roomFor(p).coerceAtLeast(1)
+            val free = im.anchor?.takeIf { st.frame != null }      // logo di samping kop: di letak aslinya, bukan di bawah teks
+            val room = (if (free != null) pageWpx() else roomFor(p)).coerceAtLeast(1)
             val wPx = if (im.cx > 0) min(room, ((im.cx / 12700f) * ptPx()).toInt()).coerceAtLeast(1) else room / 2
             val hPx = if (im.cx > 0 && im.cy > 0) (wPx * im.cy.toDouble() / im.cx).toInt().coerceAtLeast(1) else wPx * 2 / 3
             val side = when (doc.effPara(p.pf).align) { 1 -> 1; 2 -> 2; else -> 0 }
@@ -1471,21 +1595,37 @@ class DocEditorActivity : AppCompatActivity() {
                 onDrag = { on -> if (on) SelectionGlass.hide(this) else showPicMenu() }
                 onResize = { w, h, _ -> setRef(p, im, im.with(cx = (w / ptPx() * 12700f).toLong(), cy = (h / ptPx() * 12700f).toLong())) }
             }
-            r.images.add(v, w = wPx, h = hPx, top = 2)
-            showPic(v, "${im.media?.let { "m${System.identityHashCode(it.bytes)}" } ?: im.rId}", wPx, im.crop) { im.media?.bytes ?: doc.imageBytes(im.rId) }
+            if (free != null) afloat.add(KopFrame.Float(v, free, wPx, hPx, r.root)) else r.images.add(v, w = wPx, h = hPx, top = if (st.isKop) 0 else 2)
+            val d = doc
+            showPic(v, im.media?.let { "m${System.identityHashCode(it.bytes)}" } ?: d.imageKey(im.rId), wPx, im.crop) { im.media?.bytes ?: d.imageBytes(im.rId) }
         }
+        st.frame?.setFloats(p, afloat)
+        seatPics(p)
     }
+
+    /** Di kop, paragraf yang hanya berisi gambar setinggi gambarnya, seperti di Word: baris teksnya yang kosong berada di baliknya. */
+    private fun seatPics(p: EPara) {
+        val r = rows[p] ?: return
+        if (!st.isKop || r.images.childCount == 0) return
+        val lp = r.images.layoutParams as LinearLayout.LayoutParams
+        val top = if (r.editor.length() == 0) -max(r.editor.lineTarget.roundToInt(), r.editor.lineHeight) else 0
+        if (lp.topMargin != top) { lp.topMargin = top; r.images.layoutParams = lp }
+    }
+
+    /** Paragraf [p] tidak ada lagi: tampilannya dilupakan, juga gambar mengambangnya. */
+    private fun forget(p: EPara): ParaRow? { owners.remove(p); st.frame?.setFloats(p, emptyList()); return rows.remove(p) }
 
     /** Muat gambar di latar pada ukuran tampilnya, sudah dipotong menurut [crop]. */
     private fun showPic(v: PicView, id: String, w: Int, crop: Crop, bytes: () -> ByteArray?) {
         val key = "$id@$w@$crop"
-        imgCache.get(key)?.let { v.setImageBitmap(it); v.background = null; return }
+        val s = st
+        imgCache.get(key)?.let { v.setImageBitmap(it); v.background = null; kop.pictureReady(s); return }
         if (id in imgFailed) return
         // Pool bersama (2–3 thread), bukan satu thread baru per gambar: dokumen bergambar banyak tidak membanjiri CPU/RAM.
         Perf.io.execute {
             val bmp = try { bytes()?.let { decodeAny(it, (w / crop.w).toInt().coerceIn(1, 3000)) }?.let { PicBake.cut(it, crop) } } catch (_: Throwable) { null }
             runOnUiThread {
-                if (bmp != null) { imgCache.put(key, bmp); if (!isFinishing) { v.setImageBitmap(bmp); v.background = null } } else imgFailed.add(id)
+                if (bmp != null) { imgCache.put(key, bmp); if (!isFinishing) { v.setImageBitmap(bmp); v.background = null; kop.pictureReady(s) } } else imgFailed.add(id)
             }
         }
     }
@@ -1574,6 +1714,8 @@ class DocEditorActivity : AppCompatActivity() {
         PicBake.turn(decodeAny(b, 2048) ?: error("Format gambar tidak didukung"), deg, flipH, flipV)
     }) { r -> r.onSuccess { done(it) }.onFailure { fail(it) } }
 
+    /** Pilih satu gambar dari galeri; [done] menerima gambar yang sudah tegak dan ukurannya wajar. */
+    internal fun pickPicture(done: (EImage) -> Unit) = pickReplacement(done)
     private fun pickReplacement(done: (EImage) -> Unit) {
         onImgPickCb = { uri ->
             work("Menyiapkan gambar…", { prepareImage(Files.readOrNull(this@DocEditorActivity, uri) ?: error("Gambar tidak dapat dibaca")) }) { r ->
@@ -1644,7 +1786,7 @@ class DocEditorActivity : AppCompatActivity() {
             },
             item("Edit", R.drawable.ic_tune) {
                 val raw = img.raw ?: PicMedia(img.bytes, img.ext, img.wPx, img.hPx)
-                startEdit({ raw.bytes }, img.crop, 1f / img.ratio, (doc.page?.textWidth ?: 9026) / 20f * img.widthFrac, PicLook(img.tone, img.style, img.alt), true) { l, m ->
+                startEdit({ raw.bytes }, img.crop, 1f / img.ratio, (book.page?.textWidth ?: 9026) / 20f * img.widthFrac, PicLook(img.tone, img.style, img.alt), true) { l, m ->
                     setImg(img, img.with(media = if (m != null) PicMedia(m.bytes, m.ext, m.wPx, m.hPx, l.tone, raw) else if (l.tone.none) raw else null, style = l.style, alt = l.alt), owner)
                 }
             },
@@ -1690,8 +1832,8 @@ class DocEditorActivity : AppCompatActivity() {
         tb.colPx = TableFit.columns(t.grid, t.rows.maxOfOrNull { r -> r.cells.sumOf { it.span } } ?: 0, ptPx() / 20f, innerWidth())
         tb.table = CullLinear(this).apply { orientation = LinearLayout.VERTICAL }
         tb.root = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = true
-            setPadding(0, dp(4), 0, dp(4))
+            isHorizontalScrollBarEnabled = !st.isKop
+            if (!st.isKop) setPadding(0, dp(4), 0, dp(4))
             addView(tb.table, android.widget.FrameLayout.LayoutParams(WRAP, WRAP,
                 when (t.align) { 1 -> Gravity.CENTER_HORIZONTAL; 2 -> Gravity.END; else -> Gravity.START }))
         }
@@ -1706,7 +1848,10 @@ class DocEditorActivity : AppCompatActivity() {
             val wpx = (col until min(colPx.size, col + cell.span)).sumOf { colPx[it] }.coerceAtLeast(1)
             col += cell.span
             val pad = min(padX, wpx / 6)
-            val cb = LinearLayout(this).apply {
+            val look = t.look
+            val cb = if (look != null && st.isKop) CellBox(this, ptPx(), CellBox.linesOf(t, row, cell), cell.fill).apply {
+                setPadding(min(twPx(look.padL), wpx / 6), 0, min(twPx(look.padR), wpx / 6), 0)
+            } else LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 background = GradientDrawable().apply {
                     setColor(cell.fill ?: Color.WHITE)
@@ -1714,7 +1859,8 @@ class DocEditorActivity : AppCompatActivity() {
                 }
                 setPadding(pad, dp(2), pad, dp(2))
             }
-            val owner = Owner(asBlocks(cell.paras), cb, cell, row, t, (wpx - 2 * pad).coerceAtLeast(1))
+            cb.gravity = when (cell.vAlign) { 1 -> Gravity.CENTER_VERTICAL; 2 -> Gravity.BOTTOM; else -> Gravity.TOP }
+            val owner = Owner(asBlocks(cell.paras), cb, cell, row, t, (wpx - cb.paddingLeft - cb.paddingRight).coerceAtLeast(1))
             if (cell.paras.isEmpty()) cell.paras.add(EPara.blank(-1, ParaFmt()))
             cell.paras.forEach { p -> cb.addView(paraRow(p, owner).root) }
             rowBox.add(cb, w = wpx, h = MATCH)
@@ -1725,7 +1871,7 @@ class DocEditorActivity : AppCompatActivity() {
     /** Bangun ulang SATU blok di tempatnya (tabel diubah, ukuran gambar) — bukan seluruh dokumen. */
     private fun rerenderBlock(b: EBlock, old: List<EPara> = emptyList()) {
         ensureRendered()
-        for (p in old) { rows.remove(p); owners.remove(p) }
+        for (p in old) forget(p)
         val idx = doc.body.indexOf(b)
         if (idx < 0 || idx >= pageBox.childCount) { renderAll(cur()?.para); return }
         pageBox.removeViewAt(idx)
@@ -1756,6 +1902,112 @@ class DocEditorActivity : AppCompatActivity() {
     internal fun ptPxNow(): Float = ptPx()
     /** Tinggi bilah atas yang menutupi area tulis. */
     internal fun topInset(): Int = glass?.topBar?.let { if (it.visibility == View.VISIBLE) it.bottom else 0 } ?: 0
+    /** Lebar baris teks [ed] (px) dan jarak tepi kirinya dari tepi kiri kolom: untuk perhentian tab. */
+    internal fun roomOf(ed: ParaEdit): Int = roomFor(ed.para) - insetOf(ed) - (rows[ed.para]?.root?.paddingRight ?: 0)
+    internal fun insetOf(ed: ParaEdit): Int = rows[ed.para]?.root?.paddingLeft ?: 0
+    internal fun effOf(p: EPara): ParaFmt = book.effPara(p.pf)
+    internal fun docTitle(): String = docName
+    internal fun snapMain(): Snap = snapshot()
+    /** Titik urungkan [s] yang diambil lebih awal: seluruh penyuntingan kop menjadi satu langkah. */
+    internal fun pushMain(s: Snap) {
+        typing = false; handler.removeCallbacks(endTyping)
+        undo.addLast(s)
+        while (undo.size > 60) undo.removeFirst()
+        redo.clear()
+        markDirty()
+    }
+    internal fun lastUndo(): Snap? = undo.lastOrNull()
+    internal fun touch() = markDirty()
+    internal fun focusIn(e: ParaEdit, pos: Int) = focusEditor(e, pos)
+    /** Kursor dan papan ketik dilepas; halaman tidak bergeser. */
+    internal fun rest() { hideKeys(); pageCard.requestFocus() }
+    internal fun setLine(e: ParaEdit, change: (ParaFmt) -> ParaFmt) = updatePara(e, change)
+
+    internal fun boundsIn(v: View, stack: ViewGroup): android.graphics.RectF {
+        val r = android.graphics.Rect(0, 0, v.width, v.height)
+        try { stack.offsetDescendantRectToMyCoords(v, r) } catch (_: IllegalArgumentException) {}
+        return android.graphics.RectF(r)
+    }
+
+    /** Titik layar tulis ([frac] dari tingginya) dalam koordinat [v], dengan zoom & gulirnya. */
+    private fun localY(v: View, frac: Float): Float {
+        val (y, z) = placeOf(v)
+        return (topInset() + (scroll.height - topInset()) * frac - y) / z
+    }
+    /** Tepi atas [v] dari tepi atas layar tulis (px layar), dan skalanya. */
+    private fun placeOf(v: View): Pair<Float, Float> {
+        val at = IntArray(2); v.getLocationInWindow(at); val top = IntArray(2); scroll.getLocationInWindow(top)
+        var z = 1f; var c: View? = v
+        while (c != null && c !== scroll) { z *= c.scaleY; c = c.parent as? View }
+        return (at[1] - top[1]).toFloat() to if (z > 0.01f) z else 1f
+    }
+    /** Gulir sehingga titik [y] di [v] berada di [frac] tinggi layar tulis; [end] dijalankan setibanya. */
+    internal fun bring(v: View, y: Float, frac: Float, end: () -> Unit = {}) {
+        val (t, z) = placeOf(v); val bar = topInset()
+        (scroll as EditorScroll).glideBy((t + y * z - bar - (scroll.height - bar) * frac).toInt(), end = end)
+    }
+    /** Kursor yang tertutup papan ketik digulirkan ke dalam pandangan. */
+    internal fun showCursor() = zoomFrame.revealFocus()
+    /** Lembar yang ditampilkan di tengah layar. */
+    internal fun pageInView(): Int = pageStack.main.let { it.pageAt(localY(it, 0.42f)) }
+    internal fun showPage(i: Int) = pageStack.main.let { b -> b.post { bring(b, i * (b.pageH() + b.gap).toFloat(), 0.04f) } }
+
+    /** Dokumen masih dibangun bertahap. */
+    internal val building get() = flushRender != null
+    /** Lembar (mulai 0) tempat [p] berada; null = belum tertata. */
+    internal fun sheetOf(p: EPara): Int? {
+        val box = pageStack.main; val v = home.rows[p]?.root ?: return null
+        if (v.height == 0 || box.height == 0) return null
+        return box.pageAt(if (v.parent === box) v.top.toFloat() else boundsIn(v, box).top)
+    }
+    /** Indeks blok isi dokumen yang memuat [p] (tabelnya, bila di dalam sel); -1 = tidak ada. */
+    internal fun blockOf(p: EPara?): Int = home.owners[p]?.let { o -> doc.body.indexOf(o.table ?: p) } ?: -1
+    internal fun dropBlock(b: EBlock) { if (b is EPara) forget(b); removeBlock(b, Owner(doc.body, pageBox, null, null, null)) }
+    /** Sisipkan [list] sebagai blok ke-[at] dan seterusnya. */
+    internal fun putBlocks(at: Int, list: List<EBlock>) {
+        val owner = Owner(doc.body, pageBox, null, null, null); var k = at.coerceIn(0, doc.body.size)
+        for (b in list) { doc.body.add(k, b); pageBox.addView(blockView(b, owner), k); k++ }
+        if (doc.body.last() !is EPara) { val np = EPara.blank(-1, ParaFmt()); doc.body.add(np); pageBox.addView(paraRow(np, owner).root) }
+        refreshLists()
+    }
+    /** Rupa [p] disegarkan sesudah format paragrafnya diubah di modelnya. */
+    internal fun relook(p: EPara) { if (rows[p] != null) applyParaLook(p) }
+    /** Paragraf sesudah [p] digabung ke dalamnya dengan ganti baris ("BAB I" dan judul babnya). */
+    internal fun joinNext(p: EPara) {
+        val i = doc.body.indexOf(p); val n = doc.body.getOrNull(i + 1) as? EPara ?: return
+        if (i < 0 || n.locked || n.hasObject || n.images.isNotEmpty() || n.pageBreak) return
+        p.text += "\n" + n.text; p.fmts = p.fmts + (p.fmts.lastOrNull()?.look ?: CharFmt.EMPTY) + n.fmts
+        p.points = (p.points + n.points).distinct(); p.marks = (p.marks + n.marks).distinct()
+        p.pf = p.pf.copy(after = effOf(n).after)
+        dropBlock(n)
+        rows[p]?.let { applyParaLook(p, relayout = false); it.editor.bind(p) }
+    }
+    internal fun reveal(v: View) = v.post { if (v.isAttachedToWindow || v.parent != null) bring(pageStack.main, max(0f, boundsIn(v, pageStack.main).top), 0.12f) }
+
+    /** Menu kaca di atas [r] milik [v]; [gone] dijalankan sekali saat menunya pergi. */
+    internal fun offer(v: View, r: android.graphics.RectF, items: List<SelectionGlass.Item>, gone: () -> Unit = {}) {
+        dropOffer()
+        SelectionGlass.reshow = null
+        SelectionGlass.show(v, r, items)
+        offered = v; offerGone = gone
+    }
+    internal fun dropOffer() { val v = offered ?: return; offered = null; SelectionGlass.hide(v); offerGone().also { offerGone = {} } }
+    private var offerGone: () -> Unit = {}
+
+    /** Margin kosong diketuk: tawarkan kop di sana, tanpa langsung mengubah dokumen. */
+    internal fun offerKop(index: Int, foot: Boolean) {
+        val box = pageStack.main; val s = box.sheets.getOrNull(index) ?: return
+        val t = index * (box.pageH() + box.gap).toFloat(); val h = box.pageH()
+        haptic(box)
+        fun item(s: String, icon: Int, run: () -> Unit) = SelectionGlass.Item(s, { dropOffer(); run() }, icon)
+        val items = arrayListOf(
+            item(if (foot) "Kaki halaman" else "Kop halaman", if (foot) R.drawable.ic_kaki else R.drawable.ic_kop) { kop.edit(index, foot) },
+            item("Nomor halaman", R.drawable.ic_page_number) { kop.numberSheet(foot) })
+        if (!foot) items.add(item("Kop surat", R.drawable.ic_letterhead) { kop.letterSheet() })
+        offer(box, android.graphics.RectF(0f, if (foot) t + h - s.bottom else t, box.width.toFloat(), if (foot) t + h else t + s.top), items)
+    }
+    private var offered: View? = null
+
     internal fun hideKeys() { (getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)?.hideSoftInputFromWindow(window.decorView.windowToken, 0) }
     internal fun sheetActionsPublic(title: String, actions: List<Pair<String, () -> Unit>>) { sheetActions(title, actions) }
 
@@ -1965,8 +2217,8 @@ class DocEditorActivity : AppCompatActivity() {
                 val v = (blk as? EPara)?.let { rows[it]?.root }
                 if (v != null && v.parent === o.box) o.box.removeView(v) else if (k < o.box.childCount) o.box.removeViewAt(k)
                 when (blk) {
-                    is EPara -> { rows.remove(blk); owners.remove(blk) }
-                    is ETable -> blk.rows.forEach { r -> r.cells.forEach { c -> c.paras.forEach { cp -> rows.remove(cp); owners.remove(cp) } } }
+                    is EPara -> forget(blk)
+                    is ETable -> blk.rows.forEach { r -> r.cells.forEach { c -> c.paras.forEach { cp -> forget(cp) } } }
                     else -> {}
                 }
             }
@@ -2087,7 +2339,7 @@ class DocEditorActivity : AppCompatActivity() {
         if (inTable != tableTabShown) {
             tableTabShown = inTable
             tabViews[4].visibility = if (inTable) View.VISIBLE else View.GONE
-            if (!inTable && tab == 4) showTab(0)
+            if (!inTable && tab == 4) showTab(if (st.isKop) TAB_KOP else 0)
         }
     }
 
@@ -2128,7 +2380,7 @@ class DocEditorActivity : AppCompatActivity() {
         val all = doc.allParas()
         val c = cur()
         // salinan BEKU berbagi-isi: blok yang tidak berubah sejak titik urungkan sebelumnya dipakai ulang
-        return Snap(doc.body.map { it.freeze() }, doc.page, c?.let { all.indexOf(it.para) } ?: -1, c?.selectionStart ?: 0, doc.comments, doc.notes)
+        return Snap(doc.body.map { it.freeze() }, doc.page, c?.let { all.indexOf(it.para) } ?: -1, c?.selectionStart ?: 0, doc.comments, doc.notes, if (st.isKop) null else kop.snap())
     }
 
     private fun pushUndo() {
@@ -2162,6 +2414,7 @@ class DocEditorActivity : AppCompatActivity() {
     }
 
     fun afterEdit(e: ParaEdit) {
+        if (st.isKop) seatPics(e.para) else toc.edited(e.para)
         markDirty()
         scheduleStatus()
         refreshTools()
@@ -2173,9 +2426,11 @@ class DocEditorActivity : AppCompatActivity() {
         unpick()
         clearSpan()
         doc.comments = s.comments; doc.notes = s.notes
+        s.kop?.let(kop::restore)
+        if (!st.isKop) toc.poke()
         if (restoreInPlace(s)) { marks.refresh(); return }
         doc.body.clear(); doc.body.addAll(s.body.map { it.deepCopy() }); doc.page = s.page
-        applyPageLook()
+        if (!st.isKop) applyPageLook()
         val focus = doc.allParas().getOrNull(s.focusIdx)
         renderAll(focus, s.focusPos)
     }
@@ -2188,7 +2443,7 @@ class DocEditorActivity : AppCompatActivity() {
         if (s.page != doc.page) return false
         val live = doc.body
         if (live.size != s.body.size) return false
-        val pairs = ArrayList<Pair<EPara, EPara>>()
+        val pairs = ArrayList<Pair<EPara, EPara>>(); val tocs = ArrayList<Pair<EToc, EToc>>()
         for (i in live.indices) {
             val f = s.body[i]; val l = live[i]
             if (f.src !== l) return false
@@ -2209,7 +2464,7 @@ class DocEditorActivity : AppCompatActivity() {
                 }
                 is EImage -> if ((l as EImage).widthFrac != f.widthFrac) return false
                 is EBreak -> {}
-                is EToc -> if (!(l as EToc).same(f)) return false
+                is EToc -> tocs.add(l as EToc to f)
             }
         }
         for ((l, f) in pairs) if (l.pageBreak != f.pageBreak || l.hasObject != f.hasObject || l.locked != f.locked) return false
@@ -2228,6 +2483,7 @@ class DocEditorActivity : AppCompatActivity() {
             if (imgChanged) renderParaImages(l)
         }
         if (listsChanged) refreshLists()
+        for ((l, f) in tocs) toc.put(l, f)
         val focus = doc.allParas().getOrNull(s.focusIdx)
         focus?.let { p -> rows[p]?.editor?.let { e -> pageBox.post { focusEditor(e, s.focusPos.coerceIn(0, e.length())) } } }
         refreshTools(); scheduleStatus()
@@ -2250,10 +2506,12 @@ class DocEditorActivity : AppCompatActivity() {
         markDirty(); updateUndoButtons()
     }
 
+    private val fadeTo = java.util.IdentityHashMap<View, Float>()
     private fun updateUndoButtons() {
         if (!::undoBtn.isInitialized) return
         fun fade(v: View, a: Float) {
-            if (v.alpha == a) return
+            // dibandingkan dengan tujuannya, bukan yang sedang tampil: dua perubahan beruntun tidak saling mendahului
+            if (fadeTo.put(v, a) == a) return
             if (Motion.on()) v.animate().alpha(a).setStartDelay(0).setDuration(Motion.MED).setInterpolator(Motion.STANDARD).start() else v.alpha = a
         }
         fade(undoBtn, if (undo.isEmpty()) 0.35f else 1f)
@@ -2571,7 +2829,7 @@ class DocEditorActivity : AppCompatActivity() {
 
     /** Paragraf baru setelah [p] meniru formatnya (judul -> Normal, seperti Word). */
     private fun nextPf(p: EPara, atEnd: Boolean): ParaFmt =
-        if (atEnd && doc.styles.headingLevel(p.pf.style) > 0) ParaFmt() else p.pf
+        if (atEnd && doc.styles.headingLevel(p.pf.style) > 0) ParaFmt() else if (atEnd && p.pf.outline != null) p.pf.copy(outline = null) else p.pf
 
     fun splitAtNewlines(e: ParaEdit, start: Int, count: Int) {
         ensureRendered()
@@ -2601,7 +2859,7 @@ class DocEditorActivity : AppCompatActivity() {
         p.text = firstText; p.fmts = firstFmts
         applyParaLook(p, relayout = false)
         e.bind(p)
-        var idx = owner.list.indexOf(p)
+        val at = owner.list.indexOf(p); var idx = at
         var last: EPara = p
         val tpl = if (p.origin >= 0) p.origin else p.tpl
         for (k in 1 until pieces.size) {
@@ -2611,6 +2869,10 @@ class DocEditorActivity : AppCompatActivity() {
             owner.list.add(idx, np)
             owner.box.addView(paraRow(np, owner).root, idx)
             last = np
+        }
+        // Enter di awal teks: penanda tujuan (daftar isi, tautan) ikut teksnya, tidak tertinggal di baris kosong di atasnya
+        if (firstText.isBlank() && (p.marks.isNotEmpty() || p.points.isNotEmpty())) (at + 1..idx).firstNotNullOfOrNull { k -> (owner.list[k] as? EPara)?.takeIf { it.text.isNotBlank() } }?.let { q ->
+            q.marks = p.marks; q.points = p.points; p.marks = emptyList(); p.points = emptyList()
         }
         refreshLists()
         rows[last]?.editor?.let { ed ->
@@ -2659,13 +2921,12 @@ class DocEditorActivity : AppCompatActivity() {
                     prev.fmts = prev.fmts + p.fmts
                     prev.points = (prev.points + p.points).distinct(); prev.marks = (prev.marks + p.marks).distinct()
                     owner.list.removeAt(i)
-                    rows.remove(p)?.let { owner.box.removeView(it.root) }
-                    owners.remove(p)
+                    forget(p)?.let { owner.box.removeView(it.root) }
                     rows[prev]?.editor?.let { ed -> applyParaLook(prev, relayout = false); ed.bind(prev); focusEditor(ed, join) }
                 }
             }
             is EBreak, is EImage -> command { removeBlock(prev, owner) }
-            is EToc -> {}
+            is EToc -> { e.clearFocus(); toc.menu(prev, prev.entries.lastIndex) }
             is ETable -> {
                 val lastCellPara = prev.rows.lastOrNull()?.cells?.lastOrNull()?.paras?.lastOrNull()
                 lastCellPara?.let { lp -> rows[lp]?.editor?.let { focusEditor(it, it.length()) } }
@@ -2759,6 +3020,7 @@ class DocEditorActivity : AppCompatActivity() {
     }
 
     private fun insertPageBreak() = command {
+        if (st.isKop) return@command
         syncAll()
         insertBlocksAfterCurrent(listOf(EBreak()))
     }
@@ -2831,7 +3093,7 @@ class DocEditorActivity : AppCompatActivity() {
     }
 
     private fun insertTable(r: Int, c: Int, header: Boolean) {
-        val tw = doc.page?.textWidth ?: 9026
+        val tw = book.page?.textWidth ?: 9026
         val colW = tw / c
         val t = ETable(-1, MutableList(r) { ri ->
             ERow(-1, MutableList(c) {
@@ -2868,7 +3130,7 @@ class DocEditorActivity : AppCompatActivity() {
                         val tp = c.paras.firstOrNull()
                         ECell(-1, arrayListOf(EPara.blank(tp?.let { if (it.origin >= 0) it.origin else it.tpl } ?: -1, tp?.pf ?: ParaFmt(),
                             tp?.fmts?.firstOrNull() ?: CharFmt.EMPTY)), c.span, false, if (ri == 0 && t.rows.size > 1) t.rows[1].cells.getOrNull(row.cells.indexOf(c))?.fill else c.fill,
-                            if (c.origin >= 0) c.origin else c.tplCell)
+                            if (c.origin >= 0) c.origin else c.tplCell, vAlign = c.vAlign, lines = c.lines)
                     }, if (row.origin >= 0) row.origin else row.tplRow)
                     t.rows.add(ri + 1, nr)
                 }
@@ -2880,7 +3142,7 @@ class DocEditorActivity : AppCompatActivity() {
                         val src = rw.cells.getOrNull(ci) ?: continue
                         val tp = src.paras.firstOrNull()
                         rw.cells.add(ci + 1, ECell(-1, arrayListOf(EPara.blank(tp?.let { if (it.origin >= 0) it.origin else it.tpl } ?: -1, tp?.pf ?: ParaFmt(),
-                            tp?.fmts?.firstOrNull() ?: CharFmt.EMPTY)), 1, false, src.fill, if (src.origin >= 0) src.origin else src.tplCell))
+                            tp?.fmts?.firstOrNull() ?: CharFmt.EMPTY)), 1, false, src.fill, if (src.origin >= 0) src.origin else src.tplCell, vAlign = src.vAlign, lines = src.lines))
                     }
                 }
                 "colDel" -> {
@@ -2897,7 +3159,7 @@ class DocEditorActivity : AppCompatActivity() {
             // hanya tabel ini yang dibangun ulang (dulu seluruh dokumen — lama pada dokumen besar)
             if (doc.body.indexOf(t) == tIdx && tIdx >= 0) rerenderBlock(t, oldParas)
             else if (tIdx >= 0 && tIdx < pageBox.childCount && doc.body.indexOf(t) < 0) {
-                for (p in oldParas) { rows.remove(p); owners.remove(p) }
+                for (p in oldParas) forget(p)
                 pageBox.removeViewAt(tIdx)
                 if (doc.body.isEmpty() || doc.body.last() !is EPara) {
                     val np = EPara.blank(-1, ParaFmt()); doc.body.add(np); pageBox.addView(paraRow(np, Owner(doc.body, pageBox, null, null, null)).root)
@@ -2918,8 +3180,15 @@ class DocEditorActivity : AppCompatActivity() {
             val bytes = Files.readOrNull(this@DocEditorActivity, uri) ?: error("Gambar tidak dapat dibaca")
             prepareImage(bytes)
         }) { res ->
-            res.onSuccess { img -> command { syncAll(); insertBlocksAfterCurrent(listOf(img)) } }.onFailure { fail(it) }
+            res.onSuccess { img -> command { syncAll(); insertBlocksAfterCurrent(listOf(inKop(img))) } }.onFailure { fail(it) }
         }
+    }
+
+    /** Di kop, gambar baru setinggi ± 2 cm (ukuran lazim sebuah logo), tidak lebih lebar dari area tulisnya. */
+    private fun inKop(img: EImage): EImage {
+        if (!st.isKop) return img
+        val room = (book.page?.textWidth ?: 9026) / 1134f          // dalam satuan 2 cm
+        return img.with(widthFrac = (1f / (img.ratio * room)).coerceIn(0.05f, 1f), align = cur()?.let { effOf(it.para).align }?.coerceIn(0, 2) ?: 0)
     }
 
     /** Putaran/pantulan menurut EXIF; null = sudah tegak. */
@@ -2963,7 +3232,7 @@ class DocEditorActivity : AppCompatActivity() {
     ) { bmp, _ ->
         val out = ByteArrayOutputStream()
         bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
-        command { syncAll(); insertBlocksAfterCurrent(listOf(EImage(out.toByteArray(), "png", bmp.width, bmp.height, 0.3f))) }
+        command { syncAll(); insertBlocksAfterCurrent(listOf(inKop(EImage(out.toByteArray(), "png", bmp.width, bmp.height, 0.3f)))) }
     }
 
     // =========================================================================================
@@ -3083,13 +3352,7 @@ class DocEditorActivity : AppCompatActivity() {
         return false
     }
 
-    private fun scrollToView(v: View) {
-        scroll.post {
-            var y = 0; var cur: View? = v
-            while (cur != null && cur !== scroll) { y += cur.top; cur = cur.parent as? View }
-            scroll.smoothScrollTo(0, max(0, y - dp(120)))
-        }
-    }
+    private fun scrollToView(v: View) { scroll.post { bring(pageStack, boundsIn(v, pageStack).top - dp(120), 0f) } }
 
     private fun replaceOne(q: String, r: String, matchCase: Boolean) {
         val e = cur()
@@ -3166,7 +3429,7 @@ class DocEditorActivity : AppCompatActivity() {
         val tmp = File(cacheDir, "decrypted_print_$draftId.docx")
         // tumpukan besar: dokumen bertingkat dalam aman dari StackOverflow (sama dengan penampil)
         Thread(null, {
-            val pages = try { synchronized(saveLock) { doc.save(tmp) }; OfficeView.render(this, Uri.fromFile(tmp), docName, "docx") } catch (_: Throwable) { null } finally { tmp.delete() }
+            val pages = try { synchronized(saveLock) { book.save(tmp) }; OfficeView.render(this, Uri.fromFile(tmp), docName, "docx") } catch (_: Throwable) { null } finally { tmp.delete() }
             runOnUiThread {
                 if (isFinishing || isDestroyed) { pages?.close(); return@runOnUiThread }
                 if (pages == null) printSimple(pdf, waiting) else printPages(pdf, pages, waiting)
@@ -3215,7 +3478,7 @@ class DocEditorActivity : AppCompatActivity() {
 
     /** Cara sederhana: isi dokumen tanpa susunan halaman mode baca (catatan terkumpul di akhir). */
     private fun printSimple(pdf: Boolean, waiting: android.app.Dialog) {
-        val html = doc.toHtml(docName) { b ->
+        val html = book.toHtml(docName) { b ->
             val mime = when {
                 b.size > 3 && b[0] == 0x89.toByte() && b[1] == 'P'.code.toByte() -> "image/png"
                 b.size > 2 && b[0] == 0xFF.toByte() && b[1] == 0xD8.toByte() -> "image/jpeg"
@@ -3270,12 +3533,16 @@ class DocEditorActivity : AppCompatActivity() {
             "Tautan: pilih teks, lalu Sisipkan → Tautan. Alamat web dan email yang diketik langsung menjadi tautan. Ketuk tautan untuk membuka, mengubah, atau melepasnya.",
             "Komentar: pilih teks, lalu ketuk Komentar. Ketuk gelembung di tepi kanan halaman untuk membalas atau menandainya selesai.",
             "Catatan kaki: taruh kursor sesudah kata, lalu Sisipkan → Catatan Kaki. Nomornya diurutkan sendiri; ketuk nomor atau catatannya untuk mengubah.",
+            "Kop dan kaki halaman: ketuk tepi atas atau bawah kertas untuk mengisinya, lalu ketuk Selesai atau isi dokumen. Nomor halaman, tanggal, dan garisnya ada di tab Kop & Kaki.",
+            "Kop surat: Sisipkan → Kop Surat. Isi nama, alamat, dan logonya sekali; berikutnya tinggal dipilih dari yang tersimpan.",
+            "Daftar isi: beri gaya Judul 1 sampai 3 pada judul-judulnya, lalu Sisipkan → Daftar Isi. Isi dan nomor halamannya ikut berubah sendiri; ketuk barisnya untuk menuju judulnya.",
+            "Tab Tinjau → Daftar Judul menampilkan kerangka dokumen: ketuk untuk pindah, ketuk titik tiga untuk mengubah tingkatnya.",
             "Saat kursor berada di tabel, muncul tab “Tabel” untuk menambah/menghapus baris & kolom.",
             "Tab Tata Letak: ukuran kertas (A4/F4), orientasi, margin (termasuk 4-4-3-3 untuk skripsi), dan spasi.",
             "Ketuk gambar atau tanda tangan untuk mengubah ukuran, menggesernya ke atas/bawah, atau menghapusnya.",
             "Bingung letak spasi? Tab Tinjau → Tanda Spasi menampilkan titik di setiap spasi dan ¶ di akhir paragraf.",
             "Salah hapus? Tombol Urungkan / Ulangi di atas untuk membatalkan atau mengulang. Tombol − / + di bawah untuk memperbesar tampilan.",
-            "Format asli dokumen (header, footer, gaya, gambar) selalu dipertahankan saat disimpan."
+            "Format asli dokumen (gaya, gambar, dan bagian yang tidak bisa diubah di sini) selalu dipertahankan saat disimpan."
         )
         val pad = vbox().apply { setPadding(dp(20), 0, dp(20), dp(24)) }
         tips.forEachIndexed { i, s ->
@@ -3315,7 +3582,7 @@ class DocEditorActivity : AppCompatActivity() {
         AlertDialog.Builder(this).setTitle("Nama dokumen").setView(box)
             .setPositiveButton("OK") { _, _ ->
                 docName = et.text.toString().trim().ifBlank { docName }
-                titleTv.text = docName; savedFile = null
+                titleTv.text = docName; savedFile = null; kop.retitle()
             }.setNegativeButton("Batal", null).show()
     }
 
@@ -3327,13 +3594,13 @@ class DocEditorActivity : AppCompatActivity() {
         if (secureMode && savedFile == null) {
             val out = Files.namedOut(this, docName, "docx")
             setStatus("Menyimpan…", C.MUTED)   // Modul 10: diterima segera; "Tersimpan" hanya setelah revisi ditulis
-            work("Menyimpan…", { synchronized(saveLock) { doc.save(out) } }) { res -> res.onSuccess { onSaved(out, false, rev); after?.invoke() }.onFailure { saveFailed(it) { save(asNew0, after) } } }
+            work("Menyimpan…", { synchronized(saveLock) { book.save(out) } }) { res -> res.onSuccess { onSaved(out, false, rev); after?.invoke() }.onFailure { saveFailed(it) { save(asNew0, after) } } }
             return
         }
         val target = savedFile
         if (!asNew && target != null) {
             setStatus("Menyimpan…", C.MUTED)   // Modul 10: diterima segera; "Tersimpan" hanya setelah revisi ditulis
-            work("Menyimpan…", { synchronized(saveLock) { doc.save(target) } }) { res ->
+            work("Menyimpan…", { synchronized(saveLock) { book.save(target) } }) { res ->
                 res.onSuccess { onSaved(target, false, rev); after?.invoke() }.onFailure { saveFailed(it) { save(asNew0, after) } }
             }
             return
@@ -3341,9 +3608,9 @@ class DocEditorActivity : AppCompatActivity() {
         saveSheet("Simpan Dokumen Word", "Format asli dokumen tetap dipertahankan", docName, null, 0, "Simpan", ext = "docx") { name, _ ->
             val out = Files.namedOut(this, name, "docx")
             setStatus("Menyimpan…", C.MUTED)   // Modul 10: diterima segera; "Tersimpan" hanya setelah revisi ditulis
-            work("Menyimpan dokumen…", { synchronized(saveLock) { doc.save(out) } }) { res ->
+            work("Menyimpan dokumen…", { synchronized(saveLock) { book.save(out) } }) { res ->
                 res.onSuccess {
-                    docName = name; titleTv.text = name
+                    docName = name; titleTv.text = name; kop.retitle()
                     onSaved(out, after == null, rev)
                     after?.invoke()
                 }.onFailure { saveFailed(it) { save(asNew0, after) } }
@@ -3357,10 +3624,10 @@ class DocEditorActivity : AppCompatActivity() {
      */
     private fun saveFailed(t: Throwable, retry: () -> Unit) {
         setStatus("Gagal menyimpan · perubahan aman di draf", C.RED)
-        if (!secureMode && lockedProt == null && ::doc.isInitialized) {
+        if (!secureMode && lockedProt == null && ::book.isInitialized) {
             val name = docName; val saved = savedFile?.path; val app = applicationContext
             Perf.writer.execute {
-                try { DocDrafts.write(app, draftId, name, saved) { f -> synchronized(saveLock) { doc.save(f) } } } catch (_: Throwable) {}
+                try { DocDrafts.write(app, draftId, name, saved) { f -> synchronized(saveLock) { book.save(f) } } } catch (_: Throwable) {}
             }
         }
         val m = when (t) {
