@@ -250,7 +250,7 @@ object MarkRules {
         val a = at + p; val b = at + n - s
         if (a >= b) return changed
         val l = f.getOrNull(a - 1); val r = f.getOrNull(b)
-        val old = c.toList().subList(p, c.size - s).filter { it.note == null }
+        val old = c.toList().subList(p, c.size - s).filter { it.note == null && it.fld == null }
         val u = old.firstOrNull()?.link?.takeIf { x -> old.all { it.link == x } } ?: l?.link?.takeIf { it == r?.link }
         val near = common(l ?: before, r ?: after)
         val over = old.map { it.cm }.reduceOrNull { x, y -> x?.filter { y?.contains(it) == true } }
@@ -259,6 +259,8 @@ object MarkRules {
         val look = when {
             typed != null -> typed.look
             shed -> old.firstOrNull { it.link == null }?.look ?: plainLook(f, b, a, link)
+            // tepat sesudah nomor halaman, tanggal, dsb.: bentuk hurufnya diteruskan
+            l?.fld != null && f[a] == CharFmt.EMPTY -> l.look
             else -> null
         }
         for (k in a until b) set(k, (look ?: f[k].look).let { x -> if (u != null || cm != null) x.copy(link = u, cm = cm) else x })
@@ -318,7 +320,7 @@ object CommentTones {
     }
 }
 
-/** Komentar & catatan sebuah dokumen untuk mode baca; diisi [DocxHtml] selagi menyusun halamannya. */
+/** Judul, komentar & catatan sebuah dokumen untuk mode baca; diisi [DocxHtml] selagi menyusun halamannya. */
 class ReadMarks(
     /** Urut dokumen; tiap percakapan diikuti balasannya. */
     val comments: List<DocComment>,
@@ -326,9 +328,12 @@ class ReadMarks(
     val quotes: Map<Int, String>,
     /** Kunci "f:3" (kaki halaman) atau "e:2" (akhir dokumen), urut dokumen. */
     val notes: Map<String, ReadNote>,
-    val tones: Map<String, Int>
+    val tones: Map<String, Int>,
+    /** Judul-judul dokumen, urut; indeksnya = `data-h` di halaman. */
+    val heads: List<ReadHead> = emptyList()
 )
 class ReadNote(val label: String, val text: String, val end: Boolean)
+class ReadHead(val level: Int, val num: String, val title: String)
 
 // =============================================================================================
 // Tempat tautan, komentar & penanda di XML asli
