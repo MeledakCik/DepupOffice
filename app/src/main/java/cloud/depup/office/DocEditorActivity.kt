@@ -425,6 +425,7 @@ class DocEditorActivity : AppCompatActivity() {
         st = Stage(book, PagedBox(this).apply {
             // ratusan kolom teks: jangan dilacak Autofill / Content Capture sistem tiap kali digulir
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+            spacing = book.spacing
         })
         home = st
         pageStack = PageStack(this, pageBox)
@@ -1436,7 +1437,7 @@ class DocEditorActivity : AppCompatActivity() {
 
     private fun paraRow(p: EPara, owner: Owner): ParaRow {
         val root = EdgeRow(this)
-        if (p.pageBreak) { root.add(breakLabel()); pageBox.breakBefore.add(root) }
+        if (p.breakAfter) pageBox.breakAfter.add(root)
         if (p.locked) pageBox.sectAfter.add(root)
         val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val label = TextView(this).apply { includeFontPadding = true; visibility = View.GONE }
@@ -1450,6 +1451,7 @@ class DocEditorActivity : AppCompatActivity() {
         if (p.hasObject && !st.isKop) root.add(tv("Ada kotak teks / objek di sini. Terlihat di mode baca dan tetap ikut tersimpan.", 10.5f, C.MUTED).apply {
             gravity = Gravity.CENTER; background = shape(C.SURFACE2, 6); setPadding(dp(6), dp(5), dp(6), dp(5))
         }, top = 2)
+        root.bare = { ed.length() == 0 && imgs.childCount == 0 && !p.hasObject }
         val pr = ParaRow(root, label, ed, imgs)
         rows[p] = pr
         owners[p] = owner
@@ -1482,6 +1484,8 @@ class DocEditorActivity : AppCompatActivity() {
         val ed = r.editor
         val e = doc.effPara(p.pf)
         val base = doc.runBase(p.pf)
+        // mulai di halaman baru: karena ganti halaman di awalnya, atau karena format/gaya paragrafnya
+        if ((p.pageBreak || e.newPage == true) && owners[p]?.cell == null) pageBox.breakBefore.add(r.root) else pageBox.breakBefore.remove(r.root)
         ed.ptPx = ptPx()
         ed.base = base
         val cellFill = owners[p]?.cell?.fill
@@ -1543,18 +1547,24 @@ class DocEditorActivity : AppCompatActivity() {
         var top = twPx(eff.before)
         var bottom = twPx(eff.after)
         val list = owners[p]?.list
-        val i = if (eff.contextual == true || eff.edges != null) list?.indexOf(p) ?: -1 else -1
+        val cell = owners[p]?.cell != null
+        val i = if (cell || eff.contextual == true || eff.edges != null) list?.indexOf(p) ?: -1 else -1
         // garis tepi paragraf; yang berurutan dengan garis & inden sama menjadi satu kotak, seperti di Word
         r.root.edge(eff.edges?.let { e ->
             fun mate(q: EBlock?) = q is EPara && doc.effPara(q.pf).let { it.edges == e && it.left == eff.left && it.right == eff.right }
             e.copy(top = if (mate(list?.getOrNull(i - 1))) null else e.top, bottom = if (mate(list?.getOrNull(i + 1))) e.between else e.bottom, between = null)
-        }, ptPx())
+        }, ptPx(), owners[p]?.table == null)
         if (eff.contextual == true) {
             fun same(q: EBlock?) = q is EPara && doc.effPara(q.pf).let { it.contextual == true && it.style == eff.style }
             if (i >= 0) {
                 if (same(list!!.getOrNull(i - 1))) top = 0
                 if (same(list.getOrNull(i + 1))) bottom = 0
             }
+        }
+        // di dalam sel tidak ada [PagedBox] yang menata jaraknya
+        if (cell && top > 0) (list?.getOrNull(i - 1) as? EPara)?.let { q ->
+            val e = doc.effPara(q.pf); val after = if (e.contextual == true && eff.contextual == true && e.style == eff.style) 0 else twPx(e.after)
+            top = doc.spacing.gap(after, top) - after
         }
         val lp = r.root.layoutParams as? LinearLayout.LayoutParams
         if (lp != null) {
@@ -1833,7 +1843,6 @@ class DocEditorActivity : AppCompatActivity() {
         tb.table = CullLinear(this).apply { orientation = LinearLayout.VERTICAL }
         tb.root = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = !st.isKop
-            if (!st.isKop) setPadding(0, dp(4), 0, dp(4))
             addView(tb.table, android.widget.FrameLayout.LayoutParams(WRAP, WRAP,
                 when (t.align) { 1 -> Gravity.CENTER_HORIZONTAL; 2 -> Gravity.END; else -> Gravity.START }))
         }
@@ -1842,22 +1851,23 @@ class DocEditorActivity : AppCompatActivity() {
     private fun tableRowView(t: ETable, row: ERow, colPx: List<Int>): View {
         val rowBox = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         var col = 0
-        // jarak tepi sel bawaan Word (108 twip) pada skala kertas; dulu 4dp tetap → kolom sempit hampir tak bersisa
-        val padX = twPx(108)
+        val look = t.look
+        // jarak tepi sel pada skala kertas (bawaan Word 108 twip di samping, tanpa jarak di atas & bawah): tinggi tabel sama
+        // dengan mode baca dan hasil cetak, jadi isi sesudahnya jatuh di halaman yang sama
+        val padL = twPx(look?.padL ?: 108); val padR = twPx(look?.padR ?: 108); val padT = twPx(look?.padT ?: 0) + if (t.bordered && !st.isKop) max(1, twPx(10)) else 0; val padB = twPx(look?.padB ?: 0)
+        rowBox.minimumHeight = twPx(row.minH)
         for (cell in row.cells) {
             val wpx = (col until min(colPx.size, col + cell.span)).sumOf { colPx[it] }.coerceAtLeast(1)
             col += cell.span
-            val pad = min(padX, wpx / 6)
-            val look = t.look
             val cb = if (look != null && st.isKop) CellBox(this, ptPx(), CellBox.linesOf(t, row, cell), cell.fill).apply {
-                setPadding(min(twPx(look.padL), wpx / 6), 0, min(twPx(look.padR), wpx / 6), 0)
+                setPadding(min(padL, wpx / 6), padT, min(padR, wpx / 6), padB)
             } else LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 background = GradientDrawable().apply {
                     setColor(cell.fill ?: Color.WHITE)
                     setStroke(max(1, dp(1) / 2), if (t.bordered) 0xFF6B6F7A.toInt() else 0xFFD0D3DA.toInt())
                 }
-                setPadding(pad, dp(2), pad, dp(2))
+                setPadding(min(padL, wpx / 6), padT, min(padR, wpx / 6), padB)
             }
             cb.gravity = when (cell.vAlign) { 1 -> Gravity.CENTER_VERTICAL; 2 -> Gravity.BOTTOM; else -> Gravity.TOP }
             val owner = Owner(asBlocks(cell.paras), cb, cell, row, t, (wpx - cb.paddingLeft - cb.paddingRight).coerceAtLeast(1))
@@ -1903,8 +1913,8 @@ class DocEditorActivity : AppCompatActivity() {
     /** Tinggi bilah atas yang menutupi area tulis. */
     internal fun topInset(): Int = glass?.topBar?.let { if (it.visibility == View.VISIBLE) it.bottom else 0 } ?: 0
     /** Lebar baris teks [ed] (px) dan jarak tepi kirinya dari tepi kiri kolom: untuk perhentian tab. */
-    internal fun roomOf(ed: ParaEdit): Int = roomFor(ed.para) - insetOf(ed) - (rows[ed.para]?.root?.paddingRight ?: 0)
-    internal fun insetOf(ed: ParaEdit): Int = rows[ed.para]?.root?.paddingLeft ?: 0
+    internal fun roomOf(ed: ParaEdit): Int = roomFor(ed.para) - insetOf(ed) - (rows[ed.para]?.root?.insetR ?: 0)
+    internal fun insetOf(ed: ParaEdit): Int = rows[ed.para]?.root?.insetL ?: 0
     internal fun effOf(p: EPara): ParaFmt = book.effPara(p.pf)
     internal fun docTitle(): String = docName
     internal fun snapMain(): Snap = snapshot()
@@ -1975,7 +1985,7 @@ class DocEditorActivity : AppCompatActivity() {
     /** Paragraf sesudah [p] digabung ke dalamnya dengan ganti baris ("BAB I" dan judul babnya). */
     internal fun joinNext(p: EPara) {
         val i = doc.body.indexOf(p); val n = doc.body.getOrNull(i + 1) as? EPara ?: return
-        if (i < 0 || n.locked || n.hasObject || n.images.isNotEmpty() || n.pageBreak) return
+        if (i < 0 || n.locked || n.hasObject || n.images.isNotEmpty() || n.pageBreak || n.breakAfter || p.breakAfter) return
         p.text += "\n" + n.text; p.fmts = p.fmts + (p.fmts.lastOrNull()?.look ?: CharFmt.EMPTY) + n.fmts
         p.points = (p.points + n.points).distinct(); p.marks = (p.marks + n.marks).distinct()
         p.pf = p.pf.copy(after = effOf(n).after)
@@ -2467,7 +2477,7 @@ class DocEditorActivity : AppCompatActivity() {
                 is EToc -> tocs.add(l as EToc to f)
             }
         }
-        for ((l, f) in pairs) if (l.pageBreak != f.pageBreak || l.hasObject != f.hasObject || l.locked != f.locked) return false
+        for ((l, f) in pairs) if (l.pageBreak != f.pageBreak || l.breakAfter != f.breakAfter || l.hasObject != f.hasObject || l.locked != f.locked) return false
         ensureRendered()
         var listsChanged = false
         for ((l, f) in pairs) {
@@ -2829,7 +2839,7 @@ class DocEditorActivity : AppCompatActivity() {
 
     /** Paragraf baru setelah [p] meniru formatnya (judul -> Normal, seperti Word). */
     private fun nextPf(p: EPara, atEnd: Boolean): ParaFmt =
-        if (atEnd && doc.styles.headingLevel(p.pf.style) > 0) ParaFmt() else if (atEnd && p.pf.outline != null) p.pf.copy(outline = null) else p.pf
+        (if (atEnd && doc.styles.headingLevel(p.pf.style) > 0) ParaFmt() else if (atEnd && p.pf.outline != null) p.pf.copy(outline = null) else p.pf).let { if (it.newPage == true) it.copy(newPage = null) else it }
 
     fun splitAtNewlines(e: ParaEdit, start: Int, count: Int) {
         ensureRendered()
@@ -2855,6 +2865,8 @@ class DocEditorActivity : AppCompatActivity() {
             pieces.add(t.substring(from, k) to p.fmts.copyOfRange(from, k))
             from = k + 1
         }
+        // paragraf ini memegang ganti halaman atau akhir bagian: keduanya harus tetap sesudah teks yang paling bawah
+        if (p.breakAfter || p.locked) { splitAbove(e, p, owner, pieces); return }
         val (firstText, firstFmts) = pieces[0]
         p.text = firstText; p.fmts = firstFmts
         applyParaLook(p, relayout = false)
@@ -2888,11 +2900,40 @@ class DocEditorActivity : AppCompatActivity() {
         scheduleStatus()
     }
 
+    /** Seperti [splitAtNewlines], tetapi [p] menjadi potongan terakhir dan potongan sebelumnya paragraf baru di atasnya. */
+    private fun splitAbove(e: ParaEdit, p: EPara, owner: Owner, pieces: List<Pair<String, Array<CharFmt>>>) {
+        val at = owner.list.indexOf(p); val tpl = if (p.origin >= 0) p.origin else p.tpl
+        val new = pieces.dropLast(1).map { (t, f) -> EPara(-1, t, f, p.pf, tpl) }
+        val (text, fmts) = pieces.last()
+        // penanda tujuan & komentar tanpa sorotan tetap di teks yang ditinggalinya
+        (new.firstOrNull { it.text.isNotBlank() })?.takeIf { text.isBlank() || pieces[0].first.isNotBlank() }?.let { q -> q.marks = p.marks; q.points = p.points; p.marks = emptyList(); p.points = emptyList() }
+        if (p.pageBreak) { new[0].pageBreak = true; p.pageBreak = false }
+        p.pf = nextPf(p, text.isEmpty()); p.text = text; p.fmts = fmts
+        new.forEachIndexed { k, n -> owner.list.add(at + k, n); owner.box.addView(paraRow(n, owner).root, at + k) }
+        applyParaLook(p, relayout = false); e.bind(p)
+        refreshLists()
+        if (text.isEmpty()) new.last().fmts.let { f -> e.setFmts(emptyArray(), if (f.isEmpty()) CharFmt.EMPTY else MarkRules.plainLook(f, f.size, f.size, marks.linkLook)) }
+        focusEditor(e, 0)
+        rows[new.last()]?.editor?.let { marks.typedSpace(it, it.length()) }
+        scheduleStatus()
+    }
+
     fun backspaceAtStart(e: ParaEdit) {
         ensureRendered()
         val p = e.para
         val owner = owners[p] ?: return
         val eff = doc.effPara(p.pf)
+        // seperti di Word: yang pertama dihapus adalah ganti halamannya, bukan batas paragrafnya
+        val above = owner.list.getOrNull(owner.list.indexOf(p) - 1) as? EPara
+        if (owner.cell == null && (p.pageBreak && !(p.text.isEmpty() && e.length() == 0) || above?.breakAfter == true || eff.newPage == true)) {
+            command {
+                e.sync()
+                if (p.pageBreak) p.pageBreak = false else if (above?.breakAfter == true) { above.breakAfter = false; rows[above]?.let { pageBox.breakAfter.remove(it.root) } }
+                else p.pf = p.pf.copy(newPage = if (doc.styles.paraBase(p.pf.style).newPage == true) false else null)
+                applyParaLook(p); pageBox.requestLayout()
+            }
+            removedToast("Ganti halaman"); return
+        }
         if ((eff.numId ?: 0) > 0) {
             command {
                 e.sync()
@@ -2911,6 +2952,17 @@ class DocEditorActivity : AppCompatActivity() {
         when (val prev = owner.list[i - 1]) {
             is EPara -> {
                 if (owner.cell?.locked == true) return
+                // baris kosong di atasnya yang hilang, bukan paragraf ini: judul tetap judul (seperti di Word)
+                if (textOf(prev).isEmpty() && prev.images.isEmpty() && !prev.hasObject && !prev.locked && owner.cell?.locked != true) {
+                    command {
+                        e.sync()
+                        p.points = (prev.points + p.points).distinct(); p.marks = (prev.marks + p.marks).distinct()
+                        owner.list.removeAt(i - 1); forget(prev)?.let { owner.box.removeView(it.root) }
+                        focusEditor(e, 0)
+                    }
+                    if (prev.pageBreak) removedToast("Ganti halaman")
+                    return
+                }
                 if (p.locked || p.images.isNotEmpty() || p.hasObject) {
                     rows[prev]?.editor?.let { focusEditor(it, it.length()) }; return
                 }
@@ -2920,6 +2972,7 @@ class DocEditorActivity : AppCompatActivity() {
                     prev.text += p.text
                     prev.fmts = prev.fmts + p.fmts
                     prev.points = (prev.points + p.points).distinct(); prev.marks = (prev.marks + p.marks).distinct()
+                    if (p.breakAfter) { prev.breakAfter = true; rows[prev]?.let { pageBox.breakAfter.add(it.root) } }
                     owner.list.removeAt(i)
                     forget(p)?.let { owner.box.removeView(it.root) }
                     rows[prev]?.editor?.let { ed -> applyParaLook(prev, relayout = false); ed.bind(prev); focusEditor(ed, join) }
@@ -3131,7 +3184,7 @@ class DocEditorActivity : AppCompatActivity() {
                         ECell(-1, arrayListOf(EPara.blank(tp?.let { if (it.origin >= 0) it.origin else it.tpl } ?: -1, tp?.pf ?: ParaFmt(),
                             tp?.fmts?.firstOrNull() ?: CharFmt.EMPTY)), c.span, false, if (ri == 0 && t.rows.size > 1) t.rows[1].cells.getOrNull(row.cells.indexOf(c))?.fill else c.fill,
                             if (c.origin >= 0) c.origin else c.tplCell, vAlign = c.vAlign, lines = c.lines)
-                    }, if (row.origin >= 0) row.origin else row.tplRow)
+                    }, if (row.origin >= 0) row.origin else row.tplRow, row.minH)
                     t.rows.add(ri + 1, nr)
                 }
                 "rowDel" -> if (t.rows.size > 1) t.rows.removeAt(ri) else doc.body.remove(t)

@@ -83,13 +83,15 @@ data class ParaFmt(
     val tabs: List<TabStop>? = null,
     val edges: ParaEdges? = null,
     /** Tingkat kerangka 0–8 (9 = teks isi), bila ditulis langsung. */
-    val outline: Int? = null
+    val outline: Int? = null,
+    /** w:pageBreakBefore: paragraf ini selalu mulai di halaman baru (sering dari gaya judul babnya). */
+    val newPage: Boolean? = null
 ) {
     fun over(o: ParaFmt): ParaFmt = ParaFmt(
         o.style ?: style, o.align ?: align, o.line ?: line, if (o.line != null) o.lineRule else lineRule,
         o.before ?: before, o.after ?: after, o.left ?: left, o.right ?: right, o.firstLine ?: firstLine,
         o.numId ?: numId, if (o.numId != null) o.ilvl else ilvl, o.contextual ?: contextual,
-        TabStop.merge(tabs, o.tabs), o.edges ?: edges, o.outline ?: outline
+        TabStop.merge(tabs, o.tabs), o.edges ?: edges, o.outline ?: outline, o.newPage ?: newPage
     )
 }
 
@@ -151,7 +153,10 @@ class EPara(
 ) : EBlock() {
     var images: MutableList<ImgRef> = ArrayList()
     var hasObject = false
+    /** Diawali ganti halaman (w:br): isinya di halaman baru. Tanpa isi, barisnya tetap di halaman lama. */
     var pageBreak = false
+    /** Diakhiri ganti halaman: paragraf ini di halaman lama, yang sesudahnya di halaman baru. */
+    var breakAfter = false
     /** Paragraf pembawa pemisah bagian (section) tidak boleh dihapus. */
     var locked = false
     /** Komentar yang menempel di paragraf ini tanpa menyorot satu huruf pun. Tidak pernah diubah di tempat. */
@@ -160,7 +165,7 @@ class EPara(
     var marks: List<String> = emptyList()
 
     override fun deepCopy(): EPara = EPara(origin, text, fmts.copyOf(), pf, tpl).also {
-        it.images = ArrayList(images); it.hasObject = hasObject; it.pageBreak = pageBreak; it.locked = locked; it.points = points; it.marks = marks
+        it.images = ArrayList(images); it.hasObject = hasObject; it.pageBreak = pageBreak; it.breakAfter = breakAfter; it.locked = locked; it.points = points; it.marks = marks
     }
 
     /** Komentar & nomor catatan yang ada di paragraf ini, urut kemunculannya. Dihitung sekali per larik format. */
@@ -187,7 +192,7 @@ class EPara(
 
     /** Isi sama persis dengan [o] (perbandingan identitas — murah). */
     fun sameAs(o: EPara): Boolean {
-        if (o.text !== text || o.fmts !== fmts || o.pf !== pf || o.tpl != tpl || o.pageBreak != pageBreak || o.hasObject != hasObject || o.locked != locked || o.points != points || o.marks != marks) return false
+        if (o.text !== text || o.fmts !== fmts || o.pf !== pf || o.tpl != tpl || o.pageBreak != pageBreak || o.breakAfter != breakAfter || o.hasObject != hasObject || o.locked != locked || o.points != points || o.marks != marks) return false
         val a = o.images; val b = images
         if (a.size != b.size) return false
         for (i in a.indices) if (a[i] !== b[i]) return false
@@ -197,7 +202,7 @@ class EPara(
     override fun freeze(): EPara {
         frozen?.let { if (it.sameAs(this)) return it }
         return EPara(origin, text, fmts, pf, tpl).also {
-            it.images = if (images.isEmpty()) ArrayList(0) else ArrayList(images); it.hasObject = hasObject; it.pageBreak = pageBreak; it.locked = locked
+            it.images = if (images.isEmpty()) ArrayList(0) else ArrayList(images); it.hasObject = hasObject; it.pageBreak = pageBreak; it.breakAfter = breakAfter; it.locked = locked
             it.points = points; it.marks = marks
             it.src = this; frozen = it
         }
@@ -234,18 +239,18 @@ class ECell(
     }
 }
 
-class ERow(val origin: Int, val cells: MutableList<ECell>, val tplRow: Int = origin) {
-    fun deepCopy() = ERow(origin, cells.mapTo(ArrayList()) { it.deepCopy() }, tplRow)
+class ERow(val origin: Int, val cells: MutableList<ECell>, val tplRow: Int = origin, /** Tinggi paling sedikit (twip), dari berkasnya. */ val minH: Int = 0) {
+    fun deepCopy() = ERow(origin, cells.mapTo(ArrayList()) { it.deepCopy() }, tplRow, minH)
     @JvmField var frozen: ERow? = null
     fun freeze(): ERow {
         val f = frozen
         if (f != null && f.cells.size == cells.size) { var same = true; for (i in cells.indices) if (cells[i].freeze() !== f.cells[i]) { same = false; break }; if (same) return f }
-        return ERow(origin, cells.mapTo(ArrayList(cells.size)) { it.freeze() }, tplRow).also { frozen = it }
+        return ERow(origin, cells.mapTo(ArrayList(cells.size)) { it.freeze() }, tplRow, minH).also { frozen = it }
     }
 }
 
-/** Rupa tabel di kop & kaki: jarak isi sel dari tepinya (twip) dan garis tiap sisinya (null = menurut gayanya). */
-class TableLook(val padL: Int, val padR: Int, val lines: Map<String, ParaLine?>?)
+/** Rupa tabel: jarak isi sel dari tepinya (twip), dan di kop & kaki juga garis tiap sisinya (null = menurut gayanya). */
+class TableLook(val padL: Int, val padR: Int, val lines: Map<String, ParaLine?>?, val padT: Int = 0, val padB: Int = 0)
 
 class ETable(
     val origin: Int,
@@ -352,6 +357,8 @@ class DocxDocument private constructor(
     /** Kop mana yang tampil di mana. Diganti utuh, tidak pernah diubah di tempat. */
     var kop = KopState(listOf(KopSect()))
     internal var fileKop = kop; private set
+    /** Aturan jarak antarparagraf dokumen ini. */
+    var spacing = SpaceRule(); private set
     /** Isi kop & kaki menurut kuncinya: nama berkasnya, atau "+n" untuk yang baru dibuat. */
     private val stories = LinkedHashMap<String, DocxDocument>()
     val storyKeys: Set<String> get() = stories.keys
@@ -398,7 +405,7 @@ class DocxDocument private constructor(
 
     private fun loadStory(z: ZipFile?) {
         val h = host!!
-        styles = h.styles; numbering = h.numbering; page = h.page; origPage = page
+        styles = h.styles; numbering = h.numbering; page = h.page; origPage = page; spacing = h.spacing
         if (z != null) readPart(z, relsPath())?.let { r ->
             for (t in XmlLite.tokenize(r)) if ((t.kind == XTok.EMPTY || t.kind == XTok.START) && XmlLite.local(t.name) == "Relationship") {
                 val id = XmlLite.attr(t.raw, "Id") ?: continue; val target = XmlLite.attr(t.raw, "Target") ?: continue
@@ -425,7 +432,9 @@ class DocxDocument private constructor(
             for ((slot, id) in s.refs) open(id)?.let { own[slot] = it }
             KopSect(own, s.titlePg, s.numStart, s.numFmt, m("header", 720), m("footer", 720), s.type == "continuous", when (s.type) { "oddPage" -> 1; "evenPage" -> 2; else -> 0 })
         }
-        val even = try { readPart(z, partOf["settings"])?.let { x -> Parsed(x).let { q -> q.toks.firstOrNull { it.kind != XTok.END && XmlLite.local(it.name) == "evenAndOddHeaders" }?.let { !Fmt.isOff(XmlLite.attr(it.raw, Fmt.q(q.w, "val"))) } } } ?: false } catch (_: Exception) { false }
+        val set = try { readPart(z, partOf["settings"]) } catch (_: Exception) { null }
+        spacing = SpaceRule.of(set)
+        val even = try { set?.let { x -> Parsed(x).let { q -> q.toks.firstOrNull { it.kind != XTok.END && XmlLite.local(it.name) == "evenAndOddHeaders" }?.let { !Fmt.isOff(XmlLite.attr(it.raw, Fmt.q(q.w, "val"))) } } } ?: false } catch (_: Exception) { false }
         // tanpa pengaturan bagian di akhir dokumen: bagian terakhirnya tetap ada, dengan ukuran bawaan
         kop = KopState(if (p.bodySectPr < 0) l + KopSect() else l, even)
         fileKop = kop
@@ -1046,7 +1055,7 @@ class DocxDocument private constructor(
             val line = e.line ?: 240
             if (e.lineRule == null || e.lineRule == "auto") css.append("line-height:${"%.2f".format(java.util.Locale.US, line / 240.0 * 1.17)};")
             else css.append("line-height:${line / 20.0}pt;")
-            if (p.pageBreak) sb.append("<div class=\"pb\"></div>")
+            if (p.pageBreak || e.newPage == true) sb.append("<div class=\"pb\"></div>")
             sb.append("<p style=\"").append(css).append("\">")
             for (n in p.marks) sb.append("<a id=\"").append(XmlLite.esc(n)).append("\"></a>")
             labels[p]?.let { sb.append("<span style=\"").append(runCss(base, base)).append("\">").append(XmlLite.esc(it)).append("&#160;</span>") }
@@ -1071,6 +1080,7 @@ class DocxDocument private constructor(
                 if (!im.editable) sb.append("<img src=\"").append(d).append("\" style=\"width:${im.cx / 12700.0}pt\">")
                 else sb.append(picHtml(d, im.cx / 12700.0, im.cy / 12700.0, im.crop, im.style)) } }
             sb.append("</p>")
+            if (p.breakAfter) sb.append("<div class=\"pb\"></div>")
         }
         for (b in body) when (b) {
             is EPara -> para(b)
@@ -1437,6 +1447,7 @@ internal object Fmt {
                             }
                             "sectPr" -> sect = true
                             "outlineLvl" -> f = f.copy(outline = num(a("val")))
+                            "pageBreakBefore" -> f = f.copy(newPage = !isOff(a("val")))
                             "tabs" -> if (t.kind == XTok.START) { inside = l; f = f.copy(tabs = emptyList()) }
                             "pBdr" -> if (t.kind == XTok.START) { inside = l; f = f.copy(edges = ParaEdges()) }
                             "numPr" -> { inNum = t.kind == XTok.START; if (!inNum) f = f.copy(numId = null) }
@@ -1551,6 +1562,7 @@ internal object Fmt {
         if (from.numId != to.numId || from.ilvl != to.ilvl) set(e, w, "numPr", to.numId?.let {
             "<${q(w, "numPr")}><${q(w, "ilvl")} ${q(w, "val")}=\"${to.ilvl ?: 0}\"/><${q(w, "numId")} ${q(w, "val")}=\"$it\"/></${q(w, "numPr")}>"
         })
+        if (from.newPage != to.newPage) set(e, w, "pageBreakBefore", to.newPage?.let { "<${q(w, "pageBreakBefore")}${if (it) "" else " ${q(w, "val")}=\"0\""}/>" })
         if (from.align != to.align) set(e, w, "jc", to.align?.let {
             "<${q(w, "jc")} ${q(w, "val")}=\"${when (it) { 1 -> "center"; 2 -> "right"; 3 -> "both"; else -> "left" }}\"/>"
         })
@@ -2163,7 +2175,13 @@ internal class PInfo(val id: Int, val start: Int, val emptyTag: Boolean) {
     var firstRun = -1
     var anyRun = -1
     var hasObject = false
-    var pageBreak = false
+    /** Ganti halaman di dalam paragraf: tokennya, banyaknya huruf sebelumnya, dan apakah ada gambar sebelumnya. */
+    class Brk(val tok: Int, val at: Int, val pic: Boolean)
+    val brks = ArrayList<Brk>(0)
+    var sawPic = false
+    /** Ganti halaman di ujung sesudah isi paragraf; [leadBrks] = sisanya. */
+    val tailBrks get() = brks.filter { it.at == text.length && (it.pic || text.isNotBlank()) }
+    val leadBrks get() = brks - tailBrks.toSet()
     val images = ArrayList<ImgRef>()
     var cell = -1
     /** Rentang huruf bertautan/berkomentar, nomor catatan (indeks huruf), komentar tanpa sorotan, dan nama penanda. */
@@ -2196,6 +2214,7 @@ internal class CInfo(val id: Int, val start: Int) {
 internal class RowInfo(val id: Int, val start: Int) {
     var end = start
     var trPr: IntRange? = null
+    var minH = 0
     val cells = ArrayList<Int>()
 }
 
@@ -2207,7 +2226,7 @@ internal class TInfo(val id: Int, val start: Int) {
     val rows = ArrayList<Int>()
     var bordered = false
     var align = 0
-    var padL = 108; var padR = 108
+    var padL = 108; var padR = 108; var padT = 0; var padB = 0
     var lines: HashMap<String, ParaLine?>? = null
 }
 
@@ -2427,10 +2446,10 @@ internal class Parsed(xml: String, private val url: (String) -> String? = { null
                         "noBreakHyphen" -> if (par == "r" && p != null) runStack.lastOrNull()?.let { addAtom(p, Atom(i, -1, it), '-') }
                         "br" -> if (par == "r" && p != null) {
                             val type = XmlLite.attr(t.raw, Fmt.q(w, "type"))
-                            if (type == "page" || type == "column") p.pageBreak = true
+                            if (type == "page" || type == "column") p.brks.add(PInfo.Brk(i, p.text.length, p.sawPic))
                             else runStack.lastOrNull()?.let { addAtom(p, Atom(i, -1, it), '\n') }
                         }
-                        "drawing", "pict", "object" -> runStack.lastOrNull()?.let { runs[it].hasDrawing = true }
+                        "drawing", "pict", "object" -> { p?.sawPic = true; runStack.lastOrNull()?.let { runs[it].hasDrawing = true } }
                         "txbxContent" -> if (start) { skip++; p?.hasObject = true }
                         "tbl" -> if (start) {
                             tblDepth++
@@ -2449,6 +2468,7 @@ internal class Parsed(xml: String, private val url: (String) -> String? = { null
                             tb.gridToks.add(i); tb.grid.add(XmlLite.attr(t.raw, Fmt.q(w, "w"))?.toDoubleOrNull()?.toInt() ?: 0)
                         }
                         "tr" -> if (tblDepth == 1 && start) table?.let { tb -> row = RowInfo(rowsI.size, i).also { rowsI.add(it); tb.rows.add(it.id) } }
+                        "trHeight" -> if (tblDepth == 1 && par == "trPr") row?.minH = XmlLite.attr(t.raw, Fmt.q(w, "val"))?.toDoubleOrNull()?.toInt() ?: 0
                         "trPr" -> if (tblDepth == 1 && par == "tr") { if (start) trPrStart = i else row?.trPr = i..i }
                         "tc" -> if (tblDepth == 1 && start) row?.let { r -> cell = CInfo(cells.size, i).also { cells.add(it); r.cells.add(it.id) } }
                         "tcPr" -> if (tblDepth == 1 && par == "tc") { if (start) tcPrStart = i else cell?.tcPr = i..i }
@@ -2462,7 +2482,6 @@ internal class Parsed(xml: String, private val url: (String) -> String? = { null
                         "pgNumType" -> if (par == "sectPr") sect?.let { s -> s.numStart = mark(t, "start"); s.numFmt = XmlLite.attr(t.raw, Fmt.q(w, "fmt")) ?: "decimal" }
                         "pgSz" -> if (par == "sectPr") sect?.pgSz = i
                         "pgMar" -> if (par == "sectPr") sect?.pgMar = i
-                        "pageBreakBefore" -> if (par == "pPr" && p != null && !Fmt.isOff(XmlLite.attr(t.raw, Fmt.q(w, "val")))) p.pageBreak = true
                     }
                     // Gambar (a:blip r:embed / v:imagedata r:id)
                     if (skip == 0 && (l == "blip" || l == "imagedata")) runStack.lastOrNull()?.let { ri ->
@@ -2512,10 +2531,10 @@ internal class Parsed(xml: String, private val url: (String) -> String? = { null
                                 "vAlign" -> c.vAlign = when (XmlLite.attr(t.raw, Fmt.q(w, "val"))) { "center" -> 1; "bottom" -> 2; else -> 0 }
                             }
                         }
+                        if (par == "tblCellMar" && tblDepth == 1 && parentL(2) == "tblPr") XmlLite.attr(t.raw, Fmt.q(w, "w"))?.toDoubleOrNull()?.toInt()?.let { v -> when (side(l)) { "left" -> table?.padL = v; "right" -> table?.padR = v; "top" -> table?.padT = v; "bottom" -> table?.padB = v } }
                         if (live && tblDepth == 1) when (par) {
                             "tblBorders" -> table?.let { b -> b.lines = (b.lines ?: HashMap()).also { it[side(l)] = Fmt.lineOf(t.raw, w) } }
                             "tcBorders" -> cell?.let { b -> b.lines = (b.lines ?: HashMap()).also { it[side(l)] = Fmt.lineOf(t.raw, w) } }
-                            "tblCellMar" -> if (parentL(2) == "tblPr") XmlLite.attr(t.raw, Fmt.q(w, "w"))?.toDoubleOrNull()?.toInt()?.let { v -> if (side(l) == "left") table?.padL = v else if (side(l) == "right") table?.padR = v }
                         }
                         if (par == "tblBorders" && tblDepth == 1) {
                             val v = XmlLite.attr(t.raw, Fmt.q(w, "val"))
@@ -2683,7 +2702,8 @@ internal class Parsed(xml: String, private val url: (String) -> String? = { null
         resolve(styles)
         fun para(p: PInfo): EPara {
             val e = EPara(p.id, p.text.toString(), fmtsOf(p), p.direct)
-            e.images = ArrayList(p.images); e.hasObject = p.hasObject; e.pageBreak = p.pageBreak; e.locked = p.hasSect
+            e.images = ArrayList(p.images); e.hasObject = p.hasObject; e.locked = p.hasSect
+            if (p.brks.isNotEmpty()) { e.breakAfter = p.tailBrks.isNotEmpty(); e.pageBreak = p.leadBrks.isNotEmpty() }
             if (p.points.isNotEmpty()) e.points = p.points.toList()
             if (p.marks.isNotEmpty()) e.marks = p.marks.toList()
             return e
@@ -2698,8 +2718,8 @@ internal class Parsed(xml: String, private val url: (String) -> String? = { null
                         ERow(r.id, r.cells.mapTo(ArrayList()) { ci ->
                             val c = cells[ci]
                             ECell(c.id, c.paras.mapTo(ArrayList()) { para(paras[it]) }, c.span, c.vCont, c.fill, c.id, c.nested, c.vAlign, c.lines)
-                        })
-                    }, ArrayList(o.grid), simple, o.bordered, o.align, if (live) TableLook(o.padL, o.padR, o.lines) else null)
+                        }, minH = r.minH)
+                    }, ArrayList(o.grid), simple, o.bordered, o.align, TableLook(o.padL, o.padR, if (live) o.lines else null, o.padT, o.padB))
                 }
                 else -> error("?")
             }
@@ -3127,12 +3147,14 @@ internal class Patcher(private val p: Parsed, private val doc: DocxDocument, pri
         return sb.toString()
     }
 
+    private val breakRun = "<${p.wq("r")}><${p.wq("br")} ${Fmt.q(w, "type")}=\"page\"/></${p.wq("r")}>"
+
     private fun newParaXml(e: EPara): String {
         val tpl = p.paras.getOrNull(e.tpl)
         val pPr = Fmt.pprWith(p.copyRange(tpl?.pPr), tpl?.direct ?: ParaFmt(), e.pf, w)
-        val br = if (e.pageBreak && e.origin < 0) "<${p.wq("r")}><${p.wq("br")} ${Fmt.q(w, "type")}=\"page\"/></${p.wq("r")}>" else ""
+        val br = breakRun
         val mk = marksOf[e]
-        return "<${p.wq("p")}>$pPr${mk?.head ?: ""}$br${runsXml(e, 0, e.text.length, tplPara(tpl), false, mk)}${mk?.tail ?: ""}</${p.wq("p")}>"
+        return "<${p.wq("p")}>$pPr${mk?.head ?: ""}${if (e.pageBreak) br else ""}${runsXml(e, 0, e.text.length, tplPara(tpl), false, mk)}${if (e.breakAfter) br else ""}${mk?.tail ?: ""}</${p.wq("p")}>"
     }
 
     // ---- tautan
@@ -3394,11 +3416,17 @@ internal class Patcher(private val p: Parsed, private val doc: DocxDocument, pri
     private fun put(i: Int, xml: CharSequence) { if (p.del[i]) p.repl[i] = (p.repl[i] ?: "") + xml else p.before(i).append(xml) }
 
     private fun editPara(pi: PInfo, e: EPara) {
+        // ganti halaman yang dihapus di editor
+        if (pi.brks.isNotEmpty()) for (b in (if (e.pageBreak) emptyList() else pi.leadBrks) + (if (e.breakAfter) emptyList() else pi.tailBrks)) { dropElem(b.tok); tidyRun(runOf(b.tok)) }
+        // ganti halaman yang ikut paragraf lain ketika digabung
+        val lead = e.pageBreak && pi.leadBrks.isEmpty(); val tail = e.breakAfter && pi.tailBrks.isEmpty()
+        if ((lead || tail) && pi.emptyTag) { val t = p.toks[pi.start]; t.raw = newParaXml(e); return }
+        if (lead) put((pi.pPr?.last ?: pi.start) + 1, breakRun)
         val mk = marksOf[e]
         val origFmts = p.fmtsOf(pi)
         val pfChanged = e.pf != pi.direct
         val textChanged = !pi.text.contentEquals(e.text) || !origFmts.contentEquals(e.fmts) || pi.id in relink
-        if (!pfChanged && !textChanged && mk == null) return
+        if (!pfChanged && !textChanged && mk == null) { if (tail) p.before(pi.end).append(breakRun); return }
 
         if (pi.emptyTag) {
             val t = p.toks[pi.start]
@@ -3419,6 +3447,7 @@ internal class Patcher(private val p: Parsed, private val doc: DocxDocument, pri
             if (mk.head.isNotEmpty()) put((pi.pPr?.last ?: pi.start) + 1, mk.head)
             if (mk.tail.isNotEmpty()) p.before(pi.end).append(mk.tail)
         }
+        if (tail) p.before(pi.end).append(breakRun)
     }
 
     private fun editText(pi: PInfo, e: EPara, of: Array<CharFmt>, mk: Marks?) {

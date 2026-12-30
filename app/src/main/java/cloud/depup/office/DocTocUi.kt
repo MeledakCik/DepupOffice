@@ -35,6 +35,8 @@ import kotlin.math.roundToInt
 interface Splits {
     /** Tinggi baris pertamanya: kurang dari ini, seluruh blok dimulai di lembar berikutnya. */
     val least: Int
+    /** Jarak sesudah baris terakhirnya, sudah termasuk di tingginya. */
+    val tail: Int
     /**
      * Susun baris-barisnya; [room] = sisa lembar ini (px). [next] membuka lembar berikutnya dan mengembalikan jarak dari
      * batas lembar ini ke area tulis lembar itu, serta tinggi areanya. Hasilnya tinggi seluruh blok termasuk loncatannya.
@@ -47,7 +49,7 @@ interface Splits {
  * kanan. Barisnya bisa berlanjut ke lembar berikutnya; baris yang berpindah meluncur dan nomor yang berubah bergulir.
  */
 @SuppressLint("ViewConstructor")
-internal class TocView(ctx: Context, private val look: (Int) -> Look, /** Jarak (px) dari nomor judul ke judulnya untuk tiap tingkat. */ private val gaps: (List<TocEntry>) -> IntArray) : View(ctx), Splits {
+internal class TocView(ctx: Context, private val look: (Int) -> Look, /** Jarak (px) dari nomor judul ke judulnya untuk tiap tingkat. */ private val gaps: (List<TocEntry>) -> IntArray, private val rule: SpaceRule = SpaceRule()) : View(ctx), Splits {
     /** Rupa satu tingkat, dari gaya "toc N" dokumen. */
     class Look(val paint: TextPaint, val left: Int, val right: Int, val before: Int, val after: Int, val line: Float)
 
@@ -111,7 +113,8 @@ internal class TocView(ctx: Context, private val look: (Int) -> Look, /** Jarak 
     private val empty by lazy(LazyThreadSafetyMode.NONE) { TextPaint(look(1).paint).apply { color = 0xFF80868B.toInt() } }
     private var emptyText: StaticLayout? = null
 
-    override val least get() = rows.firstOrNull()?.let { it.k.before + it.h } ?: 0
+    override val least get() = rows.firstOrNull()?.h ?: 0
+    override val tail get() = rows.lastOrNull()?.k?.after ?: 0
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec)
@@ -122,11 +125,11 @@ internal class TocView(ctx: Context, private val look: (Int) -> Look, /** Jarak 
 
     override fun split(room: Int, next: () -> IntArray): Int {
         if (rows.isEmpty()) return (emptyText?.height ?: 0).coerceAtLeast(1).also { setMeasuredDimension(measuredWidth, it) }
-        var y = 0; var end = room; var top = true
+        var y = 0; var end = room; var last: Row? = null
         for (r in rows) {
-            val from = y + if (top) 0 else r.k.before
-            if (from + r.h > end && !top) { val (jump, h) = next(); y = end + jump; end = y + h; r.y = y } else r.y = from
-            y = r.y + r.h + r.k.after; top = false
+            val from = y + (last?.let { rule.gap(it.k.after, r.k.before) - it.k.after } ?: 0)
+            if (from + r.h > end && last != null) { val (jump, h) = next(); y = end + jump; end = y + h; r.y = y } else r.y = from
+            y = r.y + r.h + r.k.after; last = r
         }
         // jarak sesudah baris terakhir ikut dihitung, tetapi tidak mendorong ke lembar baru
         y = min(y, max(end, rows.last().let { it.y + it.h }))
@@ -272,7 +275,7 @@ internal class DocTocUi(private val a: DocEditorActivity) {
     /** Ukuran kertas atau margin berubah. */
     fun reflow() { looks.clear() }
 
-    fun view(t: EToc): View = TocView(a, ::level, ::gaps).apply {
+    fun view(t: EToc): View = TocView(a, ::level, ::gaps, book.spacing).apply {
         show(t.entries, t.spec, false)
         onRow = { i, r -> menu(t, i, r) }
         views[t] = this
@@ -378,7 +381,7 @@ internal class DocTocUi(private val a: DocEditorActivity) {
         val peek = PaperPeek(a)
         fun paint() {
             val all = entries(spec, t?.entries.orEmpty(), t?.counted ?: true)
-            val v = TocView(a, ::level, ::gaps); v.show(all.take(7), spec, false)
+            val v = TocView(a, ::level, ::gaps, book.spacing); v.show(all.take(7), spec, false)
             val w = a.pageWpx() - box.paddingLeft - box.paddingRight
             v.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)); v.layout(0, 0, w, v.measuredHeight)
             peek.show(w, v.measuredHeight, 0, 1f, all.size > 7) { v.draw(it) }
@@ -410,7 +413,7 @@ internal class DocTocUi(private val a: DocEditorActivity) {
             val cur = a.cur()?.para
             val here = a.blockOf(cur)
             // baris kosong tempat kursor berada digantikan daftarnya; selain itu daftar jatuh sesudah bloknya
-            val blank = cur != null && here >= 0 && book.body[here] === cur && cur.text.isBlank() && cur.images.isEmpty() && !cur.hasObject && !cur.locked && !cur.pageBreak && book.body.size > 1
+            val blank = cur != null && here >= 0 && book.body[here] === cur && cur.text.isBlank() && cur.images.isEmpty() && !cur.hasObject && !cur.locked && !cur.pageBreak && !cur.breakAfter && book.body.size > 1
             var at = book.freeSpot(if (here < 0) 0 else if (blank) here else here + 1)
             if (blank && at == here) { a.dropBlock(cur!!); at = min(at, book.body.size) }
             val t = EToc(-1, emptyList(), spec)

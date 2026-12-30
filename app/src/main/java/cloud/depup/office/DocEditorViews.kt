@@ -1521,6 +1521,9 @@ class PagedBox(ctx: Context) : android.widget.LinearLayout(ctx), VirtHost {
     var passes = 0; private set
     /** Tanpa kertas: isi kop digambar di atas lembar dokumennya. */
     var clear = false
+    var spacing = SpaceRule()
+    /** Letak keterangan "Pemisah Halaman" (tengahnya, px): di lembar yang ditinggalkan, supaya tidak memakan tempat di lembar barunya. */
+    private val cuts = ArrayList<Int>()
     fun seen(t: Float, b: Float) = cull.near(t, b)
     /** Lembar tempat tepi atas blok ke-[i] berada. */
     fun pageOf(i: Int): Int = if (i !in 0 until childCount) 0 else (tops.getOrElse(i) { 0 } / (pageH() + gap)).coerceIn(0, pages - 1)
@@ -1715,6 +1718,14 @@ class PagedBox(ctx: Context) : android.widget.LinearLayout(ctx), VirtHost {
 
     fun pageH(w: Int = width): Int = Math.round(w * ratio)
 
+    private val cutPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 10 * ctx.resources.displayMetrics.scaledDensity; textAlign = Paint.Align.CENTER; typeface = try { Fonts.body(ctx) } catch (_: Throwable) { Typeface.DEFAULT } }
+    private fun drawCut(c: Canvas, y: Float) {
+        val l = paddingLeft.toFloat(); val r = (width - paddingRight).toFloat(); val m = (l + r) / 2; val s = "Pemisah Halaman"; val half = cutPaint.measureText(s) / 2 + 8 * den; val t = maxOf(1f, den / 2)
+        cutPaint.color = 0xFFC9CDD3.toInt()
+        if (m - half > l) { c.drawRect(l, y - t / 2, m - half, y + t / 2, cutPaint); c.drawRect(m + half, y - t / 2, r, y + t / 2, cutPaint) }
+        cutPaint.color = 0xFF80868B.toInt(); c.drawText(s, m, y - (cutPaint.ascent() + cutPaint.descent()) / 2, cutPaint)
+    }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec)
         val ph = if (paged) pageH(w) else Int.MAX_VALUE / 4; val stride = ph + gap
@@ -1723,7 +1734,7 @@ class PagedBox(ctx: Context) : android.widget.LinearLayout(ctx), VirtHost {
         if (tops.size < childCount) tops = IntArray(childCount + 64)
         var page = 0
         var y = 0
-        var force = false
+        var force = false; var marked = false
         var sec = 0; var newSec = false
         var topPx = mTop; var botPx = mBottom
         /** Lembar [page] dibuka: bagiannya, nomornya, dan ruang untuk kop & kakinya. */
@@ -1741,7 +1752,7 @@ class PagedBox(ctx: Context) : android.widget.LinearLayout(ctx), VirtHost {
         fun limit() = page * stride + ph - botPx
         // catatan kaki: [here] duduk di kaki lembar ini setinggi [foot]; [wait] mulai [head] menunggu tempat, urut nomornya
         val notes = if (paged) feet else null
-        shownFeet.clear(); rules.clear(); placed = false
+        shownFeet.clear(); rules.clear(); cuts.clear(); placed = false
         var foot = 0; var head = 0
         val here = ArrayList<Foot>(); val wait = ArrayList<Foot>()
         fun cost(f: Foot) = f.text.height + if (here.isEmpty()) ruleH else 0
@@ -1758,6 +1769,8 @@ class PagedBox(ctx: Context) : android.widget.LinearLayout(ctx), VirtHost {
         fun nextPage(first: Boolean = false) { closePage(); page++; open(first) }
         /** Isi berakhir di [y]: yang melintasi lembar dilanjutkan dari lembar tempat ia berakhir. */
         fun settle() { while (y > limit()) nextPage(); if (y < top()) y = top() }
+        // jarak sesudah paragraf terakhir, sudah termasuk di y
+        var tail = 0
         /** Catatan yang menunggu duduk selama muat di bawah isi lembar ini; sisanya menunggu lembar sesudahnya. */
         fun seat() {
             while (head < wait.size) {
@@ -1773,29 +1786,43 @@ class PagedBox(ctx: Context) : android.widget.LinearLayout(ctx), VirtHost {
         for (i in 0 until childCount) {
             val c = getChildAt(i)
             if (c.visibility == GONE) continue
-            measureChildWithMargins(c, widthMeasureSpec, 0, unspec, 0)
+            measureChildWithMargins(c, widthMeasureSpec, if (c is EdgeRow) -c.outL - c.outR else 0, unspec, 0)
             val lp = c.layoutParams as LayoutParams
-            val h = c.measuredHeight + lp.topMargin + lp.bottomMargin
+            val tall = c.measuredHeight; var meant = false
             // bagian baru: dimulai di halaman baru dengan kop & nomornya sendiri, kecuali yang menyambung
             if (newSec) {
                 newSec = false
-                if (hd?.opensPage(sec) == true) { if (y == top() && here.isEmpty()) open(true) else nextPage(true); y = top(); force = false }
+                if (hd?.opensPage(sec) == true) { if (y == top() && here.isEmpty()) open(true) else nextPage(true); y = top(); tail = 0; force = false; meant = true }
             }
             val bodyH = (ph - topPx - botPx).coerceAtLeast(1)
             val fresh = y == top() && here.isEmpty()
+            /** Jarak di atas blok ini: hilang di puncak lembar, dan tidak dijumlahkan dengan jarak sesudah paragraf di atasnya. */
+            fun lead() = if (y == top() && here.isEmpty() && page > 0) (if (spacing.keepTop && meant) lp.topMargin else 0) else spacing.gap(tail, lp.topMargin) - tail
             val own = notes?.get(c)?.takeIf { it.isNotEmpty() }
             // tempat untuk catatannya: semuanya bila satu lembar memuat blok beserta catatannya, kalau tidak cukup yang pertama
-            val need = if (own == null) 0 else own.sumOf { it.text.height }.let { if (h + it + ruleH <= bodyH) it + (if (here.isEmpty()) ruleH else 0) else cost(own[0]) }
-            val parts = if (paged) c as? Splits else null
-            val full = if (parts != null) y + lp.topMargin + parts.least > limit() - foot else if (h > bodyH) here.isNotEmpty() else y + h + need > limit() - foot || own != null && head < wait.size
-            if (!fresh && (force || c in breakBefore || full)) { nextPage(); y = top() }
-            tops[i] = y + lp.topMargin
+            val need = if (own == null) 0 else own.sumOf { it.text.height }.let { if (tall + it + ruleH <= bodyH) it + (if (here.isEmpty()) ruleH else 0) else cost(own[0]) }
+            val parts = if (paged) c as? Splits else null; val up = lead()
+            // baris yang hanya berisi ganti halaman tinggal di lembar lama, walau lembar itu sudah penuh
+            val begins = paged && c in breakBefore
+            val cut = paged && c in breakAfter && c !is EdgeRow || begins && (c as? EdgeRow)?.bare?.invoke() == true && i < childCount - 1
+            // jarak sesudah paragraf boleh jatuh di luar area tulis: yang harus muat hanya tulisannya
+            val full = if (parts != null) y + up + parts.least > limit() - foot else if (tall > bodyH) here.isNotEmpty() else y + up + tall + need > limit() - foot || own != null && head < wait.size
+            if (!fresh && (force || !cut && (begins || full))) {
+                if (marked || begins) cuts.add(minOf(y + (10 * den).toInt(), limit() - foot + (6 * den).toInt()))
+                meant = meant || begins
+                nextPage(); y = top(); tail = 0
+            }
+            tops[i] = y + lead()
+            if (cut) { tops[i] = maxOf(minOf(tops[i], limit() - foot - tall), top()); if (c is EdgeRow) cuts.add(tops[i] + tall / 2) }
             // daftar isi yang tidak muat berlanjut di lembar berikutnya, baris demi baris
-            if (parts != null) y = tops[i] + parts.split(limit() - foot - tops[i]) { val end = limit() - foot; nextPage(); intArrayOf(top() - end, limit() - top()) } + lp.bottomMargin
-            else y += h
-            force = c in breakAfter
-            if (hd != null && c in sectAfter) { sec++; newSec = true }
+            y = tops[i] + if (parts != null) parts.split(limit() - foot - tops[i]) { val end = limit() - foot; nextPage(); intArrayOf(top() - end, limit() - top()) } else tall
             settle()
+            tail = if (parts != null) parts.tail else if (c is EdgeRow) lp.bottomMargin else 0
+            y = minOf(y + lp.bottomMargin, limit())
+            force = paged && c in breakAfter || cut
+            // paragraf yang diakhiri ganti halaman: keterangannya di bawahnya (blok pemisah membawa keterangannya sendiri)
+            marked = force && c is EdgeRow && !cut
+            if (hd != null && c in sectAfter) { sec++; newSec = true }
             if (own != null) wait.addAll(own)
             seat()
         }
@@ -1830,7 +1857,7 @@ class PagedBox(ctx: Context) : android.widget.LinearLayout(ctx), VirtHost {
             val x = when ((if (lp.gravity >= 0) lp.gravity else 0) and android.view.Gravity.HORIZONTAL_GRAVITY_MASK) {
                 android.view.Gravity.CENTER_HORIZONTAL -> paddingLeft + (inner - cw) / 2 + lp.leftMargin - lp.rightMargin
                 android.view.Gravity.RIGHT, android.view.Gravity.END -> paddingLeft + inner - cw - lp.rightMargin
-                else -> paddingLeft + lp.leftMargin
+                else -> paddingLeft + lp.leftMargin - if (c is EdgeRow) c.outL else 0
             }
             c.layout(x, tops[i], x + cw, tops[i] + c.measuredHeight)
         }
@@ -1848,9 +1875,10 @@ class PagedBox(ctx: Context) : android.widget.LinearLayout(ctx), VirtHost {
             canvas.drawRect(0.5f, top + 0.5f, w - 0.5f, top + ph - 0.5f, edge)
         }
         val hd = heads
-        if (shownFeet.isEmpty() && hd == null) return
+        if (shownFeet.isEmpty() && hd == null && cuts.isEmpty()) return
         passes++
         cull.begin()
+        for (y in cuts) if (cull.near(y - 12 * den, y + 12 * den)) drawCut(canvas, y.toFloat())
         if (hd != null) for (p in 0 until minOf(pages, sheets.size)) { val t = (p * stride).toFloat(); if (cull.near(t, t + ph)) hd.draw(canvas, p, sheets[p], t) }
         if (shownFeet.isEmpty()) return
         footPaint.color = 0xFF3C4043.toInt()
