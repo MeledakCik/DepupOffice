@@ -51,6 +51,8 @@ object DocxHtml {
         var pageBreakBefore: Boolean? = null; var numId: Int? = null; var ilvl: Int? = null; var shd: Int? = null
         var bdr: HashMap<String, Bdr>? = null; var tabs: List<Triple<Int, String, String>>? = null
         var contextual: Boolean? = null; var keepNext: Boolean? = null; var styleId: String? = null
+        /** Tingkat kerangka 0–8 (9 = teks isi). */
+        var outline: Int? = null
         fun over(o: PP?): PP {
             if (o == null) return this
             val r = PP()
@@ -81,13 +83,24 @@ object DocxHtml {
         val w: Int, val h: Int, val top: Int, val right: Int, val bottom: Int, val left: Int, val header: Int, val footer: Int,
         val titlePg: Boolean, val hdr: Map<String, String>, val ftr: Map<String, String>, val type: String, val cols: Int,
         /** Margin atas/bawah bertanda negatif di Word = "tepat": header/footer yang tinggi TIDAK mendorong isi halaman. */
-        val topExact: Boolean = false, val bottomExact: Boolean = false
+        val topExact: Boolean = false, val bottomExact: Boolean = false,
+        /** Nomor halaman pertamanya (null = meneruskan bagian sebelumnya) dan bentuk angkanya. */
+        val numStart: Int? = null, val numFmt: String = "decimal"
     )
+
+    /** Field yang sedang dibaca: instruksinya, atau (sesudah [body]) hasil terakhirnya. */
+    private class Fld {
+        val instr = StringBuilder(); var body = false
+        /** Hasil terakhirnya sudah diganti hitungan di sini. */ var done = false
+        var href: String? = null
+        /** PAGEREF: penanda yang dituju dan bentuk angkanya; [id] menyatukan potongan-potongan hasilnya. */
+        var ref: String? = null; var refFmt: String? = null; var id = 0
+    }
 
     private class Lvl(val start: Int, val fmt: String, val text: String, val jc: String, val pp: PP?, val rp: RP?, val suff: String, val restart: Int, val isLgl: Boolean)
 
     // ------------------------------------------------------------------ konteks
-    private class Ctx(val pkg: OPackage, val main: String) {
+    private class Ctx(val pkg: OPackage, val main: String, val title: String) {
         val res = DocRes(pkg)
         val theme = HashMap<String, Int>()
         var majorFont = "Calibri Light"; var minorFont = "Calibri"
@@ -125,14 +138,16 @@ object DocxHtml {
         val before = java.util.IdentityHashMap<XNode, List<XNode>>()
         val after = java.util.IdentityHashMap<XNode, List<XNode>>()
         val pending = ArrayList<XNode>()
-        /** Tujuan field HYPERLINK, sejajar [fieldStack]; [inLink] = sedang di dalam elemen tautan. */
-        val fieldHref = ArrayList<String?>()
+        /** Sedang di dalam elemen tautan. */
         var inLink = false
         var rels: Map<String, OPackage.Rel> = emptyMap()
         var part = main
-        // field
-        val fieldStack = ArrayList<IntArray>()   // [fase 0=instr 1=hasil, jenis 0=biasa 1=PAGE 2=NUMPAGES]
-        val instr = StringBuilder()
+        /** Field yang sedang terbuka, dari yang terluar; [refs] = banyaknya PAGEREF sejauh ini. */
+        val fields = ArrayList<Fld>()
+        var refs = 0
+        /** Judul dokumen untuk daftar judul di mode baca; diisi selama [inBody]. */
+        val heads = ArrayList<ReadHead>()
+        var inBody = false
         /** Warna latar saat ini (arsiran sel/paragraf) — warna teks "auto" jadi putih di latar gelap. */
         var bg: Int? = null
         val pRPCache = HashMap<String, RP>(); val pPPCache = HashMap<String, PP>(); val cRPCache = HashMap<String, RP>()
@@ -144,7 +159,7 @@ object DocxHtml {
 
     fun render(pkg: OPackage, title: String): RenderedDoc {
         val main = pkg.mainPart() ?: "word/document.xml"
-        val c = Ctx(pkg, main)
+        val c = Ctx(pkg, main, title)
         // bagian pendukung yang rusak/aneh tidak boleh menggagalkan seluruh dokumen
         for (ld in listOf<(Ctx) -> Unit>(::loadTheme, ::loadStyles, ::loadNumbering, ::loadSettings, ::loadNotes, ::loadComments)) try { ld(c) } catch (_: Throwable) {}
         val doc = pkg.xml(main) ?: throw IllegalArgumentException("document.xml tidak ada")
@@ -165,17 +180,19 @@ object DocxHtml {
 
         val sb = StringBuilder(64 * 1024)
         var lastSect = -1
+        c.inBody = true
         for ((bi, b) in blocks.withIndex()) {
             val s = sectOf[bi]
             if (s != lastSect) { sb.append("<div class=\"sect\" data-s=\"$s\"></div>"); lastSect = s }
             block(c, b, sb, s, null)
         }
+        c.inBody = false
         // Catatan akhir: sesudah teks terakhir, paragraf demi paragraf (daftar panjang ikut terpotong antarhalaman).
         // Catatan kaki: disusun terpisah, lalu skrip halaman menaruhnya di kaki halaman tempat nomornya berada.
         val foot = StringBuilder()
         if (c.notes.isNotEmpty()) {
             val saveRels = c.rels; val savePart = c.part
-            c.cmOpen.clear(); c.fieldStack.clear(); c.fieldHref.clear()
+            c.cmOpen.clear(); c.fields.clear()
             var first = true
             for ((key, no) in c.notes.entries.toList()) {
                 val isF = key.startsWith("f:")
@@ -202,7 +219,7 @@ object DocxHtml {
             val rel = c.rels[id] ?: continue
             val x = pkg.xml(rel.target) ?: continue
             val saveRels = c.rels; val savePart = c.part
-            c.rels = pkg.rels(rel.target); c.part = rel.target
+            c.rels = pkg.rels(rel.target); c.part = rel.target; c.fields.clear()
             hf.append("<template id=\"hf-").append(id).append("\">")
             val rootEl = x.kids.firstOrNull { it.name == "hdr" || it.name == "ftr" } ?: x
             for (p in flatten(rootEl.kids)) block(c, p, hf, -1, null)
@@ -213,7 +230,7 @@ object DocxHtml {
         val sectJson = sects.joinToString(",", "[", "]") { s ->
             fun m(x: Map<String, String>) = x.entries.joinToString(",", "{", "}") { "\"${it.key}\":\"${it.value}\"" }
             "{\"w\":${s.w / 20.0},\"h\":${s.h / 20.0},\"t\":${s.top / 20.0},\"r\":${s.right / 20.0},\"b\":${s.bottom / 20.0},\"l\":${s.left / 20.0}," +
-                "\"hd\":${s.header / 20.0},\"ft\":${s.footer / 20.0},\"tp\":${s.titlePg},\"tx\":${s.topExact},\"bx\":${s.bottomExact},\"type\":\"${s.type}\",\"hdr\":${m(s.hdr)},\"ftr\":${m(s.ftr)}}"
+                "\"hd\":${s.header / 20.0},\"ft\":${s.footer / 20.0},\"tp\":${s.titlePg},\"tx\":${s.topExact},\"bx\":${s.bottomExact},\"type\":\"${s.type}\",\"st\":${s.numStart},\"nf\":\"${OxUtil.esc(s.numFmt)}\",\"hdr\":${m(s.hdr)},\"ftr\":${m(s.ftr)}}"
         }
         val baseFont = fontOf(c, c.defRP)
         val baseSize = (c.defRP.size ?: 20) / 2.0
@@ -246,7 +263,7 @@ object DocxHtml {
 
     /** Komentar & catatan yang benar-benar tampil di dokumen, untuk lembar baca di aplikasi. */
     private fun readMarks(c: Ctx): ReadMarks? {
-        if (c.cmText.isEmpty() && c.notes.isEmpty()) return null
+        if (c.cmText.isEmpty() && c.notes.isEmpty() && c.heads.isEmpty()) return null
         val kids = c.comments.filter { it.parent >= 0 }.groupBy { it.parent }
         val cms = ArrayList<DocComment>()
         for (id in c.cmText.keys) { cms.add(c.talks[id] ?: continue); kids[id]?.let { cms.addAll(it) } }
@@ -258,7 +275,7 @@ object DocxHtml {
             for (p in flatten(node.kids)) { if (sb.isNotEmpty()) sb.append('\n'); sb.append(if (p.name == "tbl") through(p, "tr").joinToString("\n") { r -> through(r, "tc").joinToString(" | ") { t -> flatten(t.kids).joinToString(" ") { paraText(it).trim() } } } else paraText(p)) }
             notes[key] = ReadNote(no, sb.toString().trim(), end)
         }
-        return ReadMarks(cms, c.cmText.mapValues { it.value.toString().replace(Regex("\\s+"), " ").trim() }, notes, c.tones)
+        return ReadMarks(cms, c.cmText.mapValues { it.value.toString().replace(Regex("\\s+"), " ").trim() }, notes, c.tones, c.heads)
     }
 
     /** Mode cadangan bila render lengkap gagal: teks + tabel sederhana, tanpa tata letak halaman. */
@@ -300,6 +317,17 @@ object DocxHtml {
     private fun paraText(p: XNode): String {
         val sb = StringBuilder()
         fun walk(n: XNode) { for (k in n.kids) when (k.name) { "t" -> sb.append(k.allText()); "tab" -> sb.append('\t'); "br", "cr" -> sb.append('\n'); "del", "delText", "instrText" -> {}; else -> walk(k) } }
+        walk(p); return sb.toString()
+    }
+
+    /** Teks paragraf yang terbaca: tanpa instruksi field, teks yang dihapus, dan isi kotak teks. */
+    private fun plain(p: XNode): String {
+        val sb = StringBuilder()
+        fun walk(n: XNode) { for (k in n.kids) when (k.name) {
+            "t" -> sb.append(k.allText()); "tab", "br", "cr" -> sb.append(' '); "noBreakHyphen" -> sb.append('-')
+            "pPr", "rPr", "del", "moveFrom", "delText", "instrText", "drawing", "pict", "object", "AlternateContent" -> {}
+            else -> walk(k)
+        } }
         walk(p); return sb.toString()
     }
 
@@ -593,6 +621,7 @@ object DocxHtml {
             }.sortedBy { it.first }
         }
         p.contextual = onOff(n.child("contextualSpacing")); p.keepNext = onOff(n.child("keepNext"))
+        p.outline = n.child("outlineLvl")?.v?.toIntOrNull()
         return p
     }
 
@@ -602,6 +631,17 @@ object DocxHtml {
         var cur = id; var guard = 0
         while (cur != null && guard++ < 20) { val s = c.styles[cur] ?: break; out.add(0, s); cur = s.basedOn }
         return out
+    }
+
+    /** Tingkat judul 1–9; 0 = teks isi. Sama dengan aturan editor ([Styles.outline]). */
+    private fun headLevel(c: Ctx, own: Int?, style: String?): Int {
+        if (own != null) return if (own in 0..8) own + 1 else 0
+        for (s in styleChain(c, style ?: c.defParaStyle).asReversed()) {
+            s.node.path("pPr", "outlineLvl")?.v?.toIntOrNull()?.let { return if (it in 0..8) it + 1 else 0 }
+            val n = s.node.child("name")?.v?.lowercase().orEmpty()
+            if (n.startsWith("heading ")) return n.removePrefix("heading ").trim().toIntOrNull()?.takeIf { it in 1..9 } ?: 0
+        }
+        return 0
     }
 
     private fun paraStyleRP(c: Ctx, id: String?): RP = c.pRPCache.getOrPut(id ?: "") {
@@ -694,7 +734,8 @@ object DocxHtml {
     }
 
     // ------------------------------------------------------------------ paragraf
-    private class ParaState(val sb: StringBuilder, var openP: Boolean = false)
+    /** [from] = awal isi paragraf (sesudah tag pembukanya, atau sesudah ganti halaman terakhir). */
+    private class ParaState(val sb: StringBuilder, var from: Int)
 
     private fun paragraph(c: Ctx, p: XNode, out: StringBuilder, sect: Int, cellBase: Pair<PP?, RP?>?, inNote: Boolean = false, lead: String? = null, note: String? = null) {
         val pPr = p.child("pPr")
@@ -796,11 +837,22 @@ object DocxHtml {
         if (pp.contextual == true) openTag.append(" data-cs=\"").append(OxUtil.esc(styleId ?: "_")).append('"')
         if (note != null) openTag.append(" data-n=\"").append(OxUtil.esc(note)).append('"')
         if (pp.keepNext == true) openTag.append(" data-kn=\"1\"")
+        // paragraf bergaris sama yang berurutan = satu kotak: garis dalamnya dilepas skrip halaman
+        pp.bdr?.takeIf { it.isNotEmpty() }?.let { m ->
+            val key = listOf("top", "left", "bottom", "right", "between").joinToString("|") { k -> m[k]?.let { "${it.style}${it.szEighths}/${it.space}/${it.color}" }.orEmpty() } + "|$left|$right"
+            openTag.append(" data-bd=\"").append(OxUtil.esc(key)).append('"')
+            m["between"]?.let { openTag.append(" data-bt=\"").append(bdrCss(it)).append('"') }
+        }
+        if (c.inBody) headLevel(c, direct.outline, styleId).takeIf { it > 0 }?.let { lv ->
+            val t = plain(p).replace(Regex("[\\s\u00a0]+"), " ").trim()
+            if (t.isNotEmpty()) { openTag.append(" data-h=\"").append(c.heads.size).append('"'); c.heads.add(ReadHead(lv, if (lvl?.fmt == "bullet") "" else label.orEmpty().trim(), t)) }
+        }
         if (pcls == null) openTag.append(" style=\"").append(css).append('"')
         openTag.append('>')
 
         if (pp.pageBreakBefore == true && sect >= 0) out.append("<div class=\"pb\" data-s=\"$sect\"></div>")
         out.append(openTag)
+        val from = out.length
         c.before.remove(p)?.forEach { mark(c, it, out) }
         if (lead != null && c.noteLabel != null) { out.append("<sup>").append(OxUtil.esc(lead)).append("</sup> "); c.noteLabel = null }
         if (label != null && lvl != null) {
@@ -816,7 +868,7 @@ object DocxHtml {
                 else -> out.append(spanOpen(c, ls)).append(OxUtil.esc(txt)).append("</span>")
             }
         }
-        val state = ParaState(out, true)
+        val state = ParaState(out, from)
         inline(c, p.kids, state, baseRP, fcache, sect, openTag.toString(), hyper = null)
         for (id in c.cmOpen) c.cmText[id]?.let { if (it.length < QUOTE_MAX) it.append(' ') }
         // selalu ada "tanda paragraf" setinggi baris: paragraf yang hanya berisi objek mengambang tetap punya tinggi
@@ -874,26 +926,59 @@ object DocxHtml {
             "bookmarkStart", "commentRangeStart", "commentRangeEnd" -> mark(c, k, out)
             "ins", "smartTag", "customXml", "moveTo", "fldSimple", "dir", "bdo" -> {
                 if (k.name == "fldSimple") {
-                    val ins = (k.attr("instr") ?: "").trim().uppercase()
-                    if (ins.startsWith("PAGE")) { out.append("<span class=\"pg\">1</span>"); continue }
-                    if (ins.startsWith("NUMPAGES") || ins.startsWith("SECTIONPAGES")) { out.append("<span class=\"np\">1</span>"); continue }
-                    val href = if (c.inLink) null else DocLinks.ofField(k.attr("instr") ?: "")?.let(::fieldTarget)
-                    if (href != null) {
-                        out.append(linkOpen(href)); c.inLink = true
-                        try { inline(c, k.kids, st, baseRP, fc, sect, reopen, href) } finally { c.inLink = false }
-                        out.append("</a>"); continue
+                    if (c.fields.any { !it.body }) continue
+                    val f = Fld().also { it.instr.append(k.attr("instr").orEmpty()); it.body = true }
+                    val now = auto(c, f.instr.toString())
+                    if (now != null) {
+                        // rupanya mengikuti huruf pertama hasil terakhirnya
+                        val css = StringBuilder(); var rp = baseRP
+                        k.first("r")?.child("rPr")?.let { x -> x.child("rStyle")?.v?.let { rp = rp.over(charStyleRP(c, it)) }; rp = rp.over(parseRP(c, x)) }
+                        runCss(c, rp, css, fc)
+                        if (rp.vanish != true) out.append(spanOpen(c, css)).append(now).append("</span>")
+                        continue
                     }
+                    pageRef(c, f)
+                    val href = if (c.inLink) null else DocLinks.ofField(f.instr.toString())?.let(::fieldTarget)
+                    c.fields.add(f)
+                    if (href != null) { out.append(linkOpen(href)); c.inLink = true }
+                    try { inline(c, k.kids, st, baseRP, fc, sect, reopen, href ?: hyper) } finally { if (href != null) c.inLink = false; c.fields.remove(f) }
+                    if (href != null) out.append("</a>")
+                    continue
                 }
                 inline(c, k.kids, st, baseRP, fc, sect, reopen, hyper)
             }
             "sdt" -> k.child("sdtContent")?.let { inline(c, it.kids, st, baseRP, fc, sect, reopen, hyper) }
             "oMath", "oMathPara" -> {
-                if (c.fieldStack.any { it[0] == 0 }) continue
+                if (c.fields.any { !it.body }) continue
                 val t = k.all("t").joinToString("") { it.text }
                 out.append("<span style=\"font-family:'Cambria Math','Times New Roman',serif;font-style:italic\">").append(OxUtil.esc(t)).append("</span>")
             }
         }
     }
+
+    /**
+     * Isi otomatis yang dihitung di sini: tanggal & nama berkas langsung, nomor halaman oleh skrip halaman (`fl`).
+     * null = field lain; hasil terakhirnya tampil apa adanya.
+     */
+    private fun auto(c: Ctx, instr: String): String? {
+        val f = DocField.of(instr) ?: return null
+        val k = when (f.kind) {
+            DocField.Kind.PAGE -> "P"; DocField.Kind.NUMPAGES -> "N"; DocField.Kind.SECTIONPAGES -> "T"; DocField.Kind.SECTION -> "S"
+            DocField.Kind.GAP -> return null
+            else -> return OxUtil.esc(f.label(PageCtx(1, name = c.title)))
+        }
+        return "<span class=\"fl\" data-k=\"$k\"${f.numFmt?.let { " data-f=\"$it\"" }.orEmpty()}>1</span>"
+    }
+
+    /** PAGEREF: hasil terakhirnya tetap ditulis, lalu diganti nomor halaman tempat penandanya benar-benar berada. */
+    private fun pageRef(c: Ctx, f: Fld) {
+        val m = PAGE_REF.find(f.instr) ?: return
+        if (Regex("\\\\p\\b", RegexOption.IGNORE_CASE).containsMatchIn(f.instr)) return           // "di atas / di bawah"
+        f.ref = m.groupValues[1].ifEmpty { m.groupValues[2] }; f.id = c.refs++
+        f.refFmt = Regex("\\\\\\*\\s*\"?(roman|arabic|alphabetic)", RegexOption.IGNORE_CASE).find(f.instr)?.let { DocField.of("PAGE \\* " + it.groupValues[1])?.numFmt }
+    }
+    private val MARKS_ONLY = Regex("(<span id=\"b-[^\"]*\"></span>)*")
+    private val PAGE_REF = Regex("^\\s*PAGEREF\\s+(?:\"([^\"]+)\"|([^\\s\\\\]+))", RegexOption.IGNORE_CASE)
 
     /** Tujuan field HYPERLINK: `#bagian`, atau alamat yang aman dibuka. */
     private fun fieldTarget(u: String): String? = if (u.startsWith("#")) u.takeIf { it.length > 1 } else OxUtil.safeHref(u)
@@ -913,7 +998,7 @@ object DocxHtml {
         fun openSpan() {
             if (open) return
             open = true; close = "</span>"
-            (if (c.inLink) null else c.fieldHref.lastOrNull { it != null })?.let { out.append(linkOpen(it)); close += "</a>" }
+            (if (c.inLink) null else c.fields.lastOrNull { it.href != null }?.href)?.let { out.append(linkOpen(it)); close += "</a>" }
             if (c.cmOpen.isNotEmpty()) {
                 for (id in c.cmOpen) c.cmText.getOrPut(id) { StringBuilder() }
                 val top = c.cmOpen.lastOrNull { c.talks[it]?.done != true } ?: c.cmOpen.last()
@@ -930,29 +1015,27 @@ object DocxHtml {
             // field kompleks
             if (k.name == "fldChar") {
                 when (k.attr("fldCharType")) {
-                    "begin" -> { closeSpan(); c.fieldStack.add(intArrayOf(0, 0)); c.fieldHref.add(null); c.instr.setLength(0) }
-                    "separate" -> c.fieldStack.lastOrNull()?.let { f ->
-                        f[0] = 1
-                        closeSpan(); DocLinks.ofField(c.instr.toString())?.let(::fieldTarget)?.let { c.fieldHref[c.fieldHref.lastIndex] = it }
-                        val ins = c.instr.toString().trim().uppercase()
-                        f[1] = when { ins.startsWith("PAGE") && !ins.startsWith("PAGEREF") -> 1; ins.startsWith("NUMPAGES") || ins.startsWith("SECTIONPAGES") -> 2; else -> 0 }
-                        if (f[1] != 0) { closeSpan(); openSpan(); out.append(if (f[1] == 1) "<span class=\"pg\">1</span>" else "<span class=\"np\">1</span>"); closeSpan() }
+                    "begin" -> { closeSpan(); c.fields.add(Fld()) }
+                    "separate" -> c.fields.lastOrNull()?.let { f ->
+                        closeSpan(); f.body = true
+                        val ins = f.instr.toString()
+                        // di dalam instruksi field lain (IF, REF bertingkat): tidak tampil, hanya jadi bagian instruksinya
+                        if (c.fields.any { !it.body }) { f.done = true; return@let }
+                        f.href = DocLinks.ofField(ins)?.let(::fieldTarget)
+                        val now = auto(c, ins)
+                        if (now != null) { f.done = true; if (!hidden) { openSpan(); out.append(now); closeSpan() } } else pageRef(c, f)
                     }
-                    "end" -> if (c.fieldStack.isNotEmpty()) {
+                    "end" -> if (c.fields.isNotEmpty()) {
                         closeSpan()
-                        val f = c.fieldStack.removeAt(c.fieldStack.size - 1); c.fieldHref.removeAt(c.fieldHref.size - 1)
-                        if (f[0] == 0) { // field tanpa hasil tersimpan: PAGE dll tetap ditampilkan
-                            val ins = c.instr.toString().trim().uppercase()
-                            if (ins.startsWith("PAGE") && !ins.startsWith("PAGEREF")) { openSpan(); out.append("<span class=\"pg\">1</span>"); closeSpan() }
-                            else if (ins.startsWith("NUMPAGES")) { openSpan(); out.append("<span class=\"np\">1</span>"); closeSpan() }
-                        }
+                        val f = c.fields.removeAt(c.fields.lastIndex)
+                        // field tanpa hasil tersimpan: nomor halaman dll. tetap ditampilkan
+                        if (!f.body && !hidden && c.fields.all { it.body && !it.done }) auto(c, f.instr.toString())?.let { openSpan(); out.append(it); closeSpan() }
                     }
                 }
                 continue
             }
-            if (k.name == "instrText") { if (c.fieldStack.isNotEmpty() && c.fieldStack.last()[0] == 0) c.instr.append(k.text); continue }
-            val f = c.fieldStack.lastOrNull()
-            if (f != null && (f[0] == 0 || f[1] != 0)) continue     // instruksi field / hasil PAGE yang sudah diganti
+            if (k.name == "instrText") { c.fields.lastOrNull()?.takeIf { !it.body }?.instr?.append(k.text); continue }
+            if (c.fields.any { !it.body || it.done }) continue     // instruksi field / hasil lama yang sudah diganti
             if (hidden && k.name != "br") continue
             when (k.name) {
                 "t", "delText" -> if (k.name == "t") {
@@ -960,6 +1043,8 @@ object DocxHtml {
                     if (t.isNotEmpty()) {
                         openSpan()
                         for (id in c.cmOpen) c.cmText[id]?.let { if (it.length < QUOTE_MAX) it.append(t.take(QUOTE_MAX)) }
+                        val at = c.fields.lastOrNull { it.ref != null }
+                        if (at != null) { out.append("<span class=\"pr\" data-b=\"").append(OxUtil.esc(at.ref!!)).append("\" data-i=\"").append(at.id).append('"').append(at.refFmt?.let { " data-f=\"$it\"" }.orEmpty()).append('>').append(OxUtil.esc(t)).append("</span>"); continue }
                         val key = own
                         if (key != null) { own = null; out.append("<span class=\"fn\" role=\"button\" data-n=\"").append(OxUtil.esc(key)).append("\">").append(OxUtil.esc(t)).append("</span>"); continue }
                         val font = fontOf(c, rp)?.lowercase()
@@ -968,11 +1053,15 @@ object DocxHtml {
                     }
                 }
                 "tab" -> { openSpan(); out.append("<span class=\"tab\"></span>") }
-                "ptab" -> { openSpan(); out.append("<span class=\"tab\" data-pa=\"").append(k.attr("alignment") ?: "left").append("\"></span>") }
+                "ptab" -> { openSpan(); out.append("<span class=\"tab\" data-pa=\"").append(OxUtil.esc(k.attr("alignment") ?: "left")).append("\" data-pl=\"").append(OxUtil.esc(k.attr("leader") ?: "none")).append("\"></span>") }
                 "br" -> {
                     when (k.attr("type")) {
                         "page" -> if (sect >= 0) {
-                            closeSpan(); out.append("</div><div class=\"pb\" data-s=\"$sect\"></div>").append(reopen.replace("text-indent:", "x-ti:"))
+                            closeSpan()
+                            // pemisah di awal paragraf ("BAB II" diawali ganti halaman): penandanya ikut ke halaman teksnya
+                            val lead = if (MARKS_ONLY.matches(out.subSequence(st.from, out.length))) out.substring(st.from).also { out.setLength(st.from) } else ""
+                            out.append("</div><div class=\"pb\" data-s=\"$sect\"></div>").append(reopen.replace("text-indent:", "x-ti:"))
+                            st.from = out.length; out.append(lead)
                         } else { openSpan(); out.append("<br>") }
                         "column" -> { openSpan(); out.append("<br>") }
                         else -> { openSpan(); out.append("<br>") }
@@ -1488,7 +1577,8 @@ object DocxHtml {
         return Sect(w, h, kotlin.math.abs(top ?: prev?.top ?: 1440), mv("right", prev?.right ?: 1440), kotlin.math.abs(bottom ?: prev?.bottom ?: 1440), mv("left", prev?.left ?: 1440),
             mv("header", prev?.header ?: 720), mv("footer", prev?.footer ?: 720), sp?.child("titlePg")?.let { it.v != "0" && it.v != "false" } ?: false,
             hdr, ftr, sp?.child("type")?.v ?: "nextPage", sp?.child("cols")?.attr("num")?.toIntOrNull() ?: 1,
-            if (top != null) top < 0 else prev?.topExact ?: false, if (bottom != null) bottom < 0 else prev?.bottomExact ?: false)
+            if (top != null) top < 0 else prev?.topExact ?: false, if (bottom != null) bottom < 0 else prev?.bottomExact ?: false,
+            sp?.child("pgNumType")?.attr("start")?.toIntOrNull(), sp?.child("pgNumType")?.attr("fmt") ?: "decimal")
     }
 
     /** Panjang kutipan teks yang dikomentari. */
@@ -1534,7 +1624,26 @@ var PT=4/3;
 function px(pt){return pt*PT}
 var flow=document.getElementById('flow'),pagesEl=document.getElementById('pages');
 // spasi kontekstual: paragraf bergaya sama berurutan tanpa jarak
+// paragraf bergaris sama yang berurutan adalah satu kotak: garis dalamnya hilang (atau jadi garis "antara"), garis sampingnya menyambung
+function group(root){var ps=root.querySelectorAll('.p[data-bd]');for(var i=0;i<ps.length;i++){var p=ps[i],n=p.nextElementSibling;
+ if(!n||!n.classList.contains('p')||n.getAttribute('data-bd')!=p.getAttribute('data-bd'))continue;
+ var bt=p.getAttribute('data-bt'),gap=Math.max(parseFloat(getComputedStyle(p).marginBottom)||0,parseFloat(getComputedStyle(n).marginTop)||0);
+ p.style.marginBottom='0';n.style.marginTop='0';p.style.borderBottom=bt||'0';n.style.borderTop='0';p.style.paddingBottom=(bt?2:gap)+'px';n.style.paddingTop=(bt?gap:0)+'px';}}
+// angka n dalam bentuk angka Word, sama dengan DocField.number
+function lab(n,f){
+ function rm(x){if(x<=0)return''+x;var v=[1000,900,500,400,100,90,50,40,10,9,5,4,1],s=['M','CM','D','CD','C','XC','L','XL','X','IX','V','IV','I'],o='';for(var i=0;i<13;i++)while(x>=v[i]){o+=s[i];x-=v[i];}return o;}
+ function lt(x){if(x<=0)return'';var o='';for(var i=0;i<=Math.floor((x-1)/26);i++)o+=String.fromCharCode(65+(x-1)%26);return o;}
+ switch(f){case'lowerRoman':return rm(n).toLowerCase();case'upperRoman':return rm(n);case'lowerLetter':return lt(n).toLowerCase();case'upperLetter':return lt(n);
+  case'decimalZero':return(n<10?'0':'')+n;case'ordinal':return n+'.';case'numberInDash':return'- '+n+' -';case'none':return'';
+  case'decimalEnclosedCircle':return n>=1&&n<=20?String.fromCharCode(0x2460+n-1):''+n;default:return''+n;}
+}
+// teks isi otomatis berganti: tab di barisnya dihitung ulang belakangan, sekali saja
+var redo=[];
+function say(e,t){if(e.textContent==t)return;e.textContent=t;var p=e.closest('.p');if(p&&!p.__r&&p.querySelector('.tab')){p.__r=1;redo.push(p);}}
+// P nomor halaman, S nomor bagian, N jumlah halaman, T jumlah halaman bagian ini
+function fill(root,v,nf){var q=root.querySelectorAll('.fl');for(var i=0;i<q.length;i++){var k=q[i].getAttribute('data-k');if(k in v)say(q[i],lab(v[k],q[i].getAttribute('data-f')||(k=='P'?nf:'')));}}
 (function(){var ps=flow.querySelectorAll('.p[data-cs]');for(var i=0;i<ps.length;i++){var p=ps[i],n=p.nextElementSibling;if(n&&n.classList.contains('p')&&n.getAttribute('data-cs')==p.getAttribute('data-cs')){p.style.marginBottom='0';n.style.marginTop='0';}}})();
+group(flow);
 function solveTabs(root){
  var ps=root.querySelectorAll('.p');
  for(var i=0;i<ps.length;i++){
@@ -1543,24 +1652,25 @@ function solveTabs(root){
   if(ds)ds.split(';').forEach(function(s){var a=s.split(':');stops.push({pos:+a[0],al:a[1],ld:a[2]});});
   stops.sort(function(a,b){return a.pos-b.pos});
   var il=+(p.getAttribute('data-il')||0);
+  for(var z=0;z<tabs.length;z++)tabs[z].style.width='0px';
   for(var t=0;t<tabs.length;t++){
-   var tb=tabs[t];tb.style.width='0px';
+   var tb=tabs[t];
    var pr=p.getBoundingClientRect(),cs=getComputedStyle(p);
    var origin=pr.left+parseFloat(cs.borderLeftWidth||0)+parseFloat(cs.paddingLeft||0)-px(il);
    var x=(tb.getBoundingClientRect().left-origin)/PT;
    var st=null;for(var k=0;k<stops.length;k++){if(stops[k].pos>x+0.5){st=stops[k];break;}}
    var pa=tb.getAttribute('data-pa');
-   if(pa){var cw=(pr.width-parseFloat(cs.paddingLeft||0)-parseFloat(cs.paddingRight||0))/PT+il;st={pos:pa=='right'?cw:pa=='center'?cw/2:0,al:pa,ld:'none'};}
+   if(pa){var cw=(pr.width-parseFloat(cs.paddingLeft||0)-parseFloat(cs.paddingRight||0))/PT+il;st={pos:pa=='right'?cw:pa=='center'?cw/2:0,al:pa,ld:tb.getAttribute('data-pl')||'none'};}
    if(!st){var d=DEFTAB||36;st={pos:(Math.floor(x/d+1e-6)+1)*d,al:'left',ld:'none'};}
    var w=st.pos-x;
    if(st.al=='right'||st.al=='end'||st.al=='center'||st.al=='decimal'){
-    // lebar teks sesudah tab sampai tab berikutnya / akhir baris
-    var seg=0,n=tb,stop=false;
+    // lebar teks sesudah tab sampai tab berikutnya / akhir baris: dari tepi ke tepi, karena rentang juga memuat kotak pembungkusnya
+    var lo=1e9,hi=-1e9;
     var r=document.createRange();r.setStartAfter(tb);
     var nxt=tabs[t+1];if(nxt)r.setEndBefore(nxt);else r.setEnd(p,p.childNodes.length);
     var rects=r.getClientRects();var tr=tb.getBoundingClientRect();
-    for(var q=0;q<rects.length;q++){var rc=rects[q];if(rc.top<=tr.bottom+1&&rc.bottom>=tr.top-1)seg+=rc.width;}
-    seg/=PT;w-=st.al=='center'?seg/2:seg+0.6;
+    for(var q=0;q<rects.length;q++){var rc=rects[q];if(rc.width>0&&rc.top<=tr.bottom+1&&rc.bottom>=tr.top-1){lo=Math.min(lo,rc.left);hi=Math.max(hi,rc.right);}}
+    var seg=Math.max(0,hi-lo)/PT;w-=st.al=='center'?seg/2:seg+0.6;
    }
    if(w<0.5)w=0.5;
    tb.style.width=w+'pt';
@@ -1611,13 +1721,13 @@ function bubbles(){
    rec.el.appendChild(e);});
  });
 }
-function hf(page,s,kind,idx,first){
- var map=kind=='hdr'?s.hdr:s.ftr;var id=(first&&s.tp&&map.first)?map.first:(idx%2==0&&EVEN&&map.even?map.even:map['default']);
- if(first&&s.tp&&!map.first)return null;
+// ganjil/genap menurut nomor yang tampil; halaman pertama atau genap tanpa kop sendiri = kosong, seperti di Word
+function hf(page,s,kind,num,first,v){
+ var map=kind=='hdr'?s.hdr:s.ftr,id=first&&s.tp?map.first:EVEN&&num%2==0?map.even:map['default'];
  if(!id)return null;var tpl=document.getElementById('hf-'+id);if(!tpl)return null;
  var d=document.createElement('div');d.className=kind;d.style.left=px(s.l)+'px';d.style.width=px(s.w-s.l-s.r)+'px';
  if(kind=='hdr')d.style.top=px(s.hd)+'px';else d.style.bottom=px(s.ft)+'px';
- d.innerHTML=tpl.innerHTML;page.appendChild(d);solveTabs(d);return d;
+ d.innerHTML=tpl.innerHTML;page.appendChild(d);group(d);fill(d,v,s.nf);solveTabs(d);return d;
 }
 // tinggi isi header yang MENGALIR (pt): objek mengambang tidak dihitung, sama seperti Word
 function flowH(d){var top=d.getBoundingClientRect().top,m=0;
@@ -1631,14 +1741,16 @@ function newPage(si,firstOfSect){
  pg.appendChild(c);pagesEl.appendChild(pg);
  // Header/footer lebih tinggi dari margin (kop surat besar, margin atas kecil — sering di dokumen lanskap):
  // Word MENDORONG isi halaman ke bawah. Dulu header di sini menimpa paragraf & tabel pertama.
- var n=pages.length+1,t=s.t,b=s.b;
- try{var hd=hf(pg,s,'hdr',n,firstOfSect);if(hd&&!s.tx)t=Math.max(t,s.hd+flowH(hd));
-  var fd=hf(pg,s,'ftr',n,firstOfSect);if(fd&&!s.bx)b=Math.max(b,s.ft+fd.getBoundingClientRect().height/PT);}catch(e){}
+ var pv=pages[pages.length-1],num=pv?pv.num+1:1,t=s.t,b=s.b;
+ var op=!pv||pv.s!=si;if(op&&s.st!==null)num=s.st;else if(op&&(s.type=='oddPage'&&num%2==0||s.type=='evenPage'&&num%2))num++;
+ pg.setAttribute('data-p',lab(num,s.nf));
+ try{var v={P:num,S:si+1},hd=hf(pg,s,'hdr',num,firstOfSect,v);if(hd&&!s.tx)t=Math.max(t,s.hd+flowH(hd));
+  var fd=hf(pg,s,'ftr',num,firstOfSect,v);if(fd&&!s.bx)b=Math.max(b,s.ft+fd.getBoundingClientRect().height/PT);}catch(e){}
  // jaga isi tetap punya ruang (header tak wajar sebesar halaman)
  var body=s.h-s.t-s.b,min=body*0.5,extra=(t-s.t)+(b-s.b);
  if(extra>0&&s.h-t-b<min){var k=Math.max(0,(body-min)/extra);t=s.t+(t-s.t)*k;b=s.b+(b-s.b)*k;}
  c.style.left=px(s.l)+'px';c.style.top=px(t)+'px';c.style.width=px(s.w-s.l-s.r)+'px';c.style.height=px(s.h-t-b)+'px';
- var rec={el:pg,c:c,s:si,first:firstOfSect,idx:pages.length,n:[]};pages.push(rec);
+ var rec={el:pg,c:c,s:si,first:firstOfSect,idx:pages.length,num:num,n:[]};pages.push(rec);
  measure(px(s.w-s.l-s.r));
  // lanjutan catatan dari halaman sebelumnya, paling banyak 85% tinggi isi
  var lim=px(s.h-t-b)*0.85;while(carry.length&&(!rec.n.length||footH(rec.n.concat([carry[0]]))<=lim))rec.n.push(carry.shift());
@@ -1718,11 +1830,13 @@ for(var b=0;b<blocks.length;b++){
 }
 if(!pages.length)newPage(0,true);
 for(var cg=0;carry.length&&cg<500;cg++)newPage(curS<0?0:curS,false);
-var N=pages.length;
-pages.forEach(function(rec,i){try{var s=SECTS[rec.s];
- var pg=rec.el.querySelectorAll('.pg');for(var k=0;k<pg.length;k++)pg[k].textContent=String(i+1);
- if(rec.n.length)foot(rec,s);
- var np=rec.el.querySelectorAll('.np');for(var k2=0;k2<np.length;k2++)np[k2].textContent=String(N);
+var N=pages.length,inS={};pages.forEach(function(rec){inS[rec.s]=(inS[rec.s]||0)+1;});
+pages.forEach(function(rec){try{if(rec.n.length)foot(rec,SECTS[rec.s]);fill(rec.el,{P:rec.num,S:rec.s+1,N:N,T:inS[rec.s]},SECTS[rec.s].nf);}catch(err){if(window.console)console.log('page: '+err);}});
+// daftar isi & rujukan halaman: nomor halaman tempat tujuannya benar-benar tampil
+(function(){var q=pagesEl.querySelectorAll('.pr'),last='';for(var i=0;i<q.length;i++){var e=q[i],id=e.getAttribute('data-i'),t=document.getElementById('b-'+e.getAttribute('data-b')),pg=t&&t.closest('.page');if(!pg)continue;
+ var f=e.getAttribute('data-f'),rec=f&&pages.filter(function(r){return r.el==pg})[0];say(e,id==last?'':rec?lab(rec.num,f):pg.getAttribute('data-p'));last=id;}})();
+if(redo.length)solveTabs({querySelectorAll:function(){return redo}});
+pages.forEach(function(rec){try{var s=SECTS[rec.s];
  // objek mengambang: posisikan relatif halaman / margin / paragraf
  var an=rec.el.querySelectorAll('.anc.abs');
  for(var a=0;a<an.length;a++){var e=an[a];var hr=e.getAttribute('data-hr'),vr=e.getAttribute('data-vr');
@@ -1750,7 +1864,10 @@ document.body.setAttribute('data-ready','1');
  function seat(el,f){
   if(!el)return;var how=still?'auto':'smooth';
   if(VV&&VV.width<document.documentElement.clientWidth-4){el.scrollIntoView({block:'center',inline:'center',behavior:how});return;}
-  var r=el.getBoundingClientRect();window.scrollBy({top:r.top-(VV?VV.offsetTop+VV.height:window.innerHeight)*f,behavior:how});
+  var H=VV?VV.offsetTop+VV.height:window.innerHeight,d=el.getBoundingClientRect().top-H*f;
+  // tujuan jauh: langsung ke dekatnya, lalu meluncur sisanya. Ratusan halaman tidak perlu digulir satu per satu.
+  if(!still&&Math.abs(d)>H*3){var s=(d<0?-1:1)*H*1.2;window.scrollBy(0,d-s);d=s;}
+  window.scrollBy({top:d,behavior:how});
  }
  function flash(el){if(!el)return;el.classList.remove('hit');void el.offsetWidth;el.classList.add('hit');setTimeout(function(){el.classList.remove('hit')},1500);}
  function each(q,f){var l=document.querySelectorAll(q);for(var i=0;i<l.length;i++)f(l[i]);return l[0];}
@@ -1768,6 +1885,12 @@ document.body.setAttribute('data-ready','1');
   var t=document.getElementById('b-'+name);if(!t)return;seat(t,0.24);
   var p=t.closest('.p')||t.parentElement;setTimeout(function(){flash(p)},still?0:260);
  };
+ // Daftar judul: halaman tiap judul dan judul yang sedang dibaca. Judul yang diawali ganti halaman terbelah dua; yang berteks yang dipakai.
+ function heads(f){var q=document.querySelectorAll('.p[data-h]');for(var i=0;i<q.length;i++)if(q[i].textContent.replace(/[\u200b\s]/g,''))f(+q[i].getAttribute('data-h'),q[i]);}
+ window.__heads=function(){var p=[],now=-1,top=(VV?VV.offsetTop+VV.height:window.innerHeight)*0.25;
+  heads(function(k,e){if(p[k]!=null)return;var g=e.closest('.page');p[k]=g?g.getAttribute('data-p')||'':'';if(e.getBoundingClientRect().top<=top)now=Math.max(now,k);});
+  return{p:p,now:now};};
+ window.__head=function(n){var t=null;heads(function(k,e){if(k==n&&!t)t=e;});if(!t)return;seat(t,0.16);setTimeout(function(){flash(t)},still?0:260);};
  document.addEventListener('click',function(e){
   var t=e.target;if(!t||!t.closest)return;
   if(window.getSelection&&String(window.getSelection()))return;      // sedang memilih teks
