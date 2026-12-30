@@ -704,6 +704,7 @@ class DocEditorActivity : AppCompatActivity() {
         DocDrafts.markLive(draftId, false)
         if (isFinishing) clearDraft()
         guard.disable()
+        dropPrint()
         Cull.releaseAll()
         handler.removeCallbacksAndMessages(null)
         if (::topBarV.isInitialized) try { window.decorView.viewTreeObserver.removeOnGlobalLayoutListener(imeWatch) } catch (_: Exception) {}
@@ -3150,8 +3151,66 @@ class DocEditorActivity : AppCompatActivity() {
      */
     private fun printDoc() = printChoiceSheet(docName, onPdf = { preparePrint(pdf = true) }, onPrint = { preparePrint(pdf = false) })
 
+    /**
+     * Cetak & PDF memakai susunan halaman yang sama dengan mode baca ([OfficeView]): kop, nomor halaman, dan catatan kaki
+     * tercetak di tempatnya, komentar tidak ikut. Susunannya gagal atau terlalu lama → cara sederhana ([printSimple]).
+     */
     private fun preparePrint(pdf: Boolean) {
         syncAll()
+        dropPrint()
+        val waiting = busy(if (pdf) "Membuat PDF…" else "Menyiapkan cetak…")
+        val tmp = File(cacheDir, "print_$draftId.docx")
+        // tumpukan besar: dokumen bertingkat dalam aman dari StackOverflow (sama dengan penampil)
+        Thread(null, {
+            val pages = try { synchronized(saveLock) { doc.save(tmp) }; OfficeView.render(this, Uri.fromFile(tmp), docName, "docx") } catch (_: Throwable) { null } finally { tmp.delete() }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) { pages?.close(); return@runOnUiThread }
+                if (pages == null) printSimple(pdf, waiting) else printPages(pdf, pages, waiting)
+            }
+        }, "doc-print", 64L * 1024 * 1024).start()
+    }
+
+    /** Dokumen yang disusun untuk dicetak: memegang berkas zip terbuka sampai cetak berikutnya atau layar ditutup. */
+    private var printing: RenderedDoc? = null
+    private fun dropPrint() {
+        printView?.let { try { it.destroy() } catch (_: Throwable) {} }; printView = null
+        printing?.close(); printing = null
+    }
+
+    private fun printPages(pdf: Boolean, pages: RenderedDoc, waiting: android.app.Dialog) {
+        printing = pages
+        var over = false
+        fun simple() { if (over) return; over = true; dropPrint(); if (!isFinishing && !isDestroyed) printSimple(pdf, waiting) }
+        val wv = try { OfficeView.newWebView(this, "docx") } catch (_: Throwable) { simple(); return }
+        printView = wv
+        // tidak dipasang di layar, tetapi tetap perlu ukuran untuk menata halamannya
+        val w = resources.displayMetrics.widthPixels.coerceAtLeast(720); val h = resources.displayMetrics.heightPixels.coerceAtLeast(720)
+        wv.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))
+        wv.layout(0, 0, w, h)
+        OfficeView.load(wv, pages, onCrash = { printView = null; simple() })
+        OfficeView.whenLaid(wv, 25_000L) { ok ->
+            if (over) return@whenLaid
+            if (!ok) simple() else { over = true; writePrint(pdf, wv, PdfExport.mediaOf(wv), waiting) }
+        }
+    }
+
+    /** Isi [view] → PDF di folder hasil, atau berkas sementara untuk lembar Cetak; gagal → layar cetak sistem. */
+    private fun writePrint(pdf: Boolean, view: WebView, media: PrintAttributes.MediaSize, waiting: android.app.Dialog) {
+        fun stopWaiting() { try { waiting.dismiss() } catch (_: Exception) {} }
+        if (isFinishing || isDestroyed) { stopWaiting(); return }
+        fun system() = (getSystemService(Context.PRINT_SERVICE) as PrintManager).print(docName, view.createPrintDocumentAdapter(docName), PrintAttributes.Builder().setMediaSize(media).build())
+        if (pdf) PdfExport.write(this, view, docName, media) { f ->
+            stopWaiting()
+            if (f != null) { dropPrint(); pdfReadySheet(f) }
+            else { toast("Pilih “Simpan sebagai PDF” di dialog cetak"); system() }
+        } else PdfExport.write(this, view, docName, media, to = PrintKit.newFile(this, "dok")) { f ->
+            stopWaiting()
+            if (f != null) { dropPrint(); printSheet(f, docName) } else system()
+        }
+    }
+
+    /** Cara sederhana: isi dokumen tanpa susunan halaman mode baca (catatan terkumpul di akhir). */
+    private fun printSimple(pdf: Boolean, waiting: android.app.Dialog) {
         val html = doc.toHtml(docName) { b ->
             val mime = when {
                 b.size > 3 && b[0] == 0x89.toByte() && b[1] == 'P'.code.toByte() -> "image/png"
@@ -3165,14 +3224,12 @@ class DocEditorActivity : AppCompatActivity() {
         // Semua gambar sudah data:; jangan pernah memuat apa pun dari internet (mis. gambar tertaut di .docx).
         wv.settings.blockNetworkLoads = true
         printView = wv
-        val waiting = busy(if (pdf) "Membuat PDF…" else "Menyiapkan cetak…")
-        fun stopWaiting() { try { waiting?.dismiss() } catch (_: Exception) {} }
+        fun stopWaiting() { try { waiting.dismiss() } catch (_: Exception) {} }
         wv.webViewClient = object : WebViewClient() {
             private var started = false
             override fun onPageFinished(view: WebView, url: String?) {
                 if (started) return
                 started = true
-                val pm = getSystemService(Context.PRINT_SERVICE) as PrintManager
                 val pg = doc.page
                 val base = when (pg?.let { min(it.w, it.h) to max(it.w, it.h) }) {
                     12240 to 15840 -> PrintAttributes.MediaSize.NA_LETTER
@@ -3182,19 +3239,9 @@ class DocEditorActivity : AppCompatActivity() {
                     else -> PrintAttributes.MediaSize.ISO_A4
                 }
                 val media = if (pg?.landscape == true) base.asLandscape() else base
-                fun system() = pm.print(docName, view.createPrintDocumentAdapter(docName), PrintAttributes.Builder().setMediaSize(media).build())
-                // beri waktu tata letak & font selesai, lalu tulis PDF langsung (ke folder hasil, atau berkas cetak sementara)
-                view.postDelayed({
-                    if (isFinishing || isDestroyed) { stopWaiting(); return@postDelayed }
-                    if (pdf) PdfExport.write(this@DocEditorActivity, view, docName, media) { f ->
-                        stopWaiting()
-                        if (f != null) pdfReadySheet(f)
-                        else { toast("Pilih “Simpan sebagai PDF” di dialog cetak"); system() }
-                    } else PdfExport.write(this@DocEditorActivity, view, docName, media, to = PrintKit.newFile(this@DocEditorActivity, "dok")) { f ->
-                        stopWaiting()
-                        if (f != null) printSheet(f, docName) else system()
-                    }
-                }, 450L)
+                // beri waktu tata letak & font selesai. Lewat [handler]: WebView ini tidak pernah terpasang di layar, dan
+                // `postDelayed` milik tampilan yang tidak terpasang tidak pernah berjalan (dulu cetak berhenti di sini).
+                handler.postDelayed({ writePrint(pdf, view, media, waiting) }, 450L)
             }
 
             // mesin WebView berhenti (dokumen sangat besar / memori habis): jangan ikut menutup aplikasi & isi editor
