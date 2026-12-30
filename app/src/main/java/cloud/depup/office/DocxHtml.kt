@@ -120,6 +120,10 @@ object DocxHtml {
         val clsCss = StringBuilder()
         /** settings.xml w:evenAndOddHeaders — tanpa ini Word memakai header "default" juga di halaman genap. */
         var evenOdd = false
+        /** Aturan jarak antarparagraf dokumen ini. */
+        var spacing = SpaceRule(keepTop = true)
+        /** Dokumen lama yang meminta tanda paragraf sesudah ganti halaman selalu pindah ke halaman baru. */
+        var splitMark = false
         val footnotes = HashMap<String, XNode>(); val endnotes = HashMap<String, XNode>()
         var footPart: String? = null; var endPart: String? = null
         // catatan: kunci "f:id" (kaki halaman) / "e:id" (akhir dokumen) → nomornya, urut dokumen
@@ -244,7 +248,7 @@ object DocxHtml {
             .append(c.clsCss)
             .append("</style></head><body><div id=\"pages\"></div><div id=\"flow\">")
             .append(sb).append("</div>").append(if (foot.isEmpty()) "" else "<div id=\"fnotes\">$foot</div>").append(hf)
-            .append("<script>").append(marksJs(c)).append("var SECTS=").append(sectJson).append(";var DEFTAB=").append(c.defaultTab / 20.0).append(";var EVEN=").append(c.evenOdd).append(";").append(JS).append("</script></body></html>")
+            .append("<script>").append(marksJs(c)).append("var SECTS=").append(sectJson).append(";var DEFTAB=").append(c.defaultTab / 20.0).append(";var EVEN=").append(c.evenOdd).append(";var SUM=").append(c.spacing.sums).append(";var KEEP=").append(c.spacing.keepTop).append(";").append(JS).append("</script></body></html>")
         c.res.finish()
         return RenderedDoc(html.toString(), c.res, title, "docx").also { it.marks = readMarks(c) }
     }
@@ -468,6 +472,7 @@ object DocxHtml {
         val x = c.pkg.xml(rel.target) ?: return
         x.first("defaultTabStop")?.v?.toIntOrNull()?.let { if (it > 0) c.defaultTab = it }
         x.first("evenAndOddHeaders")?.let { c.evenOdd = it.v != "0" && it.v != "false" }
+        c.spacing = SpaceRule.of(partText(c, rel.target)); c.splitMark = onOff(x.first("splitPgBreakAndParaMark")) == true
         if (x.first("footnotePr") != null || x.first("endnotePr") != null) partText(c, rel.target)?.let { s ->
             c.noteFmt[0] = AnnoXml.numbering(s, false, NoteNumbering.FOOT); c.noteFmt[1] = AnnoXml.numbering(s, true, NoteNumbering.END)
         }
@@ -734,8 +739,8 @@ object DocxHtml {
     }
 
     // ------------------------------------------------------------------ paragraf
-    /** [from] = awal isi paragraf (sesudah tag pembukanya, atau sesudah ganti halaman terakhir). */
-    private class ParaState(val sb: StringBuilder, var from: Int)
+    /** [from] = awal isi paragraf (sesudah tag pembukanya, atau sesudah ganti halaman terakhir); [cut] = tempat ganti halaman terakhir itu; -1 = tidak ada. */
+    private class ParaState(val sb: StringBuilder, var from: Int) { var cut = -1; var brk = "" }
 
     private fun paragraph(c: Ctx, p: XNode, out: StringBuilder, sect: Int, cellBase: Pair<PP?, RP?>?, inNote: Boolean = false, lead: String? = null, note: String? = null) {
         val pPr = p.child("pPr")
@@ -850,7 +855,7 @@ object DocxHtml {
         if (pcls == null) openTag.append(" style=\"").append(css).append('"')
         openTag.append('>')
 
-        if (pp.pageBreakBefore == true && sect >= 0) out.append("<div class=\"pb\" data-s=\"$sect\"></div>")
+        if (pp.pageBreakBefore == true && sect >= 0) out.append("<div class=\"pb\" data-s=\"$sect\" data-k=\"1\"></div>")
         out.append(openTag)
         val from = out.length
         c.before.remove(p)?.forEach { mark(c, it, out) }
@@ -871,6 +876,13 @@ object DocxHtml {
         val state = ParaState(out, from)
         inline(c, p.kids, state, baseRP, fcache, sect, openTag.toString(), hyper = null)
         for (id in c.cmOpen) c.cmText[id]?.let { if (it.length < QUOTE_MAX) it.append(' ') }
+        // ganti halaman di ujung paragraf: tanda paragrafnya tinggal di halaman lama, jadi halaman baru tidak diawali baris kosong
+        if (state.cut >= 0 && !c.splitMark && MARKS_ONLY.matches(out.subSequence(state.from, out.length))) {
+            val marks = out.substring(state.from)
+            out.setLength(state.cut); out.append(marks).append(state.brk.replace(" data-k=\"1\"", ""))
+            c.bg = savedBg
+            return
+        }
         // selalu ada "tanda paragraf" setinggi baris: paragraf yang hanya berisi objek mengambang tetap punya tinggi
         out.append(spanOpen(c, markCss)).append("&#8203;</span>")
         out.append("</div>")
@@ -1060,7 +1072,8 @@ object DocxHtml {
                             closeSpan()
                             // pemisah di awal paragraf ("BAB II" diawali ganti halaman): penandanya ikut ke halaman teksnya
                             val lead = if (MARKS_ONLY.matches(out.subSequence(st.from, out.length))) out.substring(st.from).also { out.setLength(st.from) } else ""
-                            out.append("</div><div class=\"pb\" data-s=\"$sect\"></div>").append(reopen.replace("text-indent:", "x-ti:"))
+                            st.brk = "</div><div class=\"pb\" data-s=\"$sect\"${if (st.from == out.length) " data-k=\"1\"" else ""}></div>"; st.cut = out.length
+                            out.append(st.brk).append(reopen.replace("text-indent:", "x-ti:"))
                             st.from = out.length; out.append(lead)
                         } else { openSpan(); out.append("<br>") }
                         "column" -> { openSpan(); out.append("<br>") }
@@ -1643,7 +1656,10 @@ function say(e,t){if(e.textContent==t)return;e.textContent=t;var p=e.closest('.p
 // P nomor halaman, S nomor bagian, N jumlah halaman, T jumlah halaman bagian ini
 function fill(root,v,nf){var q=root.querySelectorAll('.fl');for(var i=0;i<q.length;i++){var k=q[i].getAttribute('data-k');if(k in v)say(q[i],lab(v[k],q[i].getAttribute('data-f')||(k=='P'?nf:'')));}}
 (function(){var ps=flow.querySelectorAll('.p[data-cs]');for(var i=0;i<ps.length;i++){var p=ps[i],n=p.nextElementSibling;if(n&&n.classList.contains('p')&&n.getAttribute('data-cs')==p.getAttribute('data-cs')){p.style.marginBottom='0';n.style.marginTop='0';}}})();
-group(flow);
+// jarak antarparagraf: bawaan Word memakai yang terbesar (sama dengan margin CSS); dokumen yang memintanya menjumlahkan
+function spread(root){if(!SUM)return;var ps=root.querySelectorAll('.p');for(var i=0;i<ps.length;i++){var p=ps[i],n=p.nextElementSibling;
+ if(n&&n.classList.contains('p')){var a=parseFloat(getComputedStyle(p).marginBottom)||0,b=parseFloat(getComputedStyle(n).marginTop)||0;p.style.marginBottom='0';n.style.marginTop=(a+b)+'px';}}}
+spread(flow);group(flow);
 function solveTabs(root){
  var ps=root.querySelectorAll('.p');
  for(var i=0;i<ps.length;i++){
@@ -1727,7 +1743,7 @@ function hf(page,s,kind,num,first,v){
  if(!id)return null;var tpl=document.getElementById('hf-'+id);if(!tpl)return null;
  var d=document.createElement('div');d.className=kind;d.style.left=px(s.l)+'px';d.style.width=px(s.w-s.l-s.r)+'px';
  if(kind=='hdr')d.style.top=px(s.hd)+'px';else d.style.bottom=px(s.ft)+'px';
- d.innerHTML=tpl.innerHTML;page.appendChild(d);group(d);fill(d,v,s.nf);solveTabs(d);return d;
+ d.innerHTML=tpl.innerHTML;page.appendChild(d);spread(d);group(d);fill(d,v,s.nf);solveTabs(d);return d;
 }
 // tinggi isi header yang MENGALIR (pt): objek mengambang tidak dihitung, sama seperti Word
 function flowH(d){var top=d.getBoundingClientRect().top,m=0;
@@ -1766,7 +1782,9 @@ var blocks=[];for(var i=0;i<flow.children.length;i++)blocks.push(flow.children[i
 // menampilkannya bila tata letak gagal total.
 window.__flowEl=flow;if(flow.parentNode)flow.parentNode.removeChild(flow);
 // lebar sementara supaya tab dihitung pada lebar kolom yang benar
-var cur=null,curS=-1;
+var cur=null,curS=-1,kept=false;
+// di puncak halaman kedua dan seterusnya jarak "sebelum" paragraf hilang, kecuali halaman yang sengaja dibuka di dokumen Word 2010 ke bawah
+function lead(el){if(pages.length>1&&!(KEEP&&kept)&&el.classList.contains('p')&&cur.c.firstElementChild===el)el.style.marginTop='0';kept=false;}
 // Tabel panjang dipasang BERTAHAP: baris yang belum dipasang disimpan di t.__more dan ditambahkan per CH baris selama
 // halaman masih muat — tiap tata letak ulang hanya menyentuh puluhan baris, bukan ratusan/ribuan.
 var CH=60;
@@ -1804,13 +1822,13 @@ function splitTable(tbl,rec){
 }
 for(var b=0;b<blocks.length;b++){
  var el=blocks[b];var si=+(el.getAttribute('data-s')||0);
- if(el.classList.contains('sect')){if(cur==null||si!=curS){var cont=cur&&SECTS[si].type=='continuous'&&SECTS[si].w==SECTS[curS].w;if(!cont){cur=newPage(si,true);}curS=si;}continue;}
+ if(el.classList.contains('sect')){if(cur==null||si!=curS){var cont=cur&&SECTS[si].type=='continuous'&&SECTS[si].w==SECTS[curS].w;if(!cont){cur=newPage(si,true);kept=true;}curS=si;}continue;}
  if(cur==null){cur=newPage(si,true);curS=si;}
- if(el.classList.contains('pb')){cur=newPage(curS,false);continue;}
+ if(el.classList.contains('pb')){cur=newPage(curS,false);kept=el.getAttribute('data-k')=='1';continue;}
  try{
  // tabel panjang: baris di luar potongan pertama diparkir dulu (dipasang bertahap oleh feed)
  if(el.tagName=='TABLE'&&el.rows.length>CH+20){var hd0=0;while(hd0<el.rows.length-1&&el.rows[hd0].classList.contains('th'))hd0++;el.__more=park(el,hd0+CH);}
- cur.c.appendChild(el);take(cur,el);
+ cur.c.appendChild(el);lead(el);take(cur,el);
  if(el.classList.contains('p'))solveTabs({querySelectorAll:function(){return[el].concat(Array.prototype.slice.call(el.querySelectorAll('.p')))}});else solveTabs(el);
  var guard=0;
  while(guard++<20000){
@@ -1824,7 +1842,7 @@ for(var b=0;b<blocks.length;b++){
   // keepNext: bawa paragraf judul sebelumnya ikut pindah
   var mv=[el];var prev=el.previousElementSibling;
   while(prev&&prev.getAttribute('data-kn')=='1'&&mv.length<4&&cur.c.children.length>mv.length+1){mv.unshift(prev);prev=prev.previousElementSibling;}
-  drop(cur,mv);cur=newPage(curS,false);mv.forEach(function(m){cur.c.appendChild(m);take(cur,m)});
+  drop(cur,mv);cur=newPage(curS,false);mv.forEach(function(m){cur.c.appendChild(m);lead(m);take(cur,m)});
  }
  }catch(err){try{flushMore(el);if(el&&el.parentNode!==cur.c)cur.c.appendChild(el);}catch(e2){}if(window.console)console.log('layout: '+err);}
 }

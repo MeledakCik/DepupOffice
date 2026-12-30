@@ -149,6 +149,25 @@ data class ParaEdges(val top: ParaLine? = null, val left: ParaLine? = null, val 
     val any get() = top != null || left != null || bottom != null || right != null
 }
 
+/**
+ * Aturan jarak antarparagraf menurut pengaturan dokumennya; ikut menentukan apa yang jatuh di halaman mana.
+ * [sums] = "sesudah" dan "sebelum" dijumlahkan; bawaan Word memakai yang terbesar di antara keduanya.
+ * [keepTop] = dokumen Word 2010 ke bawah: jarak "sebelum" tetap berlaku di puncak halaman yang sengaja dibuka (ganti
+ * halaman, bagian baru). Selain itu, dan sejak Word 2013 selalu, jarak itu hilang di puncak halaman kedua dan seterusnya.
+ */
+data class SpaceRule(val sums: Boolean = false, val keepTop: Boolean = false) {
+    fun gap(after: Int, before: Int) = if (sums) after + before else maxOf(after, before)
+    companion object {
+        /** [settings] = isi settings.xml; null = berkasnya tidak ada. */
+        fun of(settings: String?): SpaceRule {
+            if (settings == null) return SpaceRule(keepTop = true)
+            val html = Regex("<(?:\\w+:)?doNotUseHTMLParagraphAutoSpacing\\b([^>]*)>").find(settings)?.groupValues?.get(1)
+            val mode = Regex("<(?:\\w+:)?compatSetting\\b[^>]*>").findAll(settings).map { it.value }.firstOrNull { it.contains("\"compatibilityMode\"") }?.let { Regex("\\bval=\"(\\d+)\"").find(it)?.groupValues?.get(1)?.toIntOrNull() } ?: 12
+            return SpaceRule(html != null && !Regex("val=\"(0|false|off)\"").containsMatchIn(html), mode < 15)
+        }
+    }
+}
+
 // =============================================================================================
 // Kop & kaki per bagian
 // =============================================================================================
