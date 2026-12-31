@@ -79,6 +79,10 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
         fun refs(): List<RefMark> = emptyList()
         /** Seleksi boleh ditarik lewat bulatannya; tidak selama sebuah sel sedang diketik. */
         fun knobs(): Boolean = true
+        /** Format bersyarat lembar yang tampil; null = tidak ada. */
+        fun rules(): RuleRun? = null
+        /** Teks sel angka dengan format angka dari sebuah aturan. */
+        fun textAs(r: Int, c: Int, fmt: String): String = text(r, c)
     }
 
     /** Baris judul sebuah saringan: tombol di kolom [left]… menurut [marks], datanya sampai baris [bottom]. */
@@ -293,7 +297,7 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
     private fun contentW(): Double = sheet.colW.pos(sheet.cols.coerceAtLeast(1)) * unit - homeX
     private fun contentH(): Double = sheet.rowH.pos(sheet.rows.size) * unit - homeY
     private fun maxX(): Double = max(0.0, headW + contentW() + px(24f) - width)
-    private fun maxY(): Double = max(0.0, headH + contentH() + px(24f) - height)
+    private fun maxY(): Double = max(0.0, headH + contentH() + px(24f) + cover - height)
 
     private fun clamp() {
         offX = offX.coerceIn(0.0, maxX())
@@ -498,6 +502,34 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
 
     private val mergesInView = ArrayList<CellRange>()
 
+    // ---------- format bersyarat ----------
+
+    private val rulePaint = RulePaint(ctx)
+    /** Hitungan format bersyarat frame ini; null = lembar tanpa aturan. */
+    private var run: RuleRun? = null
+    /** Aturan baru saja dipasang atau diubah: perubahannya mengalir dari atas ke bawah. */
+    fun waveRules() { rulePaint.wave(); invalidate() }
+    /** Baris atau kolomnya berpindah nomor tanpa animasi: warna lama bukan milik sel yang sama lagi. */
+    fun forgetRules() = rulePaint.forget()
+    private var ruled: SheetData? = null
+    private fun hit(r: Int, c: Int): RuleHit? { val q = run ?: return null; return rulePaint.hit(SheetData.cellKey(r, c)) ?: q.at(r, c) }
+    private fun fade(r: Int, c: Int): RulePaint.Fade? = if (run == null) null else rulePaint.fade(SheetData.cellKey(r, c))
+    /** Gaya sel yang tampak: gayanya sendiri, Tabel Excel, lalu format bersyarat di atas keduanya. */
+    private fun look(r: Int, c: Int): CellStyle { val st = sheet.look(r, c); return hit(r, c)?.on(st) ?: st }
+    private fun fillOf(r: Int, c: Int): Int { val st = sheet.look(r, c); if (run == null) return st.fill; return fade(r, c)?.fill(st) ?: hit(r, c)!!.on(st).fill }
+    /** Hasil semua sel yang akan digambar disiapkan dulu, supaya warna isi, garis, dan teks sebuah sel selalu dari hasil yang sama. */
+    private fun follow(rows: Lines, cols: Lines) {
+        val q = run ?: return
+        for (a in 0 until rows.n) for (b in 0 until cols.n) { val r = rows.i[a]; val c = cols.i[b]; if (!covered(r, c)) rulePaint.follow(SheetData.cellKey(r, c), q.at(r, c), a) }
+        for (m in mergesInView) rulePaint.follow(SheetData.cellKey(m.top, m.left), q.at(m.top, m.left), 0)
+    }
+    /** Bilah data sel (r, c) di kotaknya. */
+    private fun bar(canvas: Canvas, r: Int, c: Int, x: Float, y: Float, w: Float, h: Float) {
+        val q = hit(r, c) ?: return; val f = fade(r, c)
+        if (q.bar != null || f != null) rulePaint.bar(canvas, x, y, w, h, unit, q, f, ink)
+    }
+    private fun iconSize(st: CellStyle, w: Float, h: Float): Float = min(min(h - 2f * unit, w - 2f * unit), SheetUnits.ofPt(if (st.size > 0f) st.size else CellStyle.BASE_SIZE) * unit * 1.1f)
+
     /** Tata letak sel teks terbungkus (gaya sel di-intern, jadi identitasnya stabil). */
     private val wrapCache = android.util.LruCache<String, StaticLayout>(256)
 
@@ -521,12 +553,17 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
         handleTL.set(-9999f, -9999f); handleBR.set(-9999f, -9999f)
         grip = null; for (m in marks) if (m.live) grip = m
         ownKnobs = grip == null && src.knobs()
+        if (ruled !== sheet) { ruled = sheet; rulePaint.forget() }
+        run = src.rules()?.takeIf { !it.empty || rulePaint.busy }
+        if (run == null) rulePaint.idle() else run?.frame(if (rolling) 2.5f else 7f)
+        if (run != null) rulePaint.begin(morphY == null && morphX == null)
 
         pane(canvas, rowsMain, colsMain, ex, ey, w, h, offX, offY)
         if (bandH > 0f) pane(canvas, rowsIce, colsMain, ex, headH, w, ey, offX, slideY)
         if (bandW > 0f) pane(canvas, rowsMain, colsIce, headW, ey, ex, h, slideX, offY)
         if (bandH > 0f && bandW > 0f) pane(canvas, rowsIce, colsIce, headW, headH, ex, ey, slideX, slideY)
         aimMain()
+        run?.let { if (rulePaint.end() or it.waiting) postInvalidateOnAnimation() }
         drawHeaders(canvas, w, h)
         drawIce(canvas, w, h)
         drawKnobs(canvas, w, h)
@@ -568,15 +605,16 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
     private fun inked(c: Int): Int = if (ink >= 1f) c else (c and 0xFFFFFF) or (((c ushr 24) * ink).toInt() shl 24)
 
     private fun drawCells(canvas: Canvas, rows: Lines, cols: Lines) {
-        val sh = sheet
+        follow(rows, cols)
         // 1) warna isi sel
         for (a in 0 until rows.n) {
             val r = rows.i[a]; val y = sy(rows.p[a]); val rh = rows.s[a]
             for (b in 0 until cols.n) {
                 val c = cols.i[b]
                 if (covered(r, c)) continue
-                val fill = sh.look(r, c).fill
-                if (fill != 0) { fillP.color = if (morphY?.sorting == true) inked(fill) else fill; val x = sx(cols.p[b]); canvas.drawRect(x, y, x + cols.s[b], y + rh, fillP) }
+                val fill = fillOf(r, c); val x = sx(cols.p[b])
+                if (fill != 0) { fillP.color = if (morphY?.sorting == true) inked(fill) else fill; canvas.drawRect(x, y, x + cols.s[b], y + rh, fillP) }
+                if (run != null) bar(canvas, r, c, x, y, cols.s[b], rh)
             }
         }
         // 2) garis kisi
@@ -591,9 +629,10 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
         for (m in mergesInView) {
             if (m.bottom < rows.first || m.top > rows.last) continue
             mergeRect(m)
-            val fill = sh.look(m.top, m.left).fill
+            val fill = fillOf(m.top, m.left)
             fillP.color = if (fill != 0) fill else PAPER
             canvas.drawRect(rf.left + 1, rf.top + 1, rf.right - 1, rf.bottom - 1, fillP)
+            if (run != null) bar(canvas, m.top, m.left, rf.left, rf.top, rf.width(), rf.height())
             if (src.gridlines()) { lineP.color = GRID; canvas.drawRect(rf, lineP) }
         }
         // garis tepi sel (format sel & gaya Tabel Excel)
@@ -777,8 +816,8 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
             for (b in 0 until cols.n) {
                 val c = cols.i[b]
                 // garis Tabel Excel juga ada di sel yang belum pernah diisi
-                if (c >= row.size && sh.tables.isEmpty()) break
-                val st = sh.look(r, c)
+                if (c >= row.size && sh.tables.isEmpty() && run == null) break
+                val st = look(r, c)
                 if (!st.hasBorder) continue
                 val cw = cols.s[b]; val x = sx(cols.p[b])
                 var m: CellRange? = null
@@ -810,11 +849,26 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
     private var ink = 1f
 
     /** [cut] = tempat tombol saring di kanan sel; angka yang tidak muat lagi boleh berada di baliknya daripada menjadi ###. */
-    private fun drawText(canvas: Canvas, r: Int, c: Int, x: Float, y: Float, full: Float, rh: Float, lastVisibleCol: Int, cut: Float = 0f) {
-        val text = src.text(r, c)
+    private fun drawText(canvas: Canvas, r: Int, c: Int, x0: Float, y: Float, full0: Float, rh: Float, lastVisibleCol: Int, cut: Float = 0f) {
+        val h = hit(r, c); val f = fade(r, c)
+        val own = sheet.look(r, c); val st = if (f != null) f.style(own) else h?.on(own) ?: own
+        var x = x0; var full = full0
+        if (h != null && (h.icon >= 0 || f != null && f.from.icon >= 0)) {
+            val s = iconSize(st, full0, rh)
+            if (s > 3f * unit) {
+                val tall = SheetUnits.ofPt(if (st.size > 0f) st.size else CellStyle.BASE_SIZE) * unit * 1.17f
+                val mid = when (st.vAlign) { VAlign.TOP -> y + unit + tall / 2; VAlign.CENTER -> y + rh / 2; else -> y + rh - unit - tall / 2 }.coerceIn(y + s / 2 + min(unit, (rh - s) / 2), y + rh - s / 2)
+                // tanpa angkanya, ikon mengikuti perataan selnya; selain itu ia di tepi kiri
+                val own1 = if (h.show) HAlign.LEFT else st.align
+                val ix = when (own1) { HAlign.CENTER -> x0 + (full0 - s) / 2; HAlign.RIGHT -> x0 + full0 - s - 2f * unit; else -> x0 + 2f * unit }
+                canvas.save(); canvas.clipRect(x0, y, x0 + full0, y + rh); rulePaint.icon(canvas, ix, mid - s / 2, s, h, f, ink); canvas.restore()
+                if (h.icon >= 0 && src.align(r, c) == HAlign.LEFT) { x += s + 2f * unit; full -= s + 2f * unit }
+            }
+        }
+        if (h != null && !h.show && src.numeric(r, c) && !(f != null && f.from.show && f.ink < 0.5f)) return
+        val text = if (h == null || h.look.fmt.isEmpty() || !src.numeric(r, c)) src.text(r, c) else src.textAs(r, c, h.look.fmt)
         if (text.isEmpty()) return
-        val st = sheet.look(r, c)
-        applyStyle(st)
+        applyStyle(st); if (f != null) cellP.color = f.color(own)
         if (ink < 1f) { if (ink <= 0.02f) return; cellP.alpha = (cellP.alpha * ink).toInt() }
         val align = src.align(r, c)
         val cw = if (cut > 0f && src.numeric(r, c) && cellP.measureText(text) > full - cut - textPad * 2) full else full - cut
@@ -955,12 +1009,13 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
                 // sel aktif di dalam seleksi tetap polos (warna isinya sendiri) — di posisi aslinya, bukan yang mengalir
                 val tr = am?.top ?: ar; val tc = am?.left ?: ac
                 rf.set(sx(goal[4]), sy(goal[5]), sx(goal[6]), sy(goal[7]))
-                val fill = sheet.look(tr, tc).fill
+                val fill = fillOf(tr, tc)
                 // sel aktif = warna selnya sendiri / kertas putih (dulu C.SURFACE: hitam di tema gelap)
                 fillP.color = if (fill != 0) fill else PAPER
                 rf.inset(1f, 1f)
                 roundBox(canvas, rf, px(4f), fillP)
                 rf.inset(-1f, -1f)
+                if (run != null) bar(canvas, tr, tc, rf.left, rf.top, rf.width(), rf.height())
                 drawText(canvas, tr, tc, rf.left, rf.top, rf.width(), rf.height(), tc)
             }
             fillP.isAntiAlias = false
@@ -1471,14 +1526,14 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
     fun fitColumn(c: Int): Float {
         var widest = 0f
         val n = sheet.rows.size
-        val visTop = rowAt(homeY + offY + bandH); val limit = 5000
+        val visTop = rowAt(homeY + offY + bandH); val limit = 5000; val icons = sheet.rules.filter { u -> u.kind == RuleKind.ICONS && u.show && u.areas.any { c in it.left..it.right } }
         fun measure(r: Int) {
             val m = sheet.mergeAt(r, c); if (m != null) return
             val t = src.text(r, c); if (t.isEmpty()) return
             val st = sheet.look(r, c)
             if (st.wrap) return
             applyStyle(st)
-            widest = max(widest, cellP.measureText(t))
+            widest = max(widest, cellP.measureText(t) + if (icons.any { it.has(r, c) }) iconSize(st, 1e6f, rowHpx(r)) + 3f * unit else 0f)
         }
         for (r in 0 until min(n, limit)) measure(r)
         for (r in max(visTop, limit) until min(n, visTop + 60)) measure(r)
@@ -1516,6 +1571,24 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
         if (c >= iceCol) { if (left < nx) nx = left - m else if (left + cw + m > nx + viewW) nx = min(left, left + cw + m - viewW) }
         if (r >= iceRow) { if (top < ny) ny = top - m else if (top + rh + m > ny + viewH) ny = min(top, top + rh + m - viewH) }
         glideTo(nx.coerceIn(0.0, maxX()), ny.coerceIn(0.0, maxY()), animate)
+    }
+
+    /** Bagian bawah kisi yang tertutup lembar pengaturan (px): baris terakhir pun masih bisa digulir ke atasnya. */
+    private var cover = 0f
+    /** Rentang [g] dibawa ke bagian kisi yang masih tampak di atas penutup setinggi [px]; null = penutupnya sudah pergi. */
+    fun reveal(g: CellRange?, px: Float) {
+        cover = px.coerceIn(0f, max(0f, height - headH)); if (width == 0 || height == 0) return
+        metrics(); var nx = offX; var ny = offY
+        if (g != null) {
+            val viewW = width - headW - bandW; val viewH = height - headH - bandH - cover; val m = px(6f)
+            val r = sheet.rowH.next(g.top.coerceIn(0, max(0, sheet.rows.size - 1)), sheet.rows.size).coerceAtMost(max(0, sheet.rows.size - 1)); val c = g.left.coerceIn(0, max(0, sheet.cols - 1)); val e = g.right.coerceIn(c, max(0, sheet.cols - 1))
+            val top = sheet.rowH.pos(r) * unit - homeY - bandH; val left = sheet.colW.pos(c) * unit - homeX - bandW; val wide = min(sheet.colW.pos(e + 1) * unit - homeX - bandW - left, viewW - m * 2.0)
+            // cukup beberapa baris pertamanya yang tampak; yang sudah tampak tidak digeser
+            val need = min((sheet.rowH.pos(min(g.bottom, sheet.rows.size - 1) + 1) * unit - homeY - bandH - top), viewH * 0.8)
+            if (r >= iceRow && (top < ny || top + need > ny + viewH)) ny = top - m
+            if (c >= iceCol) { if (left < nx) nx = left - m else if (left + wide > nx + viewW) nx = left + wide + m - viewW }
+        }
+        glideTo(nx.coerceIn(0.0, maxX()), ny.coerceIn(0.0, maxY()), true)
     }
 
     private fun glideTo(nx: Double, ny: Double, animate: Boolean) {
@@ -1615,7 +1688,7 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
             val headRow = heads.firstOrNull { r > it.row && r <= it.bottom && c >= it.left && c < it.left + it.marks.size }?.row ?: 0
             val head = if (r > headRow) src.text(headRow, c).trim().take(40) else ""
             node.contentDescription = "${CellRange.a1(r, c)}" + (if (head.isNotEmpty()) ", kolom $head" else "") +
-                ": ${src.text(r, c).ifBlank { "kosong" }}" + (sheet.noteAt(r, c)?.let { ". Komentar${if (it.author.isEmpty()) "" else " dari ${it.author}"}: ${it.text.take(300)}" } ?: "")
+                ": ${src.text(r, c).ifBlank { "kosong" }}" + (src.rules()?.at(r, c)?.let { say(it) } ?: "") + (sheet.noteAt(r, c)?.let { ". Komentar${if (it.author.isEmpty()) "" else " dari ${it.author}"}: ${it.text.take(300)}" } ?: "")
             node.isSelected = src.selection().contains(r, c)
             node.addAction(AccessibilityNodeInfoCompat.AccessibilityActionCompat(AccessibilityNodeInfoCompat.ACTION_CLICK, "Pilih sel"))
             node.isClickable = true
@@ -1634,6 +1707,16 @@ class SheetGridView(ctx: Context, private val src: Source) : View(ctx) {
             invalidateVirtualView(id)
             return true
         }
+    }
+
+    /** Format bersyarat yang tampak di sel, untuk pembaca layar. */
+    private fun say(h: RuleHit): String = when {
+        h.none -> ""
+        h.icon >= 0 -> ", " + RuleGlyphs.say(h.icon)
+        h.bar != null -> ", bilah ${((h.bar.b - h.bar.a) * 100).toInt()} persen"
+        h.look.fill != 0 -> ", disorot ${SheetFilters.colorName(h.look.fill and 0xFFFFFF)}"
+        h.look.color != 0 -> ", teks ${SheetFilters.colorName(h.look.color and 0xFFFFFF)}"
+        else -> ", disorot"
     }
 
     init { ViewCompat.setAccessibilityDelegate(this, a11y) }

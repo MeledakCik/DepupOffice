@@ -31,7 +31,9 @@ object SheetPrint {
     }
 
     /** Alat gambar untuk satu dokumen (huruf & tata letak dihitung sekali). */
-    class Renderer internal constructor(val title: String, val grids: List<SheetLayout.Grid>, val gridlines: Boolean = true, private val figure: ((Canvas, Scene, android.graphics.RectF) -> Unit)? = null) {
+    class Renderer internal constructor(val title: String, val grids: List<SheetLayout.Grid>, val gridlines: Boolean = true, private val figure: ((Canvas, Scene, android.graphics.RectF) -> Unit)? = null,
+        /** Bilah & ikon format bersyarat sebuah sel di kotaknya; angka terakhir = skala halamannya. */
+        private val marks: ((Canvas, SheetLayout.Cell, android.graphics.RectF, Float) -> Unit)? = null) {
         private val spot = android.graphics.RectF()
         private val regular = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = SheetLayout.FONT; typeface = Typeface.DEFAULT; color = INK }
         private val bold = TextPaint(regular).apply { typeface = Typeface.DEFAULT_BOLD }
@@ -101,6 +103,7 @@ object SheetPrint {
                     val cell = grid.rows[r].getOrNull(col)
                     val fill = cell?.fill ?: 0
                     if (fill != 0) { fillPaint.color = fill; c.drawRect(x, ry, x + cw, ry + chh, fillPaint) }
+                    if (cell != null && marks != null && (cell.bar != null || cell.icon >= 0) && cw > 1f) { spot.set(x, ry, x + cw, ry + chh); c.save(); c.clipRect(spot); marks.invoke(c, cell, spot, pg.scale); c.restore() }
                     if (gridlines) c.drawRect(x, ry, x + cw, ry + chh, gridPaint)
                     val ls = lines[r][col]
                     if (cell != null && ls.isNotEmpty()) {
@@ -124,7 +127,7 @@ object SheetPrint {
                             val tx = when (align) {
                                 HAlign.RIGHT -> x + cw - SheetLayout.PAD_X - tw
                                 HAlign.CENTER -> x + (cw - tw) / 2f
-                                else -> x + SheetLayout.PAD_X
+                                else -> x + SheetLayout.PAD_X + if (cell.icon >= 0) SheetLayout.ICON_W else 0f
                             }
                             c.drawText(t, tx, by, p)
                         }
@@ -139,8 +142,8 @@ object SheetPrint {
         }
     }
 
-    internal fun pdf(title: String, grids: List<SheetLayout.Grid>, out: File, gridlines: Boolean = true, figure: ((Canvas, Scene, android.graphics.RectF) -> Unit)? = null) {
-        val rd = Renderer(title, grids, gridlines, figure)
+    internal fun pdf(title: String, grids: List<SheetLayout.Grid>, out: File, gridlines: Boolean = true, figure: ((Canvas, Scene, android.graphics.RectF) -> Unit)? = null, marks: ((Canvas, SheetLayout.Cell, android.graphics.RectF, Float) -> Unit)? = null) {
+        val rd = Renderer(title, grids, gridlines, figure, marks)
         val doc = PdfDocument()
         try {
             for (pi in 0 until rd.pageCount) {

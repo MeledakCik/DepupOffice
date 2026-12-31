@@ -46,6 +46,8 @@ object XlsxHtml {
         /** Gambar di dalam sel: WPS (=DISPIMG("ID_…")) nama → bagian; Excel "Tempatkan di Sel": vm → nilai kaya → bagian. */
         val wpsImg = HashMap<String, String>()
         val vmRv = HashMap<Int, Int>()
+        /** Format bersyarat; dibuat setelah gaya & teks bersamanya dimuat. */
+        var rules: RuleHtml? = null
         val rvImg = HashMap<Int, String>()
     }
 
@@ -62,11 +64,14 @@ object XlsxHtml {
         wbRels.values.firstOrNull { it.type.endsWith("/sharedStrings") }?.let { loadShared(c, it.target) }
         try { loadCellImages(c, wbRels) } catch (_: Throwable) {}
 
-        val sheets = wb.all("sheet").mapNotNull { s ->
+        val every = wb.all("sheet").mapNotNull { s ->
             val rid = s.attr("id") ?: s.attr("r:id") ?: return@mapNotNull null
             val rel = wbRels[rid] ?: return@mapNotNull null
             Triple(s.attr("name") ?: "Sheet", rel.target, s.attr("state") ?: "visible")
-        }.filter { it.third == "visible" }
+        }
+        val sheets = every.filter { it.third == "visible" }
+        c.rules = RuleHtml(pkg, wbRels.values.firstOrNull { it.type.endsWith("/styles") }?.target, colors(c), c.shared, c.date1904, every.map { it.first to it.second },
+            wb.first("definedNames")?.children("definedName").orEmpty().filter { it.attr("localSheetId") == null && it.text.isNotBlank() }.associate { it.attr("name").orEmpty().lowercase() to it.text.trim() })
         val active = wb.first("workbookView")?.attr("activeTab")?.toIntOrNull() ?: 0
 
         val body = StringBuilder()
@@ -84,7 +89,7 @@ object XlsxHtml {
                     if (art == null) body.append("<div class=\"empty\">Lembar grafik ini tampil utuh di Excel.</div>")
                     else body.append("<div class=\"whole\">").append(art).append("</div>")
                 }
-                else sheet(c, path, part, body)
+                else sheet(c, name, path, part, body)
             } catch (e: Throwable) { body.append("<div class=\"empty\">Lembar ini tidak dapat dibaca.</div>") }
             body.append("</div>")
             tabs.append("<button class=\"tab").append(if (idx == active) " on" else "").append("\" onclick=\"show($idx)\">").append(OxUtil.esc(name)).append("</button>")
@@ -92,10 +97,10 @@ object XlsxHtml {
         val defFont = c.fonts.firstOrNull()
         val html = StringBuilder()
         html.append("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>")
-            .append(OxUtil.esc(title)).append("</title><style>").append(OxUtil.fontFaces("https://doc.local/_fonts/")).append(CSS).append(OxUtil.viewerCss("xlsx"))
+            .append(OxUtil.esc(title)).append("</title><style>").append(OxUtil.fontFaces("https://doc.local/_fonts/")).append(CSS).append(OxUtil.viewerCss("xlsx")).append(RuleHtml.CSS)
             .append("table.grid{font-family:").append(OxUtil.fontStack(defFont?.name)).append(";font-size:${defFont?.size ?: 11.0}pt}")
             .append(c.clsCss)
-            .append("</style></head><body><div id=\"main\">").append(body).append("</div><div id=\"tabs\">").append(tabs).append("</div><script>").append(JS).append("</script></body></html>")
+            .append("</style></head><body>").append(c.rules?.symbols().orEmpty()).append("<div id=\"main\">").append(body).append("</div><div id=\"tabs\">").append(tabs).append("</div><script>").append(JS).append("</script></body></html>")
         c.res.finish()
         return RenderedDoc(html.toString(), c.res, title, "xlsx")
     }
@@ -241,7 +246,7 @@ object XlsxHtml {
 
     private class Cell(val v: String, val rich: String?, val xf: Int, val type: String, val num: Double?, val img: String? = null)
 
-    private fun sheet(c: Ctx, path: String, part: OPackage.SheetPart, out: StringBuilder) {
+    private fun sheet(c: Ctx, name: String, path: String, part: OPackage.SheetPart, out: StringBuilder) {
         val x = part.root
         val ws = x.child("worksheet") ?: x
         val rels = c.pkg.rels(path)
@@ -343,6 +348,8 @@ object XlsxHtml {
         fun cw(i: Int): Double = if (i in colHidden) 0.0 else ((colW[i] ?: defColW) * maxDigit + 5).let { floor(it) }
         fun rh(r: Int): Double = if (r in rowHidden) 0.0 else (rowH[r] ?: defRowH) * 4 / 3
 
+        val ruled = try { c.rules?.open(ws, name, path, MAX_ROWS, part.more) { add -> for ((k, x) in cells) if (x.img == null) add((k shr 20).toInt(), (k and 0xFFFFF).toInt(), x.v, x.type, x.num) } } catch (_: Exception) { null }
+
         var tableW = 40.0; for (i in 0 until nCols) tableW += cw(i)
         out.append("<div class=\"sheet\"><table class=\"grid").append(if (showGrid) " gl" else "").append("\" style=\"width:${tableW}px\"><colgroup><col style=\"width:40px\">")
         for (i in 0 until nCols) out.append("<col style=\"width:${cw(i)}px\">")
@@ -362,7 +369,7 @@ object XlsxHtml {
                 val xf = c.xfs.getOrNull(xfIdx)
                 out.append("<td")
                 if (m != null) { if (m[0] > 1) out.append(" rowspan=\"${m[0]}\""); if (m[1] > 1) out.append(" colspan=\"${m[1]}\"") }
-                val css = StringBuilder()
+                val css = StringBuilder(); val hit = ruled?.at(r, ci)?.takeIf { !it.none }
                 tableFx[key]?.let { css.append(it) }
                 var align: String? = null
                 if (xf != null) {
@@ -386,11 +393,19 @@ object XlsxHtml {
                     if (xf.wrap) css.append("white-space:pre-wrap;")
                     if (xf.indent > 0) css.append("padding-left:${xf.indent * 9 + 2}px;")
                 }
+                // format bersyarat menimpa gaya sel & warna tabel
+                hit?.look?.let { l ->
+                    val f = xf?.let { c.fonts.getOrNull(it.font) }
+                    l.bold?.let { css.append("font-weight:").append(if (it) "bold;" else "normal;") }; l.italic?.let { css.append("font-style:").append(if (it) "italic;" else "normal;") }
+                    if (l.underline != null || l.strike != null) { val u = l.underline ?: (f?.u == true); val s = l.strike ?: (f?.strike == true); css.append("text-decoration:").append(if (!u && !s) "none" else (if (u) "underline " else "") + (if (s) "line-through" else "")).append(';') }
+                    if (l.color != 0) css.append("color:").append(OxUtil.hex(l.color)).append(';'); if (l.fill != 0) css.append("background:").append(OxUtil.hex(l.fill)).append(';')
+                    for ((n, b) in RuleHtml.edges(l)) css.append("border-").append(n).append(':').append(b?.let { bcss(it) } ?: "none").append(';')
+                }
                 // nilai terformat
                 var shown = ""; var colorOverride: Int? = null; var isNum = false
                 if (cell != null) {
                     if (cell.num != null && (cell.type == "n")) {
-                        val fmt = fmtCode(c, xf?.numFmt ?: 0)
+                        val fmt = hit?.look?.fmt?.ifEmpty { null } ?: fmtCode(c, xf?.numFmt ?: 0)
                         val (s, col) = NumFmt.format(cell.num, fmt, c.date1904)
                         shown = s; colorOverride = col; isNum = true
                     } else shown = cap(cell.v)
@@ -407,15 +422,11 @@ object XlsxHtml {
                 val nextKey = if (hAlign == "right") (r.toLong() shl 20) or (ci - 1).toLong() else (r.toLong() shl 20) or (ci + 1).toLong()
                 val overflow = shown.isNotEmpty() && xf?.wrap != true && m == null && !isNum && cells[nextKey]?.v.isNullOrEmpty() && nextKey !in covered
                 val cs = if (css.isNotEmpty()) css.toString() else null
-                val k = cs?.let { c.cls(it) }
-                if (overflow || k != null) {
-                    out.append(" class=\"")
-                    if (overflow) out.append('o')
-                    if (k != null) { if (overflow) out.append(' '); out.append(k) }
-                    out.append('"')
-                }
+                val k = cs?.let { c.cls(it) }; val marks = if (hit == null || hit.bar == null && hit.icon < 0) "" else c.rules!!.marks(hit, align)
+                val names = listOfNotNull(if (overflow) "o" else null, if (hit?.bar != null) "d" else null, k)
+                if (names.isNotEmpty()) names.joinTo(out, " ", " class=\"", "\"")
                 if (cs != null && k == null) out.append(" style=\"").append(cs).append('"')
-                out.append(">")
+                out.append(">").append(marks); if (hit?.show == false) shown = ""
                 cell?.img?.let { part ->
                     var iw = cw(ci); var ih = rh(r)
                     if (m != null) { iw = 0.0; for (k in 0 until m[1]) iw += cw(ci + k); ih = 0.0; for (k in 0 until m[0]) ih += rh(r + k) }
