@@ -501,7 +501,7 @@ object XlsxBook {
      * tersembunyi) — tidak boleh dipakai lembar lain; [macro] = berisi makro (disimpan sebagai .xlsm); [active] = lembar
      * yang terbuka saat berkasnya terakhir disimpan.
      */
-    class Book(val sheets: List<SheetData>, private val whole: XlsxInventory, val names: Set<String>, val reserved: List<String>, val macro: Boolean, val date1904: Boolean = false, val active: Int = 0, val defs: Map<String, String> = emptyMap(), val titles: List<String> = emptyList()) {
+    class Book(val sheets: List<SheetData>, private val whole: XlsxInventory, val names: Set<String>, val reserved: List<String>, val macro: Boolean, val date1904: Boolean = false, val active: Int = 0, val defs: Map<String, String> = emptyMap(), val titles: List<String> = emptyList(), /** Warna tema buku kerjanya. */ internal val tint: IntArray = StyleBook.theme(null)) {
         /** Isi asli yang masih ada setelah [now] (keadaan editor): sheet yang dihapus membawa serta grafik & komentarnya. */
         fun kept(now: List<SheetData> = sheets): XlsxInventory = XlsxInventory().also { t ->
             t.add(whole); t.hiddenSheets += now.count { it.hidden }
@@ -557,7 +557,7 @@ object XlsxBook {
         package1(pk, inv); inv.hiddenSheets = pk.sheets.count { !it.loaded && it.state != "visible" }
         val tab = pk.book.root.child("bookViews")?.els?.firstOrNull()?.int("activeTab") ?: 0
         val active = loaded.indexOfFirst { it.index == tab && it.state == "visible" }.let { if (it >= 0) it else loaded.indexOfFirst { m -> m.state == "visible" } }
-        return Book(out, inv, pk.names, pk.sheets.filter { !it.loaded }.map { it.name }, pk.macro, pk.date1904, active.coerceIn(0, out.size - 1), pk.defs, pk.titles)
+        return Book(out, inv, pk.names, pk.sheets.filter { !it.loaded }.map { it.name }, pk.macro, pk.date1904, active.coerceIn(0, out.size - 1), pk.defs, pk.titles, theme)
     }
 
     /** Isi di luar lembar yang dimuat. */
@@ -711,7 +711,7 @@ internal class SheetReader(
         val rels = pk.rels(path)
         val list = SheetObject.read(path, root) { id -> rels[id]?.takeIf { !it.external && pk.has(it.target) }?.target }.map { SheetObject.measured(it, sheet) }
         for (o in list) when (o.kind) { SheetObject.IMAGE -> inv.images++; SheetObject.CHART -> inv.charts++; SheetObject.SHAPE -> inv.shapes++; else -> inv.others++ }
-        sheet.objects = list
+        sheet.objects = list; sheet.objectsFrom = list
     }
 
     private fun notes(path: String, sheet: SheetData) {

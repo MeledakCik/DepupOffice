@@ -17,7 +17,9 @@ internal class SheetPatch(
     /** Teks yang dipaksakan (kepala tabel Excel harus sama dengan nama kolomnya): baris → kolom → teks. */
     private val forced: Map<Int, Map<Int, String>>,
     /** Rumus larik (sel kiri-atas, koordinat asal) yang harus dilepas menjadi nilai. */
-    private val loose: Set<Long>
+    private val loose: Set<Long>,
+    /** Unsur `drawing` baru untuk awalan nama yang dipakai lembarnya; null = lembar ini tidak mendapat bagian gambar baru. */
+    private val art: ((String) -> String)? = null
 ) {
     /** Sel yang teksnya melewati batas Excel dan dipotong. */
     var trimmed = 0; private set
@@ -49,7 +51,7 @@ internal class SheetPatch(
     private var prDone = sheet == null; private var viewDone = sheet == null; private var filterDone = sheet == null
     /** Format bersyarat yang diubah pengguna; null = tidak ada yang perlu ditulis selain geseran letaknya. */
     private val rules = sheet?.let { RulePatch(it, sh, styles) }?.takeIf { !it.idle }
-    private var rulesDone = rules == null; private var block = 0
+    private var rulesDone = rules == null; private var block = 0; private var artDone = art == null
 
     private fun autoFilter(): String = if (filterAt == null) "" else FilterXml.write(filter!!, filterAt, p, styles::dxf) { k, _ -> SheetFilters.bounds(sheet!!, calc, filter, k) }.toString()
 
@@ -63,7 +65,10 @@ internal class SheetPatch(
         if (data && !filterDone && n !in BEFORE_FILTER) { filterDone = true; if (n != "autoFilter") w.write(autoFilter()) }
     }
     /** Aturan baru ditulis sesudah aturan yang sudah ada, sebelum bagian berikutnya menurut skema. */
-    private fun rules(n: String, data: Boolean) { if (data && !rulesDone && n !in BEFORE_RULES) { rulesDone = true; w.write(rules!!.body(p)) } }
+    private fun rules(n: String, data: Boolean) {
+        if (data && !rulesDone && n !in BEFORE_RULES) { rulesDone = true; w.write(rules!!.body(p)) }
+        if (data && !artDone && n !in BEFORE_ART) { artDone = true; w.write(art!!(p)) }
+    }
 
     fun write(x: RawXml, to: Writer) {
         w = to
@@ -126,7 +131,7 @@ internal class SheetPatch(
         w.write("<sheetData>"); fill(0, FormulaRefs.MAX_ROWS); w.write("</sheetData>" + autoFilter())
         mergeCells(null)
         rules?.let { w.write(it.body("")) }
-        w.write("<pageMargins left=\"0.7\" right=\"0.7\" top=\"0.75\" bottom=\"0.75\" header=\"0.3\" footer=\"0.3\"/>" + (rules?.tail(null, "") ?: "") + "</worksheet>")
+        w.write("<pageMargins left=\"0.7\" right=\"0.7\" top=\"0.75\" bottom=\"0.75\" header=\"0.3\" footer=\"0.3\"/>" + (art?.invoke("") ?: "") + (rules?.tail(null, "") ?: "") + "</worksheet>")
     }
 
     // ---------- kepala lembar ----------
@@ -486,6 +491,8 @@ internal class SheetPatch(
         val BEFORE_MERGES = setOf("sheetCalcPr", "sheetProtection", "protectedRanges", "scenarios", "autoFilter", "sortState", "dataConsolidate", "customSheetViews")
         /** Bagian antara sheetData dan bagian sesudah conditionalFormatting menurut skema. */
         val BEFORE_RULES = BEFORE_MERGES + setOf("mergeCells", "phoneticPr", "conditionalFormatting")
+        /** Bagian antara sheetData dan drawing menurut skema. */
+        val BEFORE_ART = BEFORE_RULES + setOf("dataValidations", "hyperlinks", "printOptions", "pageMargins", "pageSetup", "headerFooter", "rowBreaks", "colBreaks", "customProperties", "cellWatches", "ignoredErrors", "smartTags")
     }
 }
 

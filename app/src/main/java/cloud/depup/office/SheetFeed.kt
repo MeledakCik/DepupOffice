@@ -11,6 +11,9 @@ internal class SheetFeed(private val sheets: List<SheetData>, was: List<SheetOri
         o.name.lowercase() to Remap.Shift(s?.rowMap ?: LineMap.IDENTITY, s?.colMap ?: LineMap.IDENTITY, o.name, s?.name)
     }, emptyMap())
 
+    /** Rujukan di berkas asal → letak dan nama lembar sekarang. */
+    fun place(f: String): String = remap.place(f, null)
+
     /** Rentang yang dirujuk [f]; null = tidak bisa dibaca dari sini (berkas lain, rumus, atau selnya sudah dihapus). */
     fun areas(f: String, depth: Int = 0): List<Pair<SheetData, CellRange>>? {
         val out = ArrayList<Pair<SheetData, CellRange>>(); var bad = false

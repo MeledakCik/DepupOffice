@@ -53,6 +53,8 @@ class SheetEditorActivity : AppCompatActivity() {
         /** Buka dari draf pemulihan [SheetDrafts] (id draf). */
         const val EXTRA_DRAFT = "draft"
         private const val STATE_DRAFT = "depup.sheetDraftId"
+        /** Nomor grafik asli yang kehilangan berkas asalnya, jauh di atas nomor grafik yang dibuat di sini. */
+        private const val LOOSE = 1_000_000
         private const val FORMULA_HINT = "Ketik teks, angka, atau rumus (=SUM…)"
 
         /** Warna bawaan templat (tetap, tidak ikut tema — sama di layar, Excel, Word, PDF). */
@@ -84,8 +86,10 @@ class SheetEditorActivity : AppCompatActivity() {
     /** Jenis isi sel yang tampak: 0 kosong, 1 teks, 2 angka, 3 benar/salah atau galat. */
     private val kinds = HashMap<Long, Int>()
 
-    /** Gambar, grafik, dan bentuk dari berkas aslinya; null = buku kerja tanpa objek. */
+    /** Gambar, grafik, dan bentuk; null = buku kerja yang belum punya objek ([artNow]). */
     private var art: SheetArt? = null
+    /** Nomor objek berikutnya yang dibuat di sini. */
+    private var nextObject = 1
     private var showArt = true
     private var noteCard: SheetNoteCard? = null
 
@@ -155,7 +159,7 @@ class SheetEditorActivity : AppCompatActivity() {
             h = h * 31 + s.hidden.hashCode()
             h = h * 31 + s.rowMap.hashCode()
             h = h * 31 + s.colMap.hashCode()
-            h = h * 31 + s.objects.hashCode()
+            h = h * 31 + s.objects.filterNot { it.made && it.gone }.hashCode()      // grafik baru yang diurungkan = tidak pernah ada
             h = h * 31 + s.freeze.hashCode()
             h = h * 31 + s.filters.hashCode()
             h = h * 31 + s.rowH.veil.hashCode()
@@ -207,7 +211,7 @@ class SheetEditorActivity : AppCompatActivity() {
             val rh = org.json.JSONObject(); for ((k, v) in s.rowH.sizes) rh.put(k.toString(), v.toDouble())
             val mg = org.json.JSONArray(); for (m in s.merges) mg.put(org.json.JSONArray().put(m.top).put(m.left).put(m.bottom).put(m.right))
             val from = s.origin
-            val moved = s.objects.filter { o -> origin?.sheets?.firstOrNull { it.origin?.index == from?.index }?.objects?.contains(o) != true }
+            val moved = s.objects.filter { o -> !(o.made && o.gone) && o !in s.objectsFrom }
             arr.put(org.json.JSONObject().put("name", s.name).put("cols", s.cols).put("styles", styles).put("rows", rows)
                 .put("colW", cw).put("rowH", rh).put("merges", mg)
                 .put("units", SheetData.UNITS_VERSION).put("defW", s.colW.def.toDouble()).put("defH", s.rowH.def.toDouble())
@@ -238,8 +242,12 @@ class SheetEditorActivity : AppCompatActivity() {
         return FxKeep(text, when (a.optString(3)) { "n" -> a.optString(4).toDoubleOrNull(); "b" -> a.optBoolean(4); "e" -> FormulaEngine.FErr(a.optString(4)); "s" -> a.optString(4); else -> null }, kind)
     }
     private fun objectJson(o: SheetObject) = org.json.JSONArray().put(o.part).put(o.index).put(o.c0).put(o.dx0).put(o.r0).put(o.dy0).put(o.c1).put(o.dx1).put(o.r1).put(o.dy1).put(o.x).put(o.y).put(o.w).put(o.h).put(o.gone)
-    private fun objectFrom(a: org.json.JSONArray, list: List<SheetObject>): SheetObject? = list.firstOrNull { it.part == a.optString(0) && it.index == a.optInt(1) }?.copy(
-        c0 = a.optInt(2), dx0 = a.optLong(3), r0 = a.optInt(4), dy0 = a.optLong(5), c1 = a.optInt(6), dx1 = a.optLong(7), r1 = a.optInt(8), dy1 = a.optLong(9),
+        .also { a -> o.own?.let { b -> a.put(o.kind).put(o.name).put(o.alt).put(o.mode).put(b.xml).put(b.from ?: "") } }
+    /** Objek dari draf: milik berkas asalnya ([list]), atau grafik yang dibuat di sini. */
+    private fun objectFrom(a: org.json.JSONArray, list: List<SheetObject>): SheetObject? = (list.firstOrNull { it.part == a.optString(0) && it.index == a.optInt(1) }
+        // grafik asli yang sudah diubah tetapi berkas asalnya hilang menjadi grafik baru
+        ?: a.optString(19).ifEmpty { null }?.let { SheetObject(SheetObject.MADE, if (a.optString(0) == SheetObject.MADE) a.optInt(1) else LOOSE + (a.optString(0).hashCode() and 0xFFFF) * 100 + a.optInt(1), a.optInt(15), a.optString(16), a.optString(17), a.optInt(18), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, null) })?.copy(
+        own = a.optString(19).ifEmpty { null }?.let { ChartBody(it, a.optString(20).ifEmpty { null }) }, c0 = a.optInt(2), dx0 = a.optLong(3), r0 = a.optInt(4), dy0 = a.optLong(5), c1 = a.optInt(6), dx1 = a.optLong(7), r1 = a.optInt(8), dy1 = a.optLong(9),
         x = a.optLong(10), y = a.optLong(11), w = a.optLong(12), h = a.optLong(13), gone = a.optBoolean(14))
 
     /** Isi draf yang sudah diuraikan (di latar). */
@@ -292,14 +300,13 @@ class SheetEditorActivity : AppCompatActivity() {
             if (from != null && twin != null) {
                 s.origin = SheetOrigin(from.optInt(0), from.optString(1), from.optInt(2), from.optInt(3))
                 s.rowMap = LineMap.decode(o.optString("rowMap")); s.colMap = LineMap.decode(o.optString("colMap"))
-                s.tables = twin.tables; s.notes = twin.notes; s.arrays = twin.arrays; s.blanks = twin.blanks; s.hadFilter = twin.hadFilter
+                s.tables = twin.tables; s.notes = twin.notes; s.arrays = twin.arrays; s.objectsFrom = twin.objectsFrom; s.blanks = twin.blanks; s.hadFilter = twin.hadFilter
                 s.rulesFrom = twin.rulesFrom; if (rules == null) s.rules = SheetRules.mapped(twin.rulesFrom, s.rowMap, s.colMap, s.name)
                 // draf dari versi sebelum ada saringan & bekuan: pakai milik berkasnya bila letaknya belum bergeser
                 if (!o.has("filters") && s.rowMap.identity && s.colMap.identity) { s.freeze = twin.freeze; s.filters = twin.filters }
-                val moved = o.optJSONArray("objects")
-                val now = (0 until (moved?.length() ?: 0)).mapNotNull { k -> objectFrom(moved!!.getJSONArray(k), twin.objects) }
-                s.objects = twin.objects.map { t -> now.firstOrNull { it.part == t.part && it.index == t.index } ?: t }
             }
+            val moved = o.optJSONArray("objects"); val now = (0 until (moved?.length() ?: 0)).mapNotNull { k -> objectFrom(moved!!.getJSONArray(k), if (from != null) twin?.objects.orEmpty() else emptyList()) }
+            s.objects = (if (from != null) twin?.objects.orEmpty() else emptyList()).map { t -> now.firstOrNull { it.part == t.part && it.index == t.index } ?: t } + now.filter { it.made }
             list.add(s)
         }
         require(list.isNotEmpty())
@@ -348,6 +355,7 @@ class SheetEditorActivity : AppCompatActivity() {
 
         onBackPressedDispatcher.addCallback(this, PreviewBack(this) { if (docMode) setDocMode(false) else askClose() })
         onBackPressedDispatcher.addCallback(this, typeBack)
+        onBackPressedDispatcher.addCallback(this, chooseBack)
         val sid = savedInstanceState?.getString(STATE_DRAFT)
         val want = sid ?: intent.getStringExtra(EXTRA_DRAFT)
         if (sid != null) draftId = sid
@@ -1033,6 +1041,8 @@ class SheetEditorActivity : AppCompatActivity() {
                 tool("Hapus isi", R.drawable.ic_trash, "Hapus isi sel") { clearContents() }
             }
             1 -> {
+                tool("Grafik", R.drawable.ic_chart, "Grafik dari data di sekitar sel yang dipilih") { showChart(null) }
+                sep()
                 tool("Baris di atas", R.drawable.ic_plus) { insertRows(selRange().top, selRange().rows) }
                 tool("Baris di bawah", R.drawable.ic_plus) { insertRows(selRange().bottom + 1, selRange().rows) }
                 tool("Kolom di kiri", R.drawable.ic_plus) { insertCols(selRange().left, selRange().cols) }
@@ -1133,7 +1143,7 @@ class SheetEditorActivity : AppCompatActivity() {
      * penanda "Menyiapkan halaman…" kecil hanya muncul bila penyusunan halaman memang lama.
      */
     private fun setDocMode(on: Boolean) {
-        if (on == docMode || !uiReady()) return
+        if (on == docMode || !uiReady() || choosing != null) return
         commitTyping()
         dismissEditMenu(false); noteCard?.hide()
         docMode = on
@@ -1383,6 +1393,15 @@ class SheetEditorActivity : AppCompatActivity() {
             showHint()
             return
         }
+        choosing?.let { bar ->
+            when (kind) {
+                SheetGridView.KIND_COLS -> { activeRow = 0; activeCol = ac; selR = sh.rows.size - 1; selC = c }
+                SheetGridView.KIND_ROWS -> { activeRow = ar; activeCol = 0; selR = r; selC = sh.cols - 1 }
+                SheetGridView.KIND_ALL -> { activeRow = 0; activeCol = 0; selR = sh.rows.size - 1; selC = sh.cols - 1 }
+                else -> { activeRow = ar; activeCol = ac; selR = r; selC = c }
+            }
+            grid.invalidate(); bar.show(sh, selRange()); return
+        }
         // sel yang sedang diketik diketuk lagi: tetap mengetik
         if (typing != null && !away && kind == SheetGridView.KIND_CELLS && ar == r && ac == c && ar == activeRow && ac == activeCol) return
         // ketukan di lembar lain saat rumusnya tidak menunggu rujukan: selesai mengetik, kembali ke lembar asalnya
@@ -1430,6 +1449,7 @@ class SheetEditorActivity : AppCompatActivity() {
     private var spillMark: List<SheetGridView.RefMark> = emptyList()
 
     private fun startEditing() {
+        if (choosing != null) return
         formulaEt.requestFocus()
         formulaEt.setSelection(formulaEt.text.length)
         (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(formulaEt, InputMethodManager.SHOW_IMPLICIT)
@@ -1438,6 +1458,7 @@ class SheetEditorActivity : AppCompatActivity() {
     /** Bilah status ala Excel: jumlah, rata-rata, hitung untuk seleksi lebih dari satu sel. */
     private fun updateStatus() {
         if (!::statusTv.isInitialized) return
+        choosing?.let { it.show(sh, selRange()); return }
         val s = selClamped()
         val oneMerged = s != null && sh.mergeAt(s.top, s.left)?.let { it.top == s.top && it.left == s.left && it.bottom == s.bottom && it.right == s.right } == true
         if (docMode || s == null || typing != null) { showStatus(null); return }
@@ -1549,10 +1570,18 @@ class SheetEditorActivity : AppCompatActivity() {
 
     /** Muat isi yang melayang di atas sel dari salinan berkas aslinya (di latar). */
     private fun attachArt() {
-        val book = origin ?: return; val objects = sheets.flatMap { it.objects }; if (objects.isEmpty()) return
-        val was = book.sheets.mapNotNull { it.origin }
-        val a = SheetArt(this, SheetDrafts.source(this, draftId), { SheetFeed(sheets, was, book.defs, engine, currentCurrency) }) { if (::grid.isInitialized) { grid.invalidate(); if (docMode) docView.invalidate() } }
-        art = a; a.load(objects)
+        nextObject = (sheets.flatMap { it.objects }.filter { it.made }.maxOfOrNull { it.index } ?: 0) + 1
+        if (sheets.any { it.objects.isNotEmpty() }) artNow()
+    }
+
+    /** Nilai sel untuk grafik: yang asli masih memakai letak di berkasnya, yang buatan sini ([own]) memakai letak sekarang. */
+    private fun feedOf(own: Boolean) = SheetFeed(sheets, if (own) emptyList() else origin?.sheets.orEmpty().mapNotNull { it.origin }, origin?.defs.orEmpty(), engine, currentCurrency)
+
+    /** Lapisan objek di atas kisi; dibuat saat pertama kali diperlukan. */
+    private fun artNow(): SheetArt {
+        art?.let { return it }
+        val a = SheetArt(this, SheetDrafts.source(this, draftId), origin?.tint ?: StyleBook.theme(null), { feedOf(it) }) { if (::grid.isInitialized) { grid.invalidate(); if (docMode) docView.invalidate() } }
+        art = a; a.load(sheets.flatMap { it.objects })
         grid.layer = SheetObjectLayer(this, grid, a, object : SheetObjectLayer.Host {
             override fun sheet() = sh
             override fun picked(o: SheetObject?, menu: Boolean) {
@@ -1564,12 +1593,12 @@ class SheetEditorActivity : AppCompatActivity() {
             override fun placed(was: SheetObject, now: SheetObject) = placeObject(was, now)
             override fun trail(text: String?) = showStatus(text)
             override fun sources(o: SheetObject) = chartSources(o).filter { it.second.first === sh }.map { it.first to it.second.second }
-        })
+        }).also { it.shown = showArt }
+        return a
     }
 
     private fun chartSources(o: SheetObject): List<Pair<Int, Pair<SheetData, CellRange>>> {
-        val spec = art?.item(o)?.chart ?: return emptyList(); val book = origin ?: return emptyList()
-        val feed = SheetFeed(sheets, book.sheets.mapNotNull { it.origin }, book.defs, engine, currentCurrency)
+        val spec = art?.item(o)?.chart ?: return emptyList(); val feed = feedOf(o.own != null)
         return spec.refs.flatMap { (kind, f) -> feed.areas(f).orEmpty().map { kind to it } }
     }
 
@@ -1578,17 +1607,24 @@ class SheetEditorActivity : AppCompatActivity() {
     /** Letak/ukuran baru: satu langkah Urungkan; lembar diperpanjang bila objek ditaruh di luar isinya. */
     private fun placeObject(was: SheetObject, now: SheetObject) {
         val s = sh; val key = SheetArt.key(was)
-        fun put(o: SheetObject) { s.objects = s.objects.map { if (SheetArt.key(it) == key) o else it } }
-        put(was)
+        s.objects = s.objects.map { if (SheetArt.key(it) == key) was else it }
         val moved = kotlin.math.abs(was.box(s).let { it[2] - it[0] } - now.box(s).let { it[2] - it[0] }) < 1 && kotlin.math.abs(was.box(s).let { it[3] - it[1] } - now.box(s).let { it[3] - it[1] }) < 1
-        commitTyping()
-        // yang dicatat hanya objeknya dan ukuran lembarnya; isi selnya tidak ikut berubah
+        objectStep((if (moved) "Pindahkan " else "Ubah ukuran ") + objectWord(was), s, was, now, { grid.layer?.glide(now) }, { grid.layer?.glide(was) })
+    }
+
+    /**
+     * Objek [was] di lembar [s] menjadi [now] dengan satu langkah Urungkan; [was] null = objek baru. Yang dicatat hanya
+     * objeknya dan ukuran lembarnya: isi selnya tidak ikut berubah.
+     */
+    private fun objectStep(label: String, s: SheetData, was: SheetObject?, now: SheetObject, undone: () -> Unit = {}, redone: () -> Unit = {}) {
+        val key = SheetArt.key(now); commitTyping()
         fun size(list: List<SheetObject>, rows: Int, cols: Int) { s.objects = list; s.cols = cols; while (s.rows.size > rows) s.rows.removeAt(s.rows.size - 1); while (s.rows.size < rows) s.rows.add(mutableListOf()) }
-        val list0 = s.objects; val h0 = s.rows.size; val w0 = s.cols
-        put(now); val e = now.box(s); size(s.objects, maxOf(h0, s.rowH.indexAt(e[3]) + 1), maxOf(w0, s.colW.indexAt(e[2]) + 1))
+        // objek baru yang diurungkan tetap dicatat sebagai terhapus, jadi hilangnya pun beranimasi dan nomornya tidak dipakai lagi
+        val list0 = if (was != null) s.objects else s.objects + now.copy(gone = true); val h0 = s.rows.size; val w0 = s.cols
+        val e = now.box(s); size(if (was != null) s.objects.map { if (SheetArt.key(it) == key) now else it } else s.objects + now, maxOf(h0, s.rowH.indexAt(e[3]) + 1), maxOf(w0, s.colW.indexAt(e[2]) + 1))
         val list1 = s.objects; val h1 = s.rows.size; val w1 = s.cols
-        undo.push(UndoStack.Edit((if (moved) "Pindahkan " else "Ubah ukuran ") + objectWord(was), { size(list0, h0, w0); afterObject(s, key); grid.layer?.glide(now) }, { size(list1, h1, w1); afterObject(s, key); grid.layer?.glide(was) }))
-        grid.structureChanged()
+        undo.push(UndoStack.Edit(label, { size(list0, h0, w0); afterObject(s, key); undone() }, { size(list1, h1, w1); afterObject(s, key); redone() }))
+        grid.structureChanged(); grid.layer?.refresh()
     }
 
     /** Setelah Urungkan/Ulangi pada objek: lembarnya dibuka dan objeknya digulir sampai tampak (sel aktif tidak ikut). */
@@ -1602,8 +1638,10 @@ class SheetEditorActivity : AppCompatActivity() {
         val layer = grid.layer ?: return; val box = android.graphics.RectF(); if (!layer.frame(box)) return
         fun act(f: () -> Unit) = { dismissEditMenu(true); f() }
         val it = art?.item(o); val items = ArrayList<SelectionGlass.Item>()
+        if (it?.chart != null) items.add(SelectionGlass.Item("Ubah", act { showChart(o) }, R.drawable.ic_edit))
         if (it?.chart != null || o.kind == SheetObject.IMAGE) items.add(SelectionGlass.Item("Perbesar", act { enlarge(o) }, R.drawable.ic_full))
         if (it?.chart != null && chartSources(o).isNotEmpty()) items.add(SelectionGlass.Item("Lihat data", act { gotoSource(o) }, R.drawable.ic_grid))
+        if (it?.chart != null) items.add(SelectionGlass.Item("Duplikat", act { duplicateChart(o) }, R.drawable.ic_copy))
         if (o.text.isNotBlank()) items.add(SelectionGlass.Item("Salin teks", act { copyText(o.text) }, R.drawable.ic_copy))
         if (it?.chart != null || it?.anchor != null) items.add(SelectionGlass.Item("Bagikan", act { shareObject(o) }, R.drawable.ic_share))
         items.add(SelectionGlass.Item("Hapus", act { deleteObject(o) }, R.drawable.ic_trash))
@@ -1649,7 +1687,8 @@ class SheetEditorActivity : AppCompatActivity() {
                 val (row, say) = chartReadout()
                 val frame = FrameLayout(this).apply { background = shape(0xFFFFFFFF.toInt(), 16); clipToOutline = true; outlineProvider = android.view.ViewOutlineProvider.BACKGROUND; addView(ChartView(this@SheetEditorActivity, chart, d, ratio, say), FrameLayout.LayoutParams(MATCH, WRAP)) }
                 pad.add(frame); pad.add(row, top = 10)
-                if (chartSources(o).isNotEmpty()) pad.add(btn("Lihat data di sheet", true, C.TEAL, R.drawable.ic_grid) { dismiss(); gotoSource(o) }, top = 12)
+                pad.add(btn("Ubah grafik", true, C.TEAL, R.drawable.ic_edit) { dismiss(); showChart(o) }, top = 12)
+                if (chartSources(o).isNotEmpty()) pad.add(btn("Lihat data di sheet", false, C.TEAL, R.drawable.ic_grid) { dismiss(); gotoSource(o) }, top = 8)
             } else a.scene(o, b[2] - b[0], b[3] - b[1])?.let { sc ->
                 val v = android.widget.ImageView(this).apply { adjustViewBounds = true; maxHeight = resources.displayMetrics.heightPixels * 6 / 10; contentDescription = o.alt.ifEmpty { o.name }; background = shape(0xFFFFFFFF.toInt(), 16); clipToOutline = true; outlineProvider = android.view.ViewOutlineProvider.BACKGROUND; minimumHeight = dp(120) }
                 pad.add(v)
@@ -1661,8 +1700,11 @@ class SheetEditorActivity : AppCompatActivity() {
     }
 
     /** Vektor/gambar → bitmap selebar kira-kira [px] (di latar). */
-    private fun drawObject(sc: Scene, px: Int): android.graphics.Bitmap =
-        XlsxPackage(SheetDrafts.source(this, draftId)).use { pk -> val k = (px / sc.w).coerceIn(1.0, 4.0); SheetArtImage.render(this, sc, k.toFloat(), SheetArtImage.loader(pk, k)) }
+    private fun drawObject(sc: Scene, px: Int): android.graphics.Bitmap {
+        val k = (px / sc.w).coerceIn(1.0, 4.0); val src = SheetDrafts.source(this, draftId)
+        // grafik tidak memuat gambar dari berkas; buku kerja baru bahkan tidak punya berkas asal
+        return if (!src.isFile || sc.ops.none { it is Scene.Picture }) SheetArtImage.render(this, sc, k.toFloat(), { null }) else XlsxPackage(src).use { pk -> SheetArtImage.render(this, sc, k.toFloat(), SheetArtImage.loader(pk, k)) }
+    }
 
     private fun shareObject(o: SheetObject) {
         val b = o.box(sh); val sc = art?.scene(o, b[2] - b[0], b[3] - b[1]) ?: return
@@ -1671,6 +1713,93 @@ class SheetEditorActivity : AppCompatActivity() {
             val out = Files.namedOut(this, Files.baseName(name).take(60).ifBlank { "Gambar" }, "png"); val bmp = drawObject(sc, 1600)
             java.io.FileOutputStream(out).use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }; bmp.recycle(); out
         }) { r -> r.onSuccess { Files.share(this, Files.uriFor(this, it), "image/png", false) }.onFailure { fail(it) } }
+    }
+
+    // ---------- membuat & mengubah grafik ----------
+
+    /** Layar grafik: [o] yang sudah ada, atau grafik baru untuk data di sekitar seleksi. */
+    private fun showChart(o: SheetObject?) {
+        commitTyping(); dismissEditMenu(); noteCard?.hide(); hideKeyboard()
+        if (docMode) setDocMode(false)
+        if (!showArt) { showArt = true; grid.layer?.shown = true; if (ribbonTab == 3) buildTools() }
+        val a = artNow(); val s = sh
+        if (o == null) { val r = activeRow; val c = activeCol; chartUi(s, null, null, ChartMaker.guess(s, engine, selRange(), r, c)).open(); return }
+        a.body(o) { b -> if (b == null || isFinishing) { if (!isFinishing) toast("Jenis grafik ini belum bisa diubah di sini. Isinya tetap utuh saat disimpan.") } else chartUi(s, o, b, null).open() }
+    }
+
+    private fun chartUi(s: SheetData, o: SheetObject?, body: ChartBody?, range: ChartRange?): ChartUi {
+        val sel = selRange()
+        return ChartUi(this, object : ChartUi.Host {
+            override val art = artNow()
+            override val engine get() = this@SheetEditorActivity.engine
+            override val currency get() = currentCurrency
+            override val dateBase = dateBase()
+            override val size = o?.box(s)?.let { doubleArrayOf(maxOf(60.0, it[2] - it[0]), maxOf(40.0, it[3] - it[1])) } ?: doubleArrayOf(480.0, 288.0)
+            override fun sheetOf(name: String) = sheets.firstOrNull { it.name.equals(name, true) }
+            override val home = s
+            override fun pick(now: ChartRange?, done: (SheetData, CellRange) -> Unit, back: () -> Unit) = chooseRange(now, done, back)
+            override fun commit(b: ChartBody, scene: Scene?, from: android.graphics.RectF?) {
+                val was = o?.let { x -> s.objects.firstOrNull { SheetArt.key(it) == SheetArt.key(x) } }; if (o != null && was == null) return
+                val now = was?.copy(own = b) ?: run {
+                    val g = ChartDoc(XmlEl.parse(b.xml)).lines()?.let { ChartRange.of(it) }?.takeIf { it.sheet.equals(s.name, true) }?.area
+                    val (l, t) = ChartMaker.spot(s, g ?: sel, activeRow, activeCol, size[0], size[1]).toList(); val n = nextObject++
+                    SheetObject.chart(s, n, "Grafik ${sheets.sumOf { q -> q.objects.count { it.kind == SheetObject.CHART && !it.gone } } + 1}", b, l, t, size[0], size[1])
+                }
+                objectStep(if (was == null) "Sisipkan grafik" else "Ubah grafik", s, was, now); haptic(grid)
+                land(s, now, scene, from)
+            }
+        }, body, range)
+    }
+
+    /** Grafik yang baru disusun terbang dari pratinjaunya ke tempatnya di lembar, lalu terpilih. */
+    private fun land(s: SheetData, o: SheetObject, scene: Scene?, from: android.graphics.RectF?) {
+        val layer = grid.layer ?: return; val b = o.box(s); grid.reveal(b[0], b[1], b[2], b[3])
+        if (scene == null || from == null || !Motion.on() || !grid.isAttachedToWindow) { layer.pick(o, false); return }
+        art?.settle(o); val key = SheetArt.key(o); layer.pick(o, false); layer.flying = key; val q = IntArray(2)
+        fun landed() { if (layer.flying == key) { layer.flying = null; if (sh === s) layer.pick(null, false); s.objects.firstOrNull { SheetArt.key(it) == key && !it.gone }?.let { if (sh === s) layer.pick(it, false) } } }
+        val fly = ChartFlight(this, scene, from, { out -> layer.boundsOf(o, out); grid.getLocationOnScreen(q); out.offset(q[0].toFloat(), q[1].toFloat()); true }) { landed() }
+        (window.decorView as? android.view.ViewGroup)?.addView(fly, android.view.ViewGroup.LayoutParams(MATCH, MATCH)) ?: landed()
+    }
+
+    private fun duplicateChart(o: SheetObject) {
+        val s = sh; val a = art ?: return
+        a.body(o) { b ->
+            if (b == null || isFinishing) return@body
+            val x = o.box(s); val n = nextObject++
+            val now = SheetObject.chart(s, n, o.name.ifEmpty { "Grafik" } + " salinan", if (o.own == null) ChartBody(b.xml, o.media) else b, x[0] + 24, x[1] + 24, x[2] - x[0], x[3] - x[1]).copy(alt = o.alt)
+            grid.layer?.pick(null, false); objectStep("Duplikat grafik", s, null, now); art?.settle(now); grid.layer?.pick(now, true)
+            val e = now.box(s); grid.reveal(e[0], e[1], e[2], e[3]); haptic(grid)
+        }
+    }
+
+    /** Bilah pemilih rentang yang sedang tampil; selama itu ketukan di kisi hanya memilih sel. */
+    private var choosing: RangeBar? = null
+    private val chooseBack = object : androidx.activity.OnBackPressedCallback(false) { override fun handleOnBackPressed() { choosing?.cancel() } }
+
+    /** Pengguna memilih data grafik langsung di kisi (boleh di lembar lain), lalu kembali ke layar grafiknya. */
+    private fun chooseRange(now: ChartRange?, done: (SheetData, CellRange) -> Unit, back: () -> Unit) {
+        val home = sheets.indexOf(sh).coerceAtLeast(0); val r0 = activeRow; val c0 = activeCol; val r1 = selR; val c1 = selC
+        dismissEditMenu(); grid.layer?.pick(null, false); foldBars(false); fold(topBarV, false); statusTv.visibility = View.GONE
+        fun close(go: () -> Unit) {
+            choosing = null; chooseBack.isEnabled = false; foldBars(true); fold(topBarV, true); grid.reveal(null, 0f)
+            if (cur != home) switchSheet(home, if (home > cur) 1 else -1)
+            activeRow = r0; activeCol = c0; selR = r1; selC = c1; syncFormulaBar(); grid.invalidate(); refreshRibbon(); updateStatus(); go()
+        }
+        val bar = RangeBar(this, { rg -> SheetFilters.region(sh, rg.top.coerceIn(0, sh.rows.size - 1), rg.left)?.takeIf { it != rg } }, { g -> setActive(g.top, g.left); selR = g.bottom; selC = g.right; grid.invalidate(); updateStatus() }, { g -> val s = sh; close { done(s, g) } }, { close(back) })
+        choosing = bar; chooseBack.isEnabled = true
+        contentFrame.addView(bar.view, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM).apply { leftMargin = dp(10); rightMargin = dp(10); bottomMargin = dp(10) }); bar.enter()
+        if (now != null) sheets.indexOfFirst { it.name.equals(now.sheet, true) }.takeIf { it >= 0 }?.let { i ->
+            if (i != cur) switchSheet(i, if (i > cur) 1 else -1)
+            val g = now.area; setActive(g.top.coerceAtMost(sh.rows.size - 1), g.left.coerceAtMost(sh.cols - 1)); selR = g.bottom.coerceAtMost(sh.rows.size - 1); selC = g.right.coerceAtMost(sh.cols - 1)
+            grid.invalidate(); grid.ensureVisible(activeRow, activeCol)
+        }
+        updateStatus()
+        // baris terakhir pun harus bisa digulir ke atas bilahnya; diukur setelah bilah alatnya selesai melipat
+        fun cover() {
+            if (choosing !== bar) return; if (folds.isNotEmpty() || !bar.view.isLaidOut) { grid.postDelayed({ cover() }, 60L); return }
+            val q = IntArray(2); grid.getLocationInWindow(q); val low = q[1] + grid.height; contentFrame.getLocationInWindow(q); grid.reveal(selRange(), (low - q[1] - bar.view.top).toFloat())
+        }
+        cover()
     }
 
     /** Komentar sel aktif tampil di dekat selnya. */
@@ -1971,8 +2100,8 @@ class SheetEditorActivity : AppCompatActivity() {
             moving(s, go) { while (s.rows.size < h) s.rows.add(mutableListOf()); if (s.cols < w) s.cols = w; before = StructState(s, deep); ruled = rulesNow(); run() }
         }))
     }
-    /** Format bersyarat semua sheet sekarang; panggil hasilnya untuk mengembalikannya (aturan di sheet lain pun bisa merujuk ke sini). */
-    private fun rulesNow(): () -> Unit { val l = sheets.map { it to it.rules }; return { for ((s, r) in l) s.rules = r } }
+    /** Format bersyarat dan objek semua sheet sekarang; panggil hasilnya untuk mengembalikannya (aturan di sheet lain pun bisa merujuk ke sini). */
+    private fun rulesNow(): () -> Unit { val l = sheets.map { Triple(it, it.rules, it.objects) }; return { for ((s, r, o) in l) { s.rules = r; s.objects = o } } }
 
     // ================= FORMAT =================
 
@@ -2521,10 +2650,11 @@ class SheetEditorActivity : AppCompatActivity() {
                 SelectionGlass.Item("Hapus", act { clearContents() }),
                 SelectionGlass.Item("Sunting", act { startEditing() })
             ),
-            listOf(
+            listOfNotNull(
                 SelectionGlass.Item("Warna isi", act { pickFill() }),
                 SelectionGlass.Item("Warna teks", act { pickTextColor() }),
                 SelectionGlass.Item("Bersyarat", act { showRules() }),
+                if (rg.isSingle) null else SelectionGlass.Item("Grafik", act { showChart(null) }),
                 SelectionGlass.Item(if (merged) "Pisahkan" else "Gabung", act { toggleMerge() }),
                 SelectionGlass.Item("Isi ke bawah", act { fill(true) })
             ),
@@ -2611,6 +2741,7 @@ class SheetEditorActivity : AppCompatActivity() {
             isClickable = true
             springPress(0.9f)
             setOnClickListener {
+                if (choosing != null) return@setOnClickListener
                 commitTyping()
                 val used = takenNames(null)
                 var n = sheets.size + 1
@@ -2635,7 +2766,7 @@ class SheetEditorActivity : AppCompatActivity() {
 
     /** Ganti nama, sembunyikan/tampilkan, dan hapus sheet. */
     private fun showSheetOptions(sheetIdx: Int) {
-        val s = sheets.getOrNull(sheetIdx) ?: return
+        val s = sheets.getOrNull(sheetIdx)?.takeIf { choosing == null } ?: return
         commitTyping()
         sheet { body, dismiss ->
             sheetHeader(body, R.drawable.ic_sheet, C.TEAL, C.TEAL_BG, "Kelola Sheet", s.name, dismiss)

@@ -232,6 +232,13 @@ internal class XlsxPatcher(
 
     // ---------- gambar, grafik, komentar, pivot ----------
 
+    /** Grafik yang dibuat atau diubah di editor. */
+    private val parts by lazy { ChartParts(pk, fresh, { relsDoc(it).root }, types.root, sheets, calc, currency) }
+    /** Bagian grafik asli yang isinya sudah diganti: rujukannya sudah memakai letak sekarang. */
+    private val redrawn = HashSet<String>()
+    /** Lembar yang baru punya bagian gambar → id relasinya. */
+    private val drawn = HashMap<Slot, String>()
+
     private inline fun edit(part: String, f: (XmlEl) -> Boolean) {
         val d = (if (part in fresh) XmlEl.doc(String(fresh[part]!!, Charsets.UTF_8)) else pk.doc(part)) ?: return
         if (f(d.root)) fresh[part] = d.bytes()
@@ -254,6 +261,7 @@ internal class XlsxPatcher(
                     }
                     if (o.gone) { box.kids.remove(a); ch = true; continue }
                     if (anchor(a, o, was[i], s)) ch = true
+                    val own = o.own; if (own != null && o.media != null) { redrawn.add(o.media); parts.edited(o.media, own) }
                 }
                 if (ch) prune(part, root)
             }
@@ -397,8 +405,13 @@ internal class XlsxPatcher(
                 r.type.endsWith("/ctrlProp") -> edit(r.target) { root -> var ch = false; for (n in FMLA_ATTR) root[n]?.let { v -> val f = remap.formula(v, sh); if (f != v) { root[n] = f; ch = true } }; ch }
             }
         }
+        for (slot in slots) {
+            val list = slot.sheet?.objects.orEmpty().filter { it.made && !it.gone && it.own != null }; if (list.isEmpty()) continue
+            val had = if (slot.meta == null) null else pk.rels(slot.path).values.firstOrNull { it.isA("drawing") && !it.external && pk.has(it.target) }?.target
+            parts.add(slot.path, had, list)?.let { drawn[slot] = it }
+        }
         for (p in pk.entries.keys) {
-            val t = typeOf[p.lowercase()] ?: continue
+            val t = typeOf[p.lowercase()] ?: continue; if (p in redrawn) continue
             if (t.endsWith("drawingml.chart+xml") || t.endsWith("chartex+xml")) try { chart(p) } catch (e: XlsxKeepException) { throw e } catch (_: java.io.IOException) {}
             else if (t.endsWith("pivotCacheDefinition+xml") && !remap.identity) edit(p) { root ->
                 val w = root.all("worksheetSource").firstOrNull() ?: return@edit false
@@ -584,7 +597,7 @@ internal class XlsxPatcher(
         val s = slot.sheet; val sh = shiftOf(slot)
         val reader = { CellText(strings.list) { n -> n.lowercase() in shifts } }
         val p = SheetPatch(slot.path, s, slot.meta?.let { s?.origin }, sh, remap, styles, strings, reader(), SheetTail(sh, remap, goneTables[slot.path].orEmpty()), calc, dynamic, currency, s?.let { forced[it] }.orEmpty(),
-            if (s == null || slot.meta == null || s.arrays.isEmpty()) emptySet() else looseArrays(slot, reader()))
+            if (s == null || slot.meta == null || s.arrays.isEmpty()) emptySet() else looseArrays(slot, reader()), drawn[slot]?.let { id -> { x: String -> parts.element(x, id) } })
         if (slot.meta == null) p.create(pk.book.root["xmlns"] ?: pk.book.root["xmlns:" + pk.book.root.pfx.trimEnd(':')] ?: "http://schemas.openxmlformats.org/spreadsheetml/2006/main", w)
         else pk.open(slot.path)!!.use { p.write(RawXml(RawXml.reader(it)), w) }
         if (p.trimmed > 0) notes.add("${p.trimmed} sel di ${nameOf(slot)} berisi teks lebih dari 32.767 huruf dan dipotong (batas Excel).")

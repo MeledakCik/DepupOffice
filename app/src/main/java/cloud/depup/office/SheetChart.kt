@@ -216,6 +216,13 @@ internal class ChartData(val names: List<String>, val cats: List<String>, val le
     fun same(o: ChartData) = names == o.names && cats == o.cats && fmt.map { it?.key } == o.fmt.map { it?.key } && title == o.title && axisTitle == o.axisTitle && levels == o.levels && v.size == o.v.size && v.indices.all { v[it].contentEquals(o.v[it]) } &&
         x.indices.all { (x[it] ?: NONE).contentEquals(o.x.getOrNull(it) ?: NONE) } && size.indices.all { (size[it] ?: NONE).contentEquals(o.size.getOrNull(it) ?: NONE) }
 
+    /** Paling banyak [n] titik yang tersebar rata: untuk gambar kecil. */
+    fun thin(n: Int): ChartData {
+        if (points <= n) return this
+        val at = IntArray(n) { (it * (points - 1L) / (n - 1)).toInt() }; fun cut(a: DoubleArray?) = a?.let { DoubleArray(n) { i -> it.getOrElse(at[i]) { Double.NaN } } }
+        return ChartData(names, at.map { cats.getOrElse(it) { "" } }, emptyList(), cut(catNum), v.map { cut(it)!! }, x.map { cut(it) }, size.map { cut(it) }, fmt, title, axisTitle)
+    }
+
     fun mix(o: ChartData, t: Double): ChartData {
         fun m(a: DoubleArray?, b: DoubleArray?): DoubleArray? = if (a == null || b == null || a.size != b.size) b else DoubleArray(b.size) { i -> val p = if (a[i].isNaN()) 0.0 else a[i]; if (b[i].isNaN()) Double.NaN else p + (b[i] - p) * t }
         return ChartData(names, cats, levels, catNum, v.indices.map { m(o.v[it], v[it])!! }, x.indices.map { m(o.x[it], x[it]) }, size.indices.map { m(o.size.getOrNull(it), size[it]) }, fmt, title, axisTitle)

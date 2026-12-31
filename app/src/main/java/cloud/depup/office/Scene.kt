@@ -98,6 +98,10 @@ internal class Scene(val w: Double, val h: Double) {
         fun far(x: Double, y: Double): Double { val dx = max(0.0, max(l - x, x - r)); val dy = max(0.0, max(t - y, y - b)); return sqrt(dx * dx + dy * dy) }
     }
 
+    /** Bagian grafik selain datanya yang bisa disentuh: judul, legenda, dan sumbu. */
+    val zones = ArrayList<Zone>()
+    class Zone(val kind: Int, val l: Double, val t: Double, val r: Double, val b: Double)
+
     fun area(p: Outline, fill: Ink?, line: Pen? = null) { val f = fill?.takeUnless { it.none }; val s = line?.takeUnless { it.none }; if (f != null || s != null) ops.add(Area(p, f, s)) }
     fun line(x1: Double, y1: Double, x2: Double, y2: Double, pen: Pen?) { if (pen != null && !pen.none) ops.add(Area(Outline().move(x1, y1).line(x2, y2), null, pen)) }
     inline fun clip(l: Double, t: Double, r: Double, b: Double, body: () -> Unit) { ops.add(Clip(l, t, r, b)); body(); ops.add(Pop) }
@@ -165,6 +169,8 @@ internal class Scene(val w: Double, val h: Double) {
     }
 
     companion object {
+        /** Bagian grafik yang bisa disentuh ([Zone.kind]). */
+        const val TITLE = -1; const val LEGEND = -2; const val VALUES = -3; const val CATS = -4; const val PLOT = -5
         internal fun num(v: Double): String { if (v.isNaN() || v.isInfinite()) return "0"; val r = Math.round(v * 100) / 100.0; return if (r == Math.rint(r) && abs(r) < 1e9) r.toLong().toString() else r.toString() }
         private fun StringBuilder.n(v: Double): StringBuilder = append(num(v))
         fun d(p: Outline): String {

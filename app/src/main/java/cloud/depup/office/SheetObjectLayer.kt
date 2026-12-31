@@ -44,6 +44,9 @@ internal class SheetObjectLayer(ctx: Context, private val g: SheetGridView, val 
     private val box = RectF(); private val rf = RectF()
 
     private var key: String? = null
+    /** Objek yang sedang terbang dari layar pembuatnya ke tempatnya di lembar: belum digambar di sini. */
+    var flying: String? = null
+        set(v) { field = v; g.invalidate() }
     private var frameAt = 0L
     private var frameOut: RectF? = null; private var frameOutAt = 0L
     /** Rentang sumber grafik terpilih. */
@@ -78,7 +81,7 @@ internal class SheetObjectLayer(ctx: Context, private val g: SheetGridView, val 
             if (l.alive == o.gone) { l.alive = !o.gone; l.at = if (motion) now else 0L }
             if (!o.gone) l.last = o
             val age = if (l.at == 0L) 1f else ((now - l.at) / (if (l.alive) Motion.SPRING_MS else 170L).toFloat()).coerceAtMost(1f)
-            if (o.gone && age >= 1f) continue
+            if (o.gone && age >= 1f || k == flying) continue
             place(if (o.gone) l.last else o, k, now, box)
             if (glides[k] != null) more = true
             if (box.right < g.headLeft || box.bottom < g.headTop || box.left > g.width || box.top > g.height) continue
@@ -112,7 +115,7 @@ internal class SheetObjectLayer(ctx: Context, private val g: SheetGridView, val 
     private fun knobs(c: Canvas, now: Long): Boolean {
         var more = false
         val o = selected
-        if (o != null && shown) {
+        if (o != null && shown && key != flying) {
             place(o, SheetArt.key(o), now, box)
             val t = if (Motion.on()) ((now - frameAt) / Motion.SPRING_MS.toFloat()).coerceIn(0f, 1f) else 1f; if (t < 1f) more = true
             val k = if (t < 1f) Motion.SPRING.getInterpolation(t) else 1f
