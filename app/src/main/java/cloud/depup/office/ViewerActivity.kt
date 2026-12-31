@@ -710,6 +710,7 @@ class ViewerActivity : AppCompatActivity() {
                 pm.menu.add(0, 1, 0, locked("Bagikan"))
                 pm.menu.add(0, 2, 1, locked("Cetak Dokumen"))
                 reads?.let { r ->
+                    if (r.headCount > 0) pm.menu.add(0, 16, 2, "Daftar Judul (${r.headCount})")
                     if (r.talks.isNotEmpty()) pm.menu.add(0, 14, 2, "Komentar (${r.talks.size})")
                     if (r.noteCount > 0) pm.menu.add(0, 15, 2, "Catatan Kaki dan Akhir (${r.noteCount})")
                 }
@@ -733,6 +734,7 @@ class ViewerActivity : AppCompatActivity() {
                             8 -> startVoiceReaderForPdf(uri, name)
                             14 -> reads?.list()
                             15 -> reads?.notes()
+                            16 -> reads?.outline()
                             13 -> requirePassword("Isi Formulir") { fillForm(rawUri, uri) }
                             3 -> requirePassword("Tanda Tangan & Edit PDF") { showPdfEditDialog(uri, name) }
                             4 -> showRenameDialog(rawUri, uri, name)
@@ -990,7 +992,7 @@ class ViewerActivity : AppCompatActivity() {
     private var officeWeb: android.webkit.WebView? = null
     /** Dokumen Office yang tampil — memegang berkas zip terbuka untuk gambar; ditutup di [onDestroy]. */
     private var officeDoc: RenderedDoc? = null
-    /** Komentar & catatan kaki dokumen Word yang tampil; null = tidak ada. */
+    /** Judul, komentar & catatan kaki dokumen Word yang tampil; null = tidak ada. */
     private var reads: DocReadMarks? = null
     /** WebView yang disiapkan selagi dokumen diurai (lihat [renderOffice]). */
     private var preWeb: android.webkit.WebView? = null
