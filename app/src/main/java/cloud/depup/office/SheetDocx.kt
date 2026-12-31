@@ -17,8 +17,11 @@ object SheetDocx {
     private const val XML = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
     private const val MARGIN_TW = 720   // 36 pt, sama dengan PDF
 
-    /** [picture] = berkas gambar (akhiran, isi) untuk sebuah gambar/grafik lembar; null = dilewati. */
-    internal fun write(out: File, title: String, grids: List<SheetLayout.Grid>, gridlines: Boolean, picture: (SheetLayout.Figure) -> Pair<String, ByteArray>? = { null }) {
+    /**
+     * [picture] = berkas gambar (akhiran, isi) untuk sebuah gambar/grafik lembar; null = dilewati. [glyph] = PNG ikon format
+     * bersyarat. Bilah data tidak ada padanannya di tabel Word, jadi angkanya yang ditulis.
+     */
+    internal fun write(out: File, title: String, grids: List<SheetLayout.Grid>, gridlines: Boolean, glyph: ((Int) -> ByteArray)? = null, picture: (SheetLayout.Figure) -> Pair<String, ByteArray>? = { null }) {
         val rd = SheetPrint.Renderer(title, grids, gridlines)
         val plan = rd.plan
         ZipOutputStream(FileOutputStream(out).buffered()).use { zip ->
@@ -42,10 +45,15 @@ object SheetDocx {
                 val name = "image${media.size + 1}.$ext"; media[f] = name
                 zip.putNextEntry(ZipEntry("word/media/$name")); zip.write(bytes); zip.closeEntry()
             }
+            val icons = LinkedHashMap<Int, String>()
+            if (glyph != null) for (g in grids) for (row in g.rows) for (k in row) if (k.icon >= 0 && k.icon !in icons) {
+                val name = "ikon${k.icon}.png"; icons[k.icon] = name
+                zip.putNextEntry(ZipEntry("word/media/$name")); zip.write(glyph(k.icon)); zip.closeEntry()
+            }
             put("word/_rels/document.xml.rels", XML +
                 "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">" +
                 "<Relationship Id=\"rIdStyles\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>" +
-                media.values.joinToString("") { "<Relationship Id=\"${it.substringBefore('.')}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"media/$it\"/>" } +
+                (media.values + icons.values).joinToString("") { "<Relationship Id=\"${it.substringBefore('.')}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"media/$it\"/>" } +
                 "</Relationships>")
             put("word/styles.xml", XML +
                 "<w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">" +
@@ -86,7 +94,7 @@ object SheetDocx {
                         val a = SheetLayout.colName(cols.first()); val z = SheetLayout.colName(cols.last())
                         para(w, "Sub", "Kolom ${if (a == z) a else "$a–$z"} · bagian ${b + 1} dari ${bands.size}")
                     }
-                    table(w, g, plan, gi, cols, rows, textW, gridlines)
+                    pics = table(w, g, plan, gi, cols, rows, textW, gridlines, icons, pics)
                 }
                 // gambar yang sebaris di halaman PDF juga sebaris di sini
                 for (row in pages.flatMap { p -> p.figures.groupBy { it.y }.values }) {
@@ -139,7 +147,9 @@ object SheetDocx {
 
     private fun hex(c: Int) = String.format("%06X", c and 0xFFFFFF)
 
-    private fun table(w: Appendable, g: SheetLayout.Grid, plan: SheetLayout.Plan, gi: Int, cols: List<Int>, rows: List<Int>, textW: Int, gridlines: Boolean) {
+    /** Tabel satu bagian; [icons] = ikon → berkasnya, [from] = nomor gambar terakhir. Mengembalikan nomor gambar terakhir yang baru. */
+    private fun table(w: Appendable, g: SheetLayout.Grid, plan: SheetLayout.Plan, gi: Int, cols: List<Int>, rows: List<Int>, textW: Int, gridlines: Boolean, icons: Map<Int, String>, from: Int): Int {
+        var pics = from
         val colW = plan.colW[gi]
         val raw = cols.map { (colW[it] * 20).toInt().coerceAtLeast(200) }
         val sum = raw.sum().coerceAtLeast(1)
@@ -184,11 +194,12 @@ object SheetDocx {
                 if (fillCell != null && fillCell.fill != 0) w.append("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"").append(hex(fillCell.fill)).append("\"/>")
                 w.append("<w:vAlign w:val=\"center\"/></w:tcPr><w:p><w:pPr>")
                 if (cell != null) {
-                    val al = when (cell.align) { HAlign.LEFT, HAlign.CENTER, HAlign.RIGHT -> cell.align; else -> if (cell.num) HAlign.RIGHT else HAlign.LEFT }
+                    val al = when (cell.align) { HAlign.LEFT, HAlign.CENTER, HAlign.RIGHT -> cell.align; else -> if (cell.num && !cell.bare) HAlign.RIGHT else HAlign.LEFT }
                     when (al) { HAlign.CENTER -> w.append("<w:jc w:val=\"center\"/>"); HAlign.RIGHT -> w.append("<w:jc w:val=\"right\"/>") }
                 }
-                w.append("</w:pPr>")
-                if (cell != null && cell.text.isNotEmpty()) {
+                w.append("</w:pPr>"); val icon = cell?.let { icons[it.icon] }
+                if (icon != null) { drawing(w, icon, RuleGlyphs.say(cell.icon), 114300, 114300, ++pics); if (!cell.bare) w.append("<w:r><w:t xml:space=\"preserve\"> </w:t></w:r>") }
+                if (cell != null && cell.text.isNotEmpty() && !(cell.bare && icon != null)) {
                     w.append("<w:r><w:rPr>")
                     if (cell.bold) w.append("<w:b/>")
                     if (cell.italic) w.append("<w:i/>")
@@ -205,6 +216,7 @@ object SheetDocx {
             w.append("</w:tr>")
         }
         w.append("</w:tbl><w:p/>")
+        return pics
     }
 
     private fun esc(s: String): String {

@@ -19,7 +19,9 @@ object SheetLayout {
         /** Warna teks ARGB; 0 = hitam. */
         val color: Int = 0,
         /** [HAlign]; AUTO = angka kanan, teks kiri. */
-        val align: Int = 0
+        val align: Int = 0,
+        /** Bilah data & ikon dari format bersyarat (-1 = tanpa ikon); [bare] = hanya itu yang tampil, tanpa isinya. */
+        val bar: RuleHit.Bar? = null, val icon: Int = -1, val bare: Boolean = false
     )
 
     /**
@@ -60,6 +62,9 @@ object SheetLayout {
     const val MIN_SCALE = 0.75f
     /** Jarak antar gambar & dari tabel di atasnya. */
     const val FIG_GAP = 14f
+    /** Sisi ikon format bersyarat & lebar yang dipakainya di depan teks. */
+    const val ICON = 9f
+    const val ICON_W = 11f
 
     /** Satu halaman: lembar ke-[grid], kolom [cols] (indeks asli), baris [rows] (judul kolom ulangan ada di depan). */
     class Page(
@@ -141,19 +146,20 @@ object SheetLayout {
                 for (r in 0..lastRow) {
                     val cell = g.rows[r].getOrNull(c) ?: continue
                     if (g.mergeAt(r, c) != null) continue
-                    for (p in cell.text.split('\n')) widest = max(widest, m.width(p, cell.bold))
+                    val mark = if (cell.icon >= 0) ICON_W else 0f
+                    if (cell.bare) widest = max(widest, mark) else for (p in cell.text.split('\n')) widest = max(widest, m.width(p, cell.bold) + mark)
                 }
                 (widest + 2 * PAD_X).coerceIn(MIN_W, MAX_W)
             }
             val lines = (0..lastRow).map { r ->
                 (0 until nCols).map { c ->
                     val cell = g.rows[r].getOrNull(c)
-                    val mg = g.mergeAt(r, c)
+                    val mg = g.mergeAt(r, c); val pad = 2 * PAD_X + if (cell != null && cell.icon >= 0) ICON_W else 0f
                     when {
-                        cell == null || cell.text.isBlank() || colW[c] <= 0f -> emptyList()
+                        cell == null || cell.bare || cell.text.isBlank() || colW[c] <= 0f -> emptyList()
                         mg != null && (mg.top != r || mg.left != c) -> emptyList()
-                        mg != null -> wrap(cell.text, (mg.left..minOf(mg.right, nCols - 1)).sumOf { colW[it].toDouble() }.toFloat() - 2 * PAD_X, cell.bold, m)
-                        else -> wrap(cell.text, colW[c] - 2 * PAD_X, cell.bold, m)
+                        mg != null -> wrap(cell.text, (mg.left..minOf(mg.right, nCols - 1)).sumOf { colW[it].toDouble() }.toFloat() - pad, cell.bold, m)
+                        else -> wrap(cell.text, colW[c] - pad, cell.bold, m)
                     }
                 }
             }

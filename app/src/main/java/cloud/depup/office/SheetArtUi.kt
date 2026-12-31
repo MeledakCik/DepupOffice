@@ -49,9 +49,9 @@ internal class SheetNoteCard(private val host: FrameLayout) {
 
 /** Objek lembar → PNG berlatar putih (dibagikan / ditempel ke Word). Dipanggil di latar. */
 internal object SheetArtImage {
-    fun render(ctx: Context, sc: Scene, scale: Float, bitmap: (Scene.Picture) -> Bitmap?): Bitmap {
+    fun render(ctx: Context, sc: Scene, scale: Float, bitmap: (Scene.Picture) -> Bitmap?, clear: Boolean = false): Bitmap {
         val k = min(scale, 4096f / max(sc.w, sc.h).toFloat())
-        val b = Bitmap.createBitmap(max(1, (sc.w * k).toInt()), max(1, (sc.h * k).toInt()), Bitmap.Config.ARGB_8888); b.eraseColor(Color.WHITE)
+        val b = Bitmap.createBitmap(max(1, (sc.w * k).toInt()), max(1, (sc.h * k).toInt()), Bitmap.Config.ARGB_8888); if (!clear) b.eraseColor(Color.WHITE)
         val c = Canvas(b); c.scale(k, k); ScenePaint(ctx).draw(c, sc, bitmap); return b
     }
 
@@ -78,8 +78,12 @@ internal object SheetArtImage {
     fun file(ctx: Context, pk: XlsxPackage, f: SheetLayout.Figure): Pair<String, ByteArray>? = try {
         val one = f.scene.ops.singleOrNull() as? Scene.Picture; val ext = one?.media?.substringAfterLast('.')?.lowercase()
         if (one != null && one.cut == null && one.mask == null && one.alpha >= 1 && ext in setOf("png", "jpg", "jpeg", "gif")) ext!! to pk.open(one.media)!!.use { it.readBytes() }
-        else { val b = render(ctx, f.scene, 2.5f, loader(pk, 2.5)); val out = java.io.ByteArrayOutputStream(); b.compress(Bitmap.CompressFormat.PNG, 100, out); b.recycle(); "png" to out.toByteArray() }
+        else "png" to png(ctx, f.scene, 2.5f, false, loader(pk, 2.5))
     } catch (_: OutOfMemoryError) { null } catch (_: Exception) { null }
+
+    fun png(ctx: Context, sc: Scene, scale: Float, clear: Boolean, bitmap: (Scene.Picture) -> Bitmap? = { null }): ByteArray {
+        val b = render(ctx, sc, scale, bitmap, clear); val out = java.io.ByteArrayOutputStream(); b.compress(Bitmap.CompressFormat.PNG, 100, out); b.recycle(); return out.toByteArray()
+    }
 }
 
 /** Baris berisi nilai titik yang sedang disentuh di [ChartView]. */
