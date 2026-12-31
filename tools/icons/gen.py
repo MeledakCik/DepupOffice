@@ -1055,6 +1055,18 @@ def _():
     return unary_union([band, body.difference(squircle(9.7 + 2.2, 9.7 + 2.2, 21.4 - 2.2, 21.4 - 2.2, 0.7))])
 
 
+@icon("rules")
+def _():
+    # format bersyarat: bilah data yang panjangnya mengikuti nilai, di dalam ubin lembar
+    return knock(squircle(2.6, 2.6, 21.4, 21.4, TR), line([(7.0, 7.5), (17.0, 7.5)]), line([(7.0, 12.0), (10.6, 12.0)]), line([(7.0, 16.5), (14.2, 16.5)]))
+
+
+@icon("drag")
+def _():
+    # pegangan untuk mengurutkan
+    return unary_union([line([(4.6, 9.0), (19.4, 9.0)]), line([(4.6, 15.0), (19.4, 15.0)])])
+
+
 @icon("refresh")
 def _():
     a = arc(12, 12, 8.0, -52, 236)
