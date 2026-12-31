@@ -336,7 +336,7 @@ class ViewerActivity : AppCompatActivity() {
             rawBytes = ByteArray(0)
 
             var uri = Files.cacheCopy(this, rawUri)
-            if (uri.scheme == "file") uri.path?.let { DocxProtect.of(java.io.File(it)) }?.takeIf { it.hasPassword }?.let { docxProt = it; secureDocx = true }
+            if (uri.scheme == "file") uri.path?.let { DocxProtect.of(java.io.File(it)) }?.takeIf { it.hasPassword && !it.tracksOnly }?.let { docxProt = it; secureDocx = true }
             var protectedPdf: OpenedPdf? = null
             if (sealed != null || sealError != null) {
                 sealedDoc = sealed

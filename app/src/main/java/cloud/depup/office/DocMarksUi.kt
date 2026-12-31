@@ -244,10 +244,11 @@ internal class DocMarksUi(private val a: DocEditorActivity) {
             val n = 1 + doc.comments.count { it.parent == id }
             out.add(0, SelectionGlass.Item(if (n > 1) "Komentar ($n)" else "Komentar", close { openThread(id) }, R.drawable.ic_chat))
         }
+        out.addAll(0, a.revs.tapItems(ed, k, close))
         return out
     }
 
-    fun selectionItems(ed: ParaEdit, close: (() -> Unit) -> () -> Unit): List<SelectionGlass.Item> = listOfNotNull(
+    fun selectionItems(ed: ParaEdit, close: (() -> Unit) -> () -> Unit): List<SelectionGlass.Item> = a.revs.selectionItems(ed, close) + listOfNotNull(
         if (a.stage.isKop) null else SelectionGlass.Item("Komentar", close { addComment() }, R.drawable.ic_comment_add),
         SelectionGlass.Item(if (ed.fmtAt(minOf(ed.selectionStart, ed.selectionEnd))?.link != null) "Ubah tautan" else "Tautan", close { insertLink() }, R.drawable.ic_link))
 
@@ -262,7 +263,7 @@ internal class DocMarksUi(private val a: DocEditorActivity) {
             DocLinks.Kind.WEB -> "Buka " + cut(DocLinks.pretty(url).substringBefore('/').substringBefore('?'))
             DocLinks.Kind.MAIL -> "Email " + cut(DocLinks.pretty(url))
             DocLinks.Kind.PHONE -> "Telepon " + cut(DocLinks.pretty(url))
-            DocLinks.Kind.PLACE -> a.book.placeOf(url)?.let { p -> plain(p.text).trim().ifEmpty { null } }?.let { "Ke “${cut(it, 20)}”" } ?: "Ke bagian dokumen"
+            DocLinks.Kind.PLACE -> a.book.placeOf(url)?.let { p -> plain(p.live).trim().ifEmpty { null } }?.let { "Ke “${cut(it, 20)}”" } ?: "Ke bagian dokumen"
             else -> "Lihat alamat"
         }
     }
@@ -274,6 +275,7 @@ internal class DocMarksUi(private val a: DocEditorActivity) {
         f.mapNotNullTo(LinkedHashSet()) { it.link }.forEach { u -> out.add("${openLabel(u)}, tautan" to { openLink(u) }) }
         f.flatMapTo(LinkedHashSet<Int>()) { it.cm ?: emptyList() }.forEach { id -> root(id)?.let { c -> out.add("Buka komentar ${c.author}" to { openThread(id) }) } }
         f.mapNotNullTo(LinkedHashSet()) { it.note }.forEach { r -> out.add("Buka ${spoken(r)}" to { openNote(r) }) }
+        out.addAll(a.revs.spoken(ed))
         return out.take(60)
     }
 
@@ -355,7 +357,7 @@ internal class DocMarksUi(private val a: DocEditorActivity) {
         var top = old.equals("#_top", true)
         /** Alamat siap pakai; null = belum sah. Untuk bagian dokumen: teks judulnya (penandanya dibuat saat disimpan). */
         fun value(): String? = when (kinds[kind]) {
-            DocLinks.Kind.PLACE -> if (top) "Awal dokumen" else picked?.let { plain(it.text).trim() }
+            DocLinks.Kind.PLACE -> if (top) "Awal dokumen" else picked?.let { plain(it.live).trim() }
             else -> DocLinks.normalize(fields[kind]?.text?.toString().orEmpty(), kinds[kind]) ?: old?.takeIf { it == fields[kind]?.text?.toString() }
         }
         fun tell(err: Boolean = false) {
@@ -508,13 +510,13 @@ internal class DocMarksUi(private val a: DocEditorActivity) {
     }
 
     /** Nama yang tercatat sebagai penulis; pertama kali diminta, sesudahnya cukup satu baris yang bisa diketuk. */
-    private fun authorRow(): Pair<View, () -> String> {
+    fun authorRow(hint: String = "Nama Anda, tampil di komentar"): Pair<View, () -> String> {
         val saved = author()
         val box = a.vbox()
         var field: EditText? = null
         fun ask(start: String) {
             box.removeAllViews()
-            val f = a.field("Nama Anda, tampil di komentar").apply { setText(start); isSingleLine = true }
+            val f = a.field(hint).apply { setText(start); isSingleLine = true }
             field = f
             box.add(f)
         }
@@ -539,6 +541,9 @@ internal class DocMarksUi(private val a: DocEditorActivity) {
         }
     }
     private fun prefs() = a.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    /** Nama yang tercatat di komentar dan perubahan; belum pernah diisi = "Pengguna DepUp". */
+    fun authorName(): String = author() ?: "Pengguna DepUp"
+    val named get() = author() != null
     private fun author(): String? = prefs().getString("author", null)?.takeIf { it.isNotBlank() }
 
     private fun quoteOf(id: Int): String {

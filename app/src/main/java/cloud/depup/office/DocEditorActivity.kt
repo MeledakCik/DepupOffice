@@ -124,7 +124,7 @@ class DocEditorActivity : AppCompatActivity() {
         val cellW: Int = 0)
     internal class Snap(val body: List<EBlock>, val page: PageSetup?, val focusIdx: Int, val focusPos: Int, val comments: List<DocComment>, val notes: Map<NoteRef, DocNote>,
         /** Kop & kaki halaman; null = titik urungkan di dalam penyuntingan kop itu sendiri. */
-        val kop: DocKopUi.Snap? = null)
+        val kop: DocKopUi.Snap? = null, val flat: Boolean = false)
     internal class ParaRow(val root: EdgeRow, val label: TextView, val editor: ParaEdit, val images: LinearLayout)
 
 
@@ -160,6 +160,9 @@ class DocEditorActivity : AppCompatActivity() {
     internal val toc = DocTocUi(this)
     /** Tautan, komentar, dan catatan kaki (lihat [DocMarksUi]). */
     internal val marks = DocMarksUi(this)
+    /** Lacak perubahan (lihat [DocRevUi]). */
+    internal val revs = DocRevUi(this)
+    internal val tracks: Boolean get() = ::book.isInitialized && book.tracking
     private var docName = "Dokumen"
     private var savedFile: File? = null
     /**
@@ -768,7 +771,7 @@ class DocEditorActivity : AppCompatActivity() {
         if (rawUri != null) {
             docName = Files.baseName(Files.nameOf(this, rawUri)).removePrefix("open_").ifBlank { "Dokumen" }
             val f = copyToCache(rawUri) ?: return null
-            if (!editUnlocked) DocxProtect.of(f)?.takeIf { it.hasPassword }?.let { lockedProt = it; f.delete(); return null }
+            if (!editUnlocked) DocxProtect.of(f)?.takeIf { it.hasPassword && !it.tracksOnly }?.let { lockedProt = it; f.delete(); return null }
             DocxDocument.open(f)?.let { return it }
             // Bukan .docx standar: muat teksnya ke dokumen baru agar tetap bisa diedit.
             val flat = try { OfficeReader.readDocx(this, Uri.fromFile(f)) } catch (_: Exception) { emptyList() }
@@ -961,6 +964,10 @@ class DocEditorActivity : AppCompatActivity() {
             setOnClickListener { setZoom(1f) }
         }
         z.add(zoomTv, w = dp(54), h = dp(34))
+        // perubahan terlacak: jumlahnya, atau tampilan yang sedang dipakai; diketuk membuka tinjauannya
+        trackTv = tv("", 12f, C.ON_PRIMARY_C, true).apply { gravity = Gravity.CENTER_VERTICAL; includeFontPadding = false; compoundDrawablePadding = dp(5); setPadding(dp(10), 0, dp(12), 0); background = rippleBg(100, C.PRIMARY_C); visibility = View.GONE; springPress(0.94f)
+            setOnClickListener { haptic(this); if (revs.view == RevView.ALL && revs.any) revs.review() else revs.options() } }
+        bar.addView(trackTv, LinearLayout.LayoutParams(WRAP, dp(32)).apply { marginEnd = dp(8) })
         bar.addView(z, LinearLayout.LayoutParams(WRAP, dp(36)))
         return bar
     }
@@ -972,12 +979,20 @@ class DocEditorActivity : AppCompatActivity() {
         for (ed in allEditors()) {
             val c = wordCache[ed]
             words += if (c != null && c[0] == ed.version) c[1]
-            else countWords(ed.text?.toString().orEmpty()).also { wordCache[ed] = intArrayOf(ed.version, it) }
+            else countWords(ed.liveText()).also { wordCache[ed] = intArrayOf(ed.version, it) }
         }
         if (wordCache.size > rows.size * 2 + 64) wordCache.keys.retainAll(allEditors().toSet())
         val pg = doc.page
         val paper = pg?.let { p -> PAPERS.firstOrNull { (it.w == p.w && it.h == p.h) || (it.w == p.h && it.h == p.w) }?.label ?: "Kustom" } ?: "A4"
         statusTv.text = "$paper · ${if (pg?.landscape == true) "Lanskap" else "Potret"} · $words kata"
+    }
+
+    private var trackTv: TextView? = null
+    private var trackWas = ""
+    internal fun trackPill() {
+        val v = trackTv ?: return; val p = revs.pill(); val w = p?.second.orEmpty(); if (w == trackWas) return; trackWas = w
+        if (p != null) { v.text = p.second; v.contentDescription = p.second + ". Ketuk untuk meninjau"; androidx.core.content.ContextCompat.getDrawable(this, p.first)?.mutate()?.let { d -> d.setTint(C.ON_PRIMARY_C); d.setBounds(0, 0, dp(15), dp(15)); v.setCompoundDrawables(d, null, null, null) } }
+        v.showIf(p != null)
     }
 
     private val wordCache = HashMap<ParaEdit, IntArray>()
@@ -1232,6 +1247,10 @@ class DocEditorActivity : AppCompatActivity() {
     var showMarks = false; private set
 
     private fun buildReview() {
+        toolBox("Lacak Perubahan", icon(R.drawable.ic_track, C.TEXT, 24), onClick = { revs.toggle() }, isActive = { tracks })
+        toolBox("Perubahan", icon(R.drawable.ic_checklist, C.TEXT, 24), onClick = { revs.list() })
+        toolBox("Tampilan", icon(R.drawable.ic_eye, C.TEXT, 24), onClick = { revs.options() }, isActive = { revs.view != RevView.ALL })
+        sep()
         toolBox("Daftar Judul", icon(R.drawable.ic_outline, C.TEXT, 24), onClick = { toc.outline() })
         sep()
         toolBox("Komentar Baru", icon(R.drawable.ic_comment_add, C.TEXT, 24), onClick = { marks.addComment() })
@@ -1340,6 +1359,7 @@ class DocEditorActivity : AppCompatActivity() {
         fun done() {
             uncover()
             refreshLists()
+            revs.refresh()
             updateStatus()
             updateTableTab()
             if (focus != null) rows[focus]?.editor?.let { e -> pageBox.post { focusEditor(e, if (focusPos < 0) e.length() else focusPos) } }
@@ -1437,7 +1457,6 @@ class DocEditorActivity : AppCompatActivity() {
 
     private fun paraRow(p: EPara, owner: Owner): ParaRow {
         val root = EdgeRow(this)
-        if (p.breakAfter) pageBox.breakAfter.add(root)
         if (p.locked) pageBox.sectAfter.add(root)
         val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val label = TextView(this).apply { includeFontPadding = true; visibility = View.GONE }
@@ -1461,21 +1480,35 @@ class DocEditorActivity : AppCompatActivity() {
         return pr
     }
 
-    private fun breakLabel(): View = LinearLayout(this).apply {
+    /** [rev]: pemisahnya ditambahkan, atau dihapus ([cut]), secara terlacak. */
+    private fun breakLabel(rev: Rev? = null, cut: Boolean = false): View = LinearLayout(this).apply {
+        val mark = rev?.takeIf { revs.view == RevView.ALL }; val tone = mark?.let { revs.ink(it) }
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setPadding(0, dp(6), 0, dp(6))
-        val dash = { View(context).apply { background = shape(C.LINE_STRONG, 1) } }
+        val dash = { View(context).apply { background = shape(tone ?: C.LINE_STRONG, 1) } }
         add(dash(), w = 0, h = dp(1), weight = 1f)
-        add(tv("Pemisah Halaman", 10f, C.MUTED), w = WRAP, side = 8)
+        add(tv("Pemisah Halaman", 10f, tone ?: C.MUTED).apply { if (tone != null) paintFlags = paintFlags or if (cut) android.graphics.Paint.STRIKE_THRU_TEXT_FLAG else android.graphics.Paint.UNDERLINE_TEXT_FLAG }, w = WRAP, side = 8)
         add(dash(), w = 0, h = dp(1), weight = 1f)
+        if (mark != null) contentDescription = "Pemisah halaman, " + if (cut) "ditandai dihapus" else "ditambahkan"
     }
 
-    private fun breakView(b: EBreak, owner: Owner): View = breakLabel().apply {
+    private fun breakView(b: EBreak, owner: Owner): View = breakLabel(b.del ?: b.ins, b.del != null).apply {
+        if (revs.hides(b.ins, b.del)) { visibility = View.GONE; return@apply }
         pageBox.breakAfter.add(this)
         setOnClickListener {
-            sheetActions("Pemisah Halaman", listOf("Hapus pemisah halaman" to { command { removeBlock(b, owner) }; removedToast("Pemisah halaman") }))
+            sheetActions("Pemisah Halaman", revs.acts(b.ins, b.del) { it.block === b }.map { it.first to it.second } + if (b.del != null) emptyList() else listOf("Hapus pemisah halaman" to { drop(b, owner, "Pemisah halaman") }))
         }
+    }
+
+    /** Ganti halaman [p] menurut tampilan perubahan yang dipakai; keterangan yang terlacak berwarna penulisnya. */
+    private fun seatBreaks(p: EPara, r: ParaRow, newPage: Boolean) {
+        val on = !revs.hides(p.brkIns, p.brkDel)
+        if ((p.pageBreak && on || newPage) && owners[p]?.cell == null) pageBox.breakBefore.add(r.root) else pageBox.breakBefore.remove(r.root)
+        if (p.breakAfter && on) pageBox.breakAfter.add(r.root) else pageBox.breakAfter.remove(r.root)
+        val rev = (p.brkDel ?: p.brkIns)?.takeIf { revs.view == RevView.ALL }
+        val had = if (rev == null) pageBox.breakTone.remove(r.root) else pageBox.breakTone.put(r.root, revs.ink(rev) to (p.brkDel != null))
+        if (rev != null || had != null) pageBox.invalidate()
     }
 
     /** Terapkan gaya paragraf (gaya, rata, inden, spasi, daftar) ke tampilan. */
@@ -1485,7 +1518,7 @@ class DocEditorActivity : AppCompatActivity() {
         val e = doc.effPara(p.pf)
         val base = doc.runBase(p.pf)
         // mulai di halaman baru: karena ganti halaman di awalnya, atau karena format/gaya paragrafnya
-        if ((p.pageBreak || e.newPage == true) && owners[p]?.cell == null) pageBox.breakBefore.add(r.root) else pageBox.breakBefore.remove(r.root)
+        seatBreaks(p, r, e.newPage == true)
         ed.ptPx = ptPx()
         ed.base = base
         val cellFill = owners[p]?.cell?.fill
@@ -1604,6 +1637,7 @@ class DocEditorActivity : AppCompatActivity() {
                 setOnClickListener { pick(this) { refItems(p, im, this) } }
                 onDrag = { on -> if (on) SelectionGlass.hide(this) else showPicMenu() }
                 onResize = { w, h, _ -> setRef(p, im, im.with(cx = (w / ptPx() * 12700f).toLong(), cy = (h / ptPx() * 12700f).toLong())) }
+                if (revs.hides(im.ins, im.del)) visibility = View.GONE else (im.del ?: im.ins)?.let { if (revs.view == RevView.ALL) mark(revs.ink(it), im.del != null) }
             }
             if (free != null) afloat.add(KopFrame.Float(v, free, wPx, hPx, r.root)) else r.images.add(v, w = wPx, h = hPx, top = if (st.isKop) 0 else 2)
             val d = doc
@@ -1642,7 +1676,7 @@ class DocEditorActivity : AppCompatActivity() {
 
     // ------------------------------- edit gambar: pilih, ukuran, potong, putar, ganti -------------------------------
 
-    private lateinit var docArea: FrameLayout
+    internal lateinit var docArea: FrameLayout
     private var picked: PicView? = null
     private var handles: PicHandles? = null
     private var pickedItems: (() -> List<SelectionGlass.Item>)? = null
@@ -1740,9 +1774,14 @@ class DocEditorActivity : AppCompatActivity() {
     /** Menu gambar yang sudah ada di dokumen (termasuk yang disisipkan lalu disimpan). */
     private fun refItems(p: EPara, im: ImgRef, v: PicView): List<SelectionGlass.Item> {
         val bytes = { im.media?.bytes ?: doc.imageBytes(im.rId) }
-        val del = item("Hapus", R.drawable.ic_trash) { command { p.images.remove(im); renderParaImages(p) }; removedToast("Gambar") }
-        if (!im.editable) return listOf(del)
-        val out = ArrayList<SelectionGlass.Item>()
+        val dec = decide(im.ins, im.del) { it.p === p && it.pic != null && it.pic.runStart == im.runStart }; if (im.del != null && dec.isNotEmpty()) return dec
+        val del = item("Hapus", R.drawable.ic_trash) {
+            val mark = revs.on && !revs.me().by(im.ins)
+            command { if (mark) p.images = ArrayList(p.images.map { if (it === im) it.tracked(it.ins, it.del ?: revs.me()) else it }) else p.images.remove(im); renderParaImages(p) }
+            if (mark) struckToast("Gambar") else removedToast("Gambar")
+        }
+        if (!im.editable) return dec + del
+        val out = ArrayList(dec)
         out.add(item("Potong", R.drawable.ic_crop) {
             startCrop(bytes, im.crop) { c -> setRef(p, im, im.with(cx = (im.cx * (c.w / im.crop.w)).toLong(), cy = (im.cy * (c.h / im.crop.h)).toLong(), crop = c)) }
         })
@@ -1772,8 +1811,12 @@ class DocEditorActivity : AppCompatActivity() {
         return out
     }
 
+    /** "Terima" dan "Tolak" untuk gambar yang ditambahkan atau dihapus secara terlacak. */
+    private fun decide(ins: Rev?, del: Rev?, hit: (RevItem.Part) -> Boolean) = revs.acts(ins, del, hit).mapIndexed { i, (w, go) -> item(w, if (i == 0) R.drawable.ic_check else R.drawable.ic_close, go) }
+
     /** Menu gambar yang baru disisipkan. */
     private fun imgItems(img: EImage, owner: Owner): List<SelectionGlass.Item> {
+        val dec = decide(img.ins, img.del) { it.block === img }; if (img.del != null && dec.isNotEmpty()) return dec
         val more = ArrayList<Pair<String, () -> Unit>>()
         for ((name, f) in PIC_SIZES) more.add(name to { setImg(img, img.with(widthFrac = f), owner) })
         for ((k, name) in listOf("Rata kiri", "Rata tengah", "Rata kanan").withIndex()) if (k != img.align) more.add(name to { setImg(img, img.with(align = k), owner) })
@@ -1790,7 +1833,7 @@ class DocEditorActivity : AppCompatActivity() {
         if (img.stretch != 1f) more.add("Kembalikan proporsi asli" to { setImg(img, img.with(stretch = 1f), owner) })
         more.add("Geser ke atas" to { moveImage(img, owner, -1) })
         more.add("Geser ke bawah" to { moveImage(img, owner, +1) })
-        return listOf(
+        return dec + listOf(
             item("Potong", R.drawable.ic_crop) {
                 startCrop({ img.bytes }, img.crop) { c -> setImg(img, img.with(widthFrac = (img.widthFrac * c.w / img.crop.w).coerceIn(0.03f, 1f), crop = c), owner) }
             },
@@ -1801,7 +1844,7 @@ class DocEditorActivity : AppCompatActivity() {
                 }
             },
             item("Lainnya", R.drawable.ic_more) { sheetActions("Gambar", more) },
-            item("Hapus", R.drawable.ic_trash) { command { removeBlock(img, owner) }; removedToast("Gambar") }
+            item("Hapus", R.drawable.ic_trash) { drop(img, owner, "Gambar") }
         )
     }
 
@@ -1826,6 +1869,7 @@ class DocEditorActivity : AppCompatActivity() {
             }
         }
         box.add(v, w = w, h = (w * img.ratio).toInt().coerceAtLeast(1))
+        if (revs.hides(img.ins, img.del)) box.visibility = View.GONE else (img.del ?: img.ins)?.let { if (revs.view == RevView.ALL) v.mark(revs.ink(it), img.del != null) }
         showPic(v, "blk${System.identityHashCode(img.bytes)}", w, img.crop) { img.bytes }
         return box
     }
@@ -1849,7 +1893,7 @@ class DocEditorActivity : AppCompatActivity() {
     }
 
     private fun tableRowView(t: ETable, row: ERow, colPx: List<Int>): View {
-        val rowBox = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val rowBox = MarkedRow(this)
         var col = 0
         val look = t.look
         // jarak tepi sel pada skala kertas (bawaan Word 108 twip di samping, tanpa jarak di atas & bawah): tinggi tabel sama
@@ -1874,7 +1918,10 @@ class DocEditorActivity : AppCompatActivity() {
             if (cell.paras.isEmpty()) cell.paras.add(EPara.blank(-1, ParaFmt()))
             cell.paras.forEach { p -> cb.addView(paraRow(p, owner).root) }
             rowBox.add(cb, w = wpx, h = MATCH)
+            if (t.simple && revs.hides(cell.ins, cell.del)) cb.visibility = View.GONE else (cell.del ?: cell.ins)?.let { r -> if (revs.view == RevView.ALL) rowBox.mark(revs.ink(r), cell.del != null, cb) }
         }
+        (row.del ?: row.ins)?.let { r -> if (revs.view == RevView.ALL) rowBox.mark(revs.ink(r), row.del != null) }
+        if (revs.hides(row.ins, row.del)) rowBox.visibility = View.GONE
         return rowBox
     }
 
@@ -2162,9 +2209,10 @@ class DocEditorActivity : AppCompatActivity() {
                 val t = b.text
                 val from = if (b === s.a) s.ao.coerceIn(0, t.length) else 0
                 val to = if (b === s.b) s.bo.coerceIn(from, t.length) else t.length
-                sep(); sb.append(t, from, to)
+                if (b.erased && from == 0 && to == t.length) continue
+                sep(); for (x in from until to) if (b.fmts.getOrNull(x)?.del == null) sb.append(t[x])
             }
-            is ETable -> b.rows.forEach { r -> sep(); sb.append(r.cells.joinToString("\t") { c -> c.paras.joinToString(" ") { it.text } }) }
+            is ETable -> b.rows.forEach { r -> sep(); sb.append(r.cells.joinToString("\t") { c -> c.paras.joinToString(" ") { it.live } }) }
             else -> {}
         }
         return DocMarksUi.plain(sb)
@@ -2206,6 +2254,7 @@ class DocEditorActivity : AppCompatActivity() {
         }
         clearSpan()
         SelectionKit.hide()
+        if (revs.on) { strikeSpan(o, i, j, s); return true }
         command {
             syncAll()
             val a = s.a; val b = s.b
@@ -2390,15 +2439,17 @@ class DocEditorActivity : AppCompatActivity() {
         val all = doc.allParas()
         val c = cur()
         // salinan BEKU berbagi-isi: blok yang tidak berubah sejak titik urungkan sebelumnya dipakai ulang
-        return Snap(doc.body.map { it.freeze() }, doc.page, c?.let { all.indexOf(it.para) } ?: -1, c?.selectionStart ?: 0, doc.comments, doc.notes, if (st.isKop) null else kop.snap())
+        return Snap(doc.body.map { it.freeze() }, doc.page, c?.let { all.indexOf(it.para) } ?: -1, c?.selectionStart ?: 0, doc.comments, doc.notes, if (st.isKop) null else kop.snap(), book.flat)
     }
 
-    private fun pushUndo() {
-        undo.addLast(snapshot())
+    private fun pushUndo(): Snap {
+        val s = snapshot()
+        undo.addLast(s)
         while (undo.size > 60) undo.removeFirst()
         redo.clear()
         markDirty()
         updateUndoButtons()
+        return s
     }
 
     /** Jalankan perubahan sebagai satu langkah yang bisa diurungkan. */
@@ -2408,12 +2459,17 @@ class DocEditorActivity : AppCompatActivity() {
         ensureRendered()
         typing = false
         handler.removeCallbacks(endTyping)
-        pushUndo()
+        val was = pushUndo()
         inCommand = true
-        try { block() } finally { inCommand = false }
+        try { block(); revs.stamp(was.body) } finally { inCommand = false }
+        if (book.trackingForced && !st.isKop && revs.untraced(was)) {
+            undo.removeLastOrNull(); restore(was); updateUndoButtons()
+            toast("Pemilik dokumen ini hanya menerima ubahan yang terlacak. Ubahan tadi tidak bisa dilacak, jadi dibatalkan."); return
+        }
         refreshLists()
         refreshTools()
         scheduleStatus()
+        if (tracks || revs.any) revs.refreshSoon()
     }
 
     fun beforeEdit(e: ParaEdit) {
@@ -2425,6 +2481,7 @@ class DocEditorActivity : AppCompatActivity() {
 
     fun afterEdit(e: ParaEdit) {
         if (st.isKop) seatPics(e.para) else toc.edited(e.para)
+        if (tracks || e.revised || revs.any) revs.refreshSoon()
         markDirty()
         scheduleStatus()
         refreshTools()
@@ -2435,10 +2492,10 @@ class DocEditorActivity : AppCompatActivity() {
     private fun restore(s: Snap) {
         unpick()
         clearSpan()
-        doc.comments = s.comments; doc.notes = s.notes
+        doc.comments = s.comments; doc.notes = s.notes; if (!st.isKop) book.flat = s.flat
         s.kop?.let(kop::restore)
         if (!st.isKop) toc.poke()
-        if (restoreInPlace(s)) { marks.refresh(); return }
+        if (restoreInPlace(s)) { marks.refresh(); revs.refresh(); return }
         doc.body.clear(); doc.body.addAll(s.body.map { it.deepCopy() }); doc.page = s.page
         if (!st.isKop) applyPageLook()
         val focus = doc.allParas().getOrNull(s.focusIdx)
@@ -2464,10 +2521,11 @@ class DocEditorActivity : AppCompatActivity() {
                     if (lt.grid != f.grid || lt.rows.size != f.rows.size) return false
                     for (ri in f.rows.indices) {
                         val fr = f.rows[ri]; val lr = lt.rows[ri]
+                        if (fr.ins != lr.ins || fr.del != lr.del) return false
                         if (fr.cells.size != lr.cells.size) return false
                         for (ci in fr.cells.indices) {
                             val fc = fr.cells[ci]; val lc = lr.cells[ci]
-                            if (fc.paras.size != lc.paras.size) return false
+                            if (fc.paras.size != lc.paras.size || fc.ins != lc.ins || fc.del != lc.del) return false
                             for (pi in fc.paras.indices) { if (fc.paras[pi].src !== lc.paras[pi]) return false; pairs.add(lc.paras[pi] to fc.paras[pi]) }
                         }
                     }
@@ -2482,13 +2540,13 @@ class DocEditorActivity : AppCompatActivity() {
         var listsChanged = false
         for ((l, f) in pairs) {
             if (l.sameAs(f)) continue
-            val pfChanged = l.pf != f.pf
+            val pfChanged = l.pf != f.pf; val brkChanged = l.brkIns != f.brkIns || l.brkDel != f.brkDel
             val imgChanged = l.images.size != f.images.size || l.images.indices.any { l.images[it] !== f.images[it] }
-            l.text = f.text; l.fmts = f.fmts; l.pf = f.pf; l.tpl = f.tpl; l.points = f.points; l.marks = f.marks
+            l.text = f.text; l.fmts = f.fmts; l.pf = f.pf; l.tpl = f.tpl; l.points = f.points; l.marks = f.marks; l.trace(f)
             if (imgChanged) l.images = ArrayList(f.images)
             if (pfChanged) listsChanged = true
             val r = rows[l] ?: continue
-            if (pfChanged) applyParaLook(l, relayout = false)
+            if (pfChanged || brkChanged) applyParaLook(l, relayout = false)
             r.editor.bind(l)
             if (imgChanged) renderParaImages(l)
         }
@@ -2841,6 +2899,70 @@ class DocEditorActivity : AppCompatActivity() {
     private fun nextPf(p: EPara, atEnd: Boolean): ParaFmt =
         (if (atEnd && doc.styles.headingLevel(p.pf.style) > 0) ParaFmt() else if (atEnd && p.pf.outline != null) p.pf.copy(outline = null) else p.pf).let { if (it.newPage == true) it.copy(newPage = null) else it }
 
+    /** [spanDelete] selama perubahan dilacak: isinya dicoret, dan hanya tambahan milik sendiri yang benar-benar hilang. */
+    private fun strikeSpan(o: Owner, i: Int, j: Int, s: Span) = command {
+        syncAll(); val me = revs.me(); val joins = HashSet<EPara>(); var at = s.ao; val touched = HashSet<EPara>(); val gone = HashSet<EPara>()
+        settling {
+        val tables = HashSet<ETable>()
+        for (b in o.list.subList(i, j + 1).toList()) when (b) {
+            is EPara -> {
+                touched.add(b)
+                val n = b.text.length; val x = if (b === s.a) s.ao.coerceIn(0, n) else 0; val z = if (b === s.b) s.bo.coerceIn(x, n) else n; val sb = StringBuilder(b.text.substring(0, x)); val f = ArrayList(b.fmts.toList().subList(0, x))
+                for (q in x until z) RevRules.strike(b.fmts[q], me)?.let { sb.append(b.text[q]); f.add(it) }
+                if (b === s.a) at = x
+                for (q in z until n) { sb.append(b.text[q]); f.add(b.fmts[q]) }
+                b.text = sb.toString(); b.fmts = f.toTypedArray()
+                // gambar di bawah teksnya ikut hanya bila seluruh paragrafnya tersapu
+                if (b !== s.a && b !== s.b && b.images.isNotEmpty()) b.images = ArrayList(b.images.mapNotNull { im -> if (me.by(im.ins)) null else im.tracked(im.ins, im.del ?: me) })
+                if (b.pageBreak && b !== s.a || b.breakAfter && b !== s.b) { if (!me.by(b.brkIns)) { if (b.brkDel == null) b.brkDel = me } else { if (b !== s.a) b.pageBreak = false; if (b !== s.b) b.breakAfter = false; if (!b.pageBreak && !b.breakAfter) b.brkIns = null } }
+                if (b !== s.b) { if (b.markDel == null) { if (me.by(b.markIns)) joins.add(b) else b.markDel = me } }
+            }
+            is ETable -> { tables.add(b); b.rows.removeAll { r -> me.by(r.ins).also { x -> if (x) r.cells.forEach { gone.addAll(it.paras) } } }; for (r in b.rows) if (r.del == null) r.del = me; if (b.rows.isEmpty()) o.list.remove(b) }
+            is EImage, is EBreak -> { val k = o.list.indexOf(b); val n = strike(b, me); if (n == null) o.list.removeAt(k) else o.list[k] = n }
+            is EToc -> {}
+        }
+        if (joins.isNotEmpty()) Revs.join(o.list, joins, touched, gone)
+        Revs.Done(touched - gone, gone, tables)
+        }
+        val to = if (s.a in gone) o.list.getOrNull(i) as? EPara else s.a; to?.let { rows[it]?.editor }?.let { ed -> current = ed; focusEditor(ed, if (to === s.a) at.coerceAtMost(ed.length()) else 0) }
+    }
+
+    /**
+     * [go] mengubah isi modelnya langsung; sesudahnya halamannya disamakan, hanya di tempat yang berubah: blok yang hilang
+     * dilepas, yang diganti dan tabel yang susunannya berubah dibuat ulang, dan paragraf yang isinya berubah diikat ulang.
+     */
+    internal fun settling(go: () -> Revs.Done) {
+        ensureRendered(); val was = java.util.IdentityHashMap<EBlock, View>(); doc.body.forEachIndexed { i, b -> pageBox.getChildAt(i)?.let { was[b] = it } }
+        val cells = HashMap<EBlock, List<EPara>>(); for (b in doc.body) if (b is ETable) cells[b] = parasOf(b)
+        val d = go(); val now = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<EBlock, Boolean>()); now.addAll(doc.body)
+        for ((b, v) in was) if (b !in now && b !is EPara) { pageBox.removeView(v); cells[b]?.forEach { forget(it) } }
+        for (p in d.gone) { val r = forget(p) ?: continue; (r.root.parent as? ViewGroup)?.removeView(r.root) }
+        val root = Owner(doc.body, pageBox, null, null, null); doc.body.forEachIndexed { i, b -> if (b !in was) pageBox.addView(blockView(b, root), i) }
+        for (t in d.tables) if (t in now) rerenderBlock(t, cells[t].orEmpty())
+        for (p in d.touched) { val r = rows[p] ?: continue; applyParaLook(p, relayout = false); r.editor.bind(p); renderParaImages(p) }
+        if (doc.body.none { it is EPara }) { val np = EPara.blank(-1, ParaFmt()); doc.body.add(np); pageBox.addView(paraRow(np, Owner(doc.body, pageBox, null, null, null)).root) }
+        if (current?.let { rows[it.para]?.editor !== it } == true) current = null
+    }
+    /** Tampilan coretan berganti: semua paragraf yang memuat perubahan digambar ulang. */
+    internal fun restyleAll() {
+        ensureRendered(); val f = cur(); val at = f?.selectionStart ?: -1
+        if (!st.isKop) for ((b, _) in homeBlocks) rerenderBlock(b, if (b is ETable) parasOf(b) else emptyList())
+        for ((p, r) in home.rows) { if (p.brkIns != null || p.brkDel != null) applyParaLook(p); if (p.images.any { it.ins != null || it.del != null }) renderParaImages(p) }
+        f?.para?.let { rows[it]?.editor }?.let { if (it !== f && at >= 0) focusEditor(it, at.coerceAtMost(it.length())) }
+        for (r in home.rows.values) if (r.editor.revised) { val e = r.editor; val c = e.selectionStart; val was = e.dirty; e.setFmts(e.readFmts()); e.relayout(); e.dirty = was; if (e.isFocused && c in 0..e.length()) e.setSelection(c) } else if (r.editor.para.let { it.markIns != null || it.markDel != null }) r.editor.invalidate()
+        kop.reflow(); updateStatus()
+    }
+    internal val homeBox: PagedBox? get() = if (::home.isInitialized) home.box else null
+    internal val homeRows: Map<EPara, ParaRow> get() = home.rows
+    /** Tabel, gambar, dan pemisah halaman yang memuat tanda perubahan, beserta tampilannya. */
+    internal val homeBlocks: List<Pair<EBlock, View>> get() = home.doc.body.mapIndexedNotNull { i, b -> if (revs.traced(b)) home.box.getChildAt(i)?.let { b to it } else null }
+    internal fun hasRow(p: EPara) = rows[p] != null
+    /** Ketikan yang sedang berlangsung ditutup menjadi satu langkah urungkan. */
+    internal fun endTypingNow() { handler.removeCallbacks(endTyping); typing = false }
+    internal val lowBar: View? get() = glass?.bottomBar
+    /** Tinggi bilah bawah yang menutupi area tulis. */
+    internal fun lowInset(): Int = lowBar?.let { if (it.visibility == View.VISIBLE) it.height else 0 } ?: 0
+
     fun splitAtNewlines(e: ParaEdit, start: Int, count: Int) {
         ensureRendered()
         val p = e.para
@@ -2882,6 +3004,8 @@ class DocEditorActivity : AppCompatActivity() {
             owner.box.addView(paraRow(np, owner).root, idx)
             last = np
         }
+        // batas-batas yang baru ditandai; batas lamanya kini milik potongan terakhir
+        if (revs.on || p.markIns != null || p.markDel != null) { last.markIns = p.markIns; last.markDel = p.markDel; val me = if (revs.on) revs.me() else null; for (k in at until idx) (owner.list[k] as? EPara)?.let { it.markIns = me; it.markDel = null } }
         // Enter di awal teks: penanda tujuan (daftar isi, tautan) ikut teksnya, tidak tertinggal di baris kosong di atasnya
         if (firstText.isBlank() && (p.marks.isNotEmpty() || p.points.isNotEmpty())) (at + 1..idx).firstNotNullOfOrNull { k -> (owner.list[k] as? EPara)?.takeIf { it.text.isNotBlank() } }?.let { q ->
             q.marks = p.marks; q.points = p.points; p.marks = emptyList(); p.points = emptyList()
@@ -2907,8 +3031,9 @@ class DocEditorActivity : AppCompatActivity() {
         val (text, fmts) = pieces.last()
         // penanda tujuan & komentar tanpa sorotan tetap di teks yang ditinggalinya
         (new.firstOrNull { it.text.isNotBlank() })?.takeIf { text.isBlank() || pieces[0].first.isNotBlank() }?.let { q -> q.marks = p.marks; q.points = p.points; p.marks = emptyList(); p.points = emptyList() }
-        if (p.pageBreak) { new[0].pageBreak = true; p.pageBreak = false }
+        if (p.pageBreak) { new[0].pageBreak = true; new[0].brkIns = p.brkIns; new[0].brkDel = p.brkDel; p.pageBreak = false; if (!p.breakAfter) { p.brkIns = null; p.brkDel = null } }
         p.pf = nextPf(p, text.isEmpty()); p.text = text; p.fmts = fmts
+        if (revs.on) revs.me().let { me -> new.forEach { it.markIns = me } }
         new.forEachIndexed { k, n -> owner.list.add(at + k, n); owner.box.addView(paraRow(n, owner).root, at + k) }
         applyParaLook(p, relayout = false); e.bind(p)
         refreshLists()
@@ -2925,14 +3050,17 @@ class DocEditorActivity : AppCompatActivity() {
         val eff = doc.effPara(p.pf)
         // seperti di Word: yang pertama dihapus adalah ganti halamannya, bukan batas paragrafnya
         val above = owner.list.getOrNull(owner.list.indexOf(p) - 1) as? EPara
-        if (owner.cell == null && (p.pageBreak && !(p.text.isEmpty() && e.length() == 0) || above?.breakAfter == true || eff.newPage == true)) {
+        val lead = p.pageBreak && p.brkDel == null; val tail = above?.breakAfter == true && above.brkDel == null
+        if (owner.cell == null && (lead && (revs.on || !(p.text.isEmpty() && e.length() == 0)) || tail || eff.newPage == true)) {
+            val q = if (lead) p else if (tail) above else null; val mark = q != null && revs.on && !revs.me().by(q.brkIns)
             command {
                 e.sync()
-                if (p.pageBreak) p.pageBreak = false else if (above?.breakAfter == true) { above.breakAfter = false; rows[above]?.let { pageBox.breakAfter.remove(it.root) } }
+                if (mark) { q!!.brkDel = revs.me(); if (q !== p) applyParaLook(q) }
+                else if (lead) { p.pageBreak = false; if (!p.breakAfter) p.brkIns = null } else if (tail) { above!!.breakAfter = false; if (!above.pageBreak) above.brkIns = null; applyParaLook(above) }
                 else p.pf = p.pf.copy(newPage = if (doc.styles.paraBase(p.pf.style).newPage == true) false else null)
                 applyParaLook(p); pageBox.requestLayout()
             }
-            removedToast("Ganti halaman"); return
+            if (mark) struckToast("Ganti halaman") else removedToast("Ganti halaman"); return
         }
         if ((eff.numId ?: 0) > 0) {
             command {
@@ -2952,6 +3080,11 @@ class DocEditorActivity : AppCompatActivity() {
         when (val prev = owner.list[i - 1]) {
             is EPara -> {
                 if (owner.cell?.locked == true) return
+                if (revs.on && !revs.me().by(prev.markIns)) {
+                    // batas paragrafnya dicoret, isinya belum menyatu; kursor pindah ke seberangnya
+                    if (prev.markDel == null) command { prev.markDel = revs.me(); rows[prev]?.editor?.invalidate() }
+                    rows[prev]?.editor?.let { focusEditor(it, it.length()) }; return
+                }
                 // baris kosong di atasnya yang hilang, bukan paragraf ini: judul tetap judul (seperti di Word)
                 if (textOf(prev).isEmpty() && prev.images.isEmpty() && !prev.hasObject && !prev.locked && owner.cell?.locked != true) {
                     command {
@@ -2972,13 +3105,20 @@ class DocEditorActivity : AppCompatActivity() {
                     prev.text += p.text
                     prev.fmts = prev.fmts + p.fmts
                     prev.points = (prev.points + p.points).distinct(); prev.marks = (prev.marks + p.marks).distinct()
-                    if (p.breakAfter) { prev.breakAfter = true; rows[prev]?.let { pageBox.breakAfter.add(it.root) } }
+                    prev.markIns = p.markIns; prev.markDel = p.markDel
+                    if (p.breakAfter) { prev.breakAfter = true; prev.brkIns = p.brkIns; prev.brkDel = p.brkDel }
                     owner.list.removeAt(i)
                     forget(p)?.let { owner.box.removeView(it.root) }
                     rows[prev]?.editor?.let { ed -> applyParaLook(prev, relayout = false); ed.bind(prev); focusEditor(ed, join) }
                 }
             }
-            is EBreak, is EImage -> command { removeBlock(prev, owner) }
+            is EBreak, is EImage -> {
+                val n = if (revs.on) strike(prev, revs.me()) else null
+                // yang sudah dicoret dilewati: kursornya pindah ke paragraf di atasnya
+                if (n === prev) (owner.list.subList(0, i - 1).lastOrNull { it is EPara } as? EPara)?.let { rows[it]?.editor }?.let { focusEditor(it, it.length()) }
+                else if (n != null) drop(prev, owner, if (prev is EBreak) "Pemisah halaman" else "Gambar")
+                else command { removeBlock(prev, owner) }
+            }
             is EToc -> { e.clearFocus(); toc.menu(prev, prev.entries.lastIndex) }
             is ETable -> {
                 val lastCellPara = prev.rows.lastOrNull()?.cells?.lastOrNull()?.paras?.lastOrNull()
@@ -2997,6 +3137,20 @@ class DocEditorActivity : AppCompatActivity() {
         }
         refreshLists()
     }
+
+    /** Blok [b] dihapus oleh [me]: tambahan miliknya sendiri hilang (null), selain itu hanya ditandai. */
+    private fun strike(b: EBlock, me: Rev): EBlock? = when (b) {
+        is EImage -> if (me.by(b.ins)) null else if (b.del != null) b else b.tracked(b.ins, me)
+        is EBreak -> if (me.by(b.ins)) null else if (b.del != null) b else EBreak(b.ins, me)
+        else -> null
+    }
+    /** Hapus gambar atau pemisah halaman [b]; selama perubahan dilacak bisa jadi hanya ditandai. */
+    private fun drop(b: EBlock, owner: Owner, what: String) {
+        val n = if (revs.on) strike(b, revs.me()) else null; if (n === b) return
+        command { if (n == null) removeBlock(b, owner) else settling { val i = owner.list.indexOf(b); if (i >= 0) owner.list[i] = n; Revs.Done(emptySet(), emptySet()) } }
+        if (n == null) removedToast(what) else struckToast(what)
+    }
+    private fun struckToast(what: String) = toast("$what ditandai dihapus, dan hilang setelah penghapusannya diterima.")
 
     /** Sebut APA yang baru dihapus dan cara mengembalikannya. */
     private fun removedToast(what: String) = toast("$what dihapus. Ketuk panah Urungkan di atas untuk mengembalikan.")
@@ -3031,7 +3185,8 @@ class DocEditorActivity : AppCompatActivity() {
         val root = Owner(doc.body, pageBox, null, null, null)
         var at = idx + 1
         if (blocks.firstOrNull() is EImage) while (at < doc.body.size && doc.body[at] is EImage) at++
-        for (b in blocks) {
+        for (b0 in blocks) {
+            val b = if (!revs.on) b0 else revs.me().let { me -> if (b0 is EImage) b0.tracked(me) else if (b0 is EBreak) EBreak(me) else { if (b0 is EPara) { b0.fmts = Array(b0.fmts.size) { k -> b0.fmts[k].copy(ins = me) }; b0.markIns = me }; b0 } }
             doc.body.add(at, b)
             pageBox.addView(blockView(b, root), at)
             at++
@@ -3173,6 +3328,9 @@ class DocEditorActivity : AppCompatActivity() {
             toast("Tabel ini memiliki sel gabungan; ubah jumlah kolom/baris di Word desktop."); return
         }
         if (op == "rowDel" && !t.simple && t.rows.size > 1) { toast("Tabel ini memiliki sel gabungan; baris tidak bisa dihapus di sini."); return }
+        // selama dilacak, yang bukan tambahan sendiri hanya dicoret
+        val mine = { r: ERow -> revs.me().by(r.ins) }
+        val struck = revs.on && when (op) { "rowDel" -> !mine(row); "colDel" -> t.rows.any { !mine(it) && !revs.me().by(it.cells.getOrNull(ci)?.ins) }; "delete" -> t.rows.any { !mine(it) }; else -> false }
         command {
             syncAll()
             val oldParas = parasOf(t)
@@ -3183,11 +3341,12 @@ class DocEditorActivity : AppCompatActivity() {
                         val tp = c.paras.firstOrNull()
                         ECell(-1, arrayListOf(EPara.blank(tp?.let { if (it.origin >= 0) it.origin else it.tpl } ?: -1, tp?.pf ?: ParaFmt(),
                             tp?.fmts?.firstOrNull() ?: CharFmt.EMPTY)), c.span, false, if (ri == 0 && t.rows.size > 1) t.rows[1].cells.getOrNull(row.cells.indexOf(c))?.fill else c.fill,
-                            if (c.origin >= 0) c.origin else c.tplCell, vAlign = c.vAlign, lines = c.lines)
+                            if (c.origin >= 0) c.origin else c.tplCell, vAlign = c.vAlign, lines = c.lines).also { x -> if (!revs.on) { x.ins = c.ins; x.del = c.del } }
                     }, if (row.origin >= 0) row.origin else row.tplRow, row.minH)
+                    if (revs.on) nr.ins = revs.me()
                     t.rows.add(ri + 1, nr)
                 }
-                "rowDel" -> if (t.rows.size > 1) t.rows.removeAt(ri) else doc.body.remove(t)
+                "rowDel" -> if (struck) row.del = row.del ?: revs.me() else if (t.rows.size > 1) t.rows.removeAt(ri) else doc.body.remove(t)
                 "colAdd" -> {
                     val w = t.grid[ci]
                     t.grid[ci] = w - w / 2; t.grid.add(ci + 1, w / 2)
@@ -3195,11 +3354,12 @@ class DocEditorActivity : AppCompatActivity() {
                         val src = rw.cells.getOrNull(ci) ?: continue
                         val tp = src.paras.firstOrNull()
                         rw.cells.add(ci + 1, ECell(-1, arrayListOf(EPara.blank(tp?.let { if (it.origin >= 0) it.origin else it.tpl } ?: -1, tp?.pf ?: ParaFmt(),
-                            tp?.fmts?.firstOrNull() ?: CharFmt.EMPTY)), 1, false, src.fill, if (src.origin >= 0) src.origin else src.tplCell, vAlign = src.vAlign, lines = src.lines))
+                            tp?.fmts?.firstOrNull() ?: CharFmt.EMPTY)), 1, false, src.fill, if (src.origin >= 0) src.origin else src.tplCell, vAlign = src.vAlign, lines = src.lines).also { x -> if (revs.on && !revs.me().by(rw.ins)) x.ins = revs.me() })
                     }
                 }
                 "colDel" -> {
-                    if (t.grid.size <= 1) doc.body.remove(t)
+                    if (struck) t.rows.forEach { rw -> rw.cells.getOrNull(ci)?.let { if (it.del == null) { it.del = revs.me(); it.ins = null } } }
+                    else if (t.grid.size <= 1) doc.body.remove(t)
                     else {
                         val w = t.grid.removeAt(ci)
                         val nb = if (ci < t.grid.size) ci else ci - 1
@@ -3207,8 +3367,9 @@ class DocEditorActivity : AppCompatActivity() {
                         for (rw in t.rows) if (ci < rw.cells.size) rw.cells.removeAt(ci)
                     }
                 }
-                "delete" -> doc.body.remove(t)
+                "delete" -> if (struck) t.rows.removeAll { r -> val mine = revs.me().by(r.ins); if (!mine && r.del == null) r.del = revs.me(); mine } else doc.body.remove(t)
             }
+            if (t.rows.isEmpty()) doc.body.remove(t)
             // hanya tabel ini yang dibangun ulang (dulu seluruh dokumen — lama pada dokumen besar)
             if (doc.body.indexOf(t) == tIdx && tIdx >= 0) rerenderBlock(t, oldParas)
             else if (tIdx >= 0 && tIdx < pageBox.childCount && doc.body.indexOf(t) < 0) {
@@ -3223,7 +3384,8 @@ class DocEditorActivity : AppCompatActivity() {
             if (op == "rowAdd") t.rows.getOrNull(ri + 1)?.cells?.getOrNull(ci)?.paras?.firstOrNull()?.let { p -> rows[p]?.editor?.let { focusEditor(it, 0) } }
             else if (op != "delete" && doc.body.contains(t)) t.rows.getOrNull(min(ri, t.rows.size - 1))?.cells?.getOrNull(min(ci, (t.rows.getOrNull(min(ri, t.rows.size - 1))?.cells?.size ?: 1) - 1))?.paras?.firstOrNull()?.let { p -> rows[p]?.editor?.let { focusEditor(it, 0) } }
         }
-        when (op) { "rowDel" -> removedToast("Baris"); "colDel" -> removedToast("Kolom"); "delete" -> removedToast("Tabel") }
+        val what = when (op) { "rowDel" -> "Baris"; "colDel" -> "Kolom"; "delete" -> "Tabel"; else -> return }
+        if (struck) struckToast(what) else removedToast(what)
     }
 
     // ------------------------------- gambar & tanda tangan -------------------------------
@@ -3391,8 +3553,7 @@ class DocEditorActivity : AppCompatActivity() {
         for (step in 0..ps.size) {
             val p = ps[(startIdx + step) % ps.size]
             val ed = rows[p]!!.editor
-            val t = ed.text?.toString().orEmpty()
-            val r = MarkRules.find(t, q, if (step == 0) from else 0, matchCase)
+            val r = MarkRules.find(ed.findable(), q, if (step == 0) from else 0, matchCase)
             if (r != null) {
                 ed.requestFocus()
                 ed.setSelection(r.first, r.last + 1)
@@ -3411,9 +3572,9 @@ class DocEditorActivity : AppCompatActivity() {
         val e = cur()
         if (e != null && q.isNotEmpty()) {
             val s = e.selectionStart; val en = e.selectionEnd
-            val sel = DocMarksUi.plain(e.text?.substring(max(0, s), max(0, en)).orEmpty())
+            val sel = DocMarksUi.plain(e.liveText(max(0, s), max(0, en)))
             if (sel.equals(q, ignoreCase = !matchCase) && en > s) {
-                command { swapText(e.text ?: return@command, s, en, r); e.setSelection(s + r.length) }
+                command { val n = e.length(); swapText(e.text ?: return@command, s, en, r); e.setSelection((en + e.length() - n).coerceIn(0, e.length())) }
             }
         }
         findNext(q, matchCase)
@@ -3426,10 +3587,10 @@ class DocEditorActivity : AppCompatActivity() {
         command {
             for (ed in allEditors()) {
                 val t = ed.text ?: continue
-                var m = MarkRules.find(t.toString(), q, t.length, matchCase, last = true)
+                var m = MarkRules.find(ed.findable(), q, t.length, matchCase, last = true)
                 while (m != null) {
                     swapText(t, m.first, m.last + 1, r); n++
-                    m = if (m.first == 0) null else MarkRules.find(t.toString(), q, m.first - 1, matchCase, last = true)
+                    m = if (m.first == 0) null else MarkRules.find(ed.findable(), q, m.first - 1, matchCase, last = true)
                 }
             }
         }
@@ -3445,11 +3606,11 @@ class DocEditorActivity : AppCompatActivity() {
     private fun showWordCount() {
         syncAll()
         val all = doc.allParas()
-        val text = DocMarksUi.plain(all.joinToString("\n") { it.text })
+        val text = DocMarksUi.plain(all.joinToString("\n") { it.live })
         val words = countWords(text)
         val chars = text.count { it != '\n' }
         val charsNoSpace = text.count { !it.isWhitespace() }
-        val paras = all.count { it.text.isNotBlank() }
+        val paras = all.count { it.live.isNotBlank() }
         val pages = max(1, (words / 300.0).let { kotlin.math.ceil(it).toInt() })
         val inNotes = doc.notes.let { m -> all.flatMap { it.anno().notes }.distinct().sumOf { r -> countWords(m[r]?.text.orEmpty()) } }
         AlertDialog.Builder(this).setTitle("Jumlah Kata")
@@ -3459,7 +3620,7 @@ class DocEditorActivity : AppCompatActivity() {
 
     private fun plainText(): String {
         syncAll()
-        return DocMarksUi.plain(doc.allParas().joinToString("\n") { it.text }).trim()
+        return DocMarksUi.plain(doc.allParas().filterNot { it.erased }.joinToString("\n") { it.live }).trim()
     }
 
     private fun readAloud() = VoiceReaderManager.showVoiceReaderDialog(this, docName, plainText())

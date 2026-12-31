@@ -308,7 +308,7 @@ internal class SheetRuleUi(private val act: AppCompatActivity, private val host:
     private fun LinearLayout.label(t: String, top: Int) = side(act.tv(t, 13f, C.MUTED, true).apply { markHeading() }, top)
 
     @Suppress("FunctionName")
-    private fun Chips(labels: List<String>, on: Int, flow: Boolean = false, pick: (Int) -> Unit) = ChipRow(act, labels, on, flow, { hideKeys() }, pick)
+    private fun Chips(labels: List<String>, on: Int, flow: Boolean = false, pick: (Int) -> Unit) = ChipRow(act, labels, on, flow, { hideKeys() }, pick = pick)
     private fun hints(l: List<Pair<String, () -> Unit>>) = act.hintRow(l)
     private fun warning() = act.tv("", 13f, C.ERROR).apply { visibility = View.GONE; accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
     private fun TextView.say(w: String?) { if (w != null && text.toString() != w) text = w; showIf(w != null) }

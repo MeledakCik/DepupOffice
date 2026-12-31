@@ -227,7 +227,7 @@ internal class ChartUi(private val act: AppCompatActivity, private val host: Hos
     private fun LinearLayout.side(v: View, top: Int = 0) = addView(v, LinearLayout.LayoutParams(-1, -2).apply { setMargins(act.dp(16), act.dp(top), act.dp(16), 0) })
     private fun LinearLayout.wide(v: View, top: Int = 0) = addView(v, LinearLayout.LayoutParams(-1, -2).apply { topMargin = act.dp(top) })
     private fun LinearLayout.label(t: String, top: Int = if (childCount == 0) 2 else 18) = side(act.tv(t, 13f, C.MUTED, true).apply { markHeading() }, top)
-    private fun chips(l: List<String>, on: Int, flow: Boolean = false, pick: (Int) -> Unit) = ChipRow(act, l, on, flow, { pages.hideKeys() }, pick)
+    private fun chips(l: List<String>, on: Int, flow: Boolean = false, pick: (Int) -> Unit) = ChipRow(act, l, on, flow, { pages.hideKeys() }, pick = pick)
     private fun hint(t: String) = act.tv(t, 12.5f, C.MUTED)
     private var quiet = false
     private fun box(hint: String, start: String, type: Int, say: String, then: (String) -> Unit): EditText = act.field(hint).apply {

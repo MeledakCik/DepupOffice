@@ -102,7 +102,7 @@ internal fun Context.rolling(l: List<View>, gap: Int = 8): HorizontalScrollView 
 internal fun center(r: HorizontalScrollView, v: View, smooth: Boolean) { val x = (v.left - (r.width - v.width) / 2).coerceAtLeast(0); if (smooth && Motion.on()) r.smoothScrollTo(x, 0) else r.scrollTo(x, 0) }
 
 /** Pilihan berupa kapsul; yang terpilih berwarna. [flow] = membungkus ke baris berikutnya, selain itu sebaris yang digulir. */
-internal class ChipRow(private val ctx: Context, private val labels: List<String>, private var on: Int, flow: Boolean = false, private val before: () -> Unit = {}, private val pick: (Int) -> Unit) {
+internal class ChipRow(private val ctx: Context, private val labels: List<String>, private var on: Int, flow: Boolean = false, private val before: () -> Unit = {}, private val tint: Int = C.TEAL, private val onTint: Int = C.ON_TEAL, private val pick: (Int) -> Unit) {
     private val chips = labels.mapIndexed { i, w ->
         ctx.tv(w, 13.5f, C.TEXT, true).apply { gravity = Gravity.CENTER; minHeight = ctx.dp(40); setPadding(ctx.dp(14), 0, ctx.dp(14), 0); isClickable = true; isFocusable = true; maxLines = 1; setOnClickListener { haptic(this); before(); set(i); pick(i) }; springPress(0.94f) }
     }
@@ -116,7 +116,7 @@ internal class ChipRow(private val ctx: Context, private val labels: List<String
         if (yes) { t.visibility = View.VISIBLE; if (live) { t.alpha = 0f; t.scaleX = 0.9f; t.scaleY = 0.9f; t.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(Motion.FAST).start() } else { t.alpha = 1f; t.scaleX = 1f; t.scaleY = 1f } }
         else if (live) t.animate().alpha(0f).scaleX(0.9f).scaleY(0.9f).setDuration(Motion.FAST).withEndAction { if (!t.isEnabled) t.visibility = View.GONE }.start() else t.visibility = View.GONE
     }
-    private fun paint() { chips.forEachIndexed { i, t -> val x = i == on; t.fillTo(if (x) C.TEAL else C.SURFACE, 100); t.setTextColor(if (x) C.ON_TEAL else C.TEXT); t.isSelected = x; t.contentDescription = labels[i] + if (x) ", dipilih" else "" } }
+    private fun paint() { chips.forEachIndexed { i, t -> val x = i == on; t.fillTo(if (x) tint else C.SURFACE, 100); t.setTextColor(if (x) onTint else C.TEXT); t.isSelected = x; t.contentDescription = labels[i] + if (x) ", dipilih" else "" } }
 }
 
 /** Saran yang langsung mengisi kotak di atasnya. */

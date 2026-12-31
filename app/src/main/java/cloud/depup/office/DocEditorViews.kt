@@ -58,7 +58,7 @@ class FmtSpan(val fmt: CharFmt, private val host: ParaEdit) : MetricAffectingSpa
         val b = host.base
         if (b !== cBase || host.ptPx != cPt) {
             cBase = b; cPt = host.ptPx
-            val e = b.over(fmt)
+            val e = b.over(fmt.was?.takeIf { host.host.revs.view == RevView.ORIGINAL }?.old ?: fmt)
             cEff = e
             var size = cPt * (e.sz ?: 22) / 2f
             if (e.va == 1 || e.va == 2) size *= 0.68f
@@ -79,6 +79,10 @@ class FmtSpan(val fmt: CharFmt, private val host: ParaEdit) : MetricAffectingSpa
         tp.bgColor = if (bg == null || bg == CharFmt.NONE) 0 else bg
         tp.isUnderlineText = e.u == true
         tp.isStrikeThruText = e.s == true
+        // tambahan bergaris bawah, yang dihapus dicoret, keduanya berwarna penulisnya
+        val r = fmt.del ?: fmt.ins ?: return
+        val revs = host.host.revs
+        if (revs.view == RevView.ALL) { tp.color = revs.ink(r); if (fmt.ins != null) tp.isUnderlineText = true; if (fmt.del != null) tp.isStrikeThruText = true }
     }
 
     private fun metrics(tp: TextPaint) {
@@ -87,6 +91,32 @@ class FmtSpan(val fmt: CharFmt, private val host: ParaEdit) : MetricAffectingSpa
         tp.typeface = cTf
         if (e.va == 1) tp.baselineShift += (tp.ascent() / 2).toInt()
         if (e.va == 2) tp.baselineShift -= (tp.ascent() / 2).toInt()
+    }
+}
+
+/** Teks yang tidak tampil di tampilan sekarang: yang dihapus di "Hasil akhir", yang ditambahkan di "Naskah asli". */
+class HideSpan : android.text.style.ReplacementSpan() {
+    override fun getSize(paint: Paint, text: CharSequence?, start: Int, end: Int, fm: Paint.FontMetricsInt?): Int { if (fm != null) paint.getFontMetricsInt(fm); return 0 }
+    override fun draw(canvas: Canvas, text: CharSequence?, start: Int, end: Int, x: Float, top: Int, y: Int, bottom: Int, paint: Paint) {}
+}
+
+/** Satu baris tabel. Yang ditambahkan atau dihapus secara terlacak berwarna tipis; yang dihapus juga bergaris coret. */
+class MarkedRow(ctx: Context) : android.widget.LinearLayout(ctx) {
+    /** [v]: selnya; null = seluruh baris. */
+    private class Mark(val v: View?, val ink: Int, val cut: Boolean)
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG); private val marks = ArrayList<Mark>(0)
+    init { orientation = HORIZONTAL }
+    fun mark(ink: Int, cut: Boolean, cell: View? = null) { marks.add(Mark(cell, ink, cut)); invalidate() }
+    override fun dispatchDraw(c: Canvas) {
+        super.dispatchDraw(c)
+        for (m in marks) wash(c, p, m.v?.left?.toFloat() ?: 0f, m.v?.top?.toFloat() ?: 0f, m.v?.right?.toFloat() ?: width.toFloat(), m.v?.bottom?.toFloat() ?: height.toFloat(), m.ink, m.cut, resources.displayMetrics.density)
+    }
+    companion object {
+        /** Warna tipis penulisnya di atas satu bidang; yang dihapus diberi satu garis lurus. */
+        fun wash(c: Canvas, p: Paint, l: Float, t: Float, r: Float, b: Float, ink: Int, cut: Boolean, den: Float) {
+            p.color = (0x1C shl 24) or (ink and 0xFFFFFF); c.drawRect(l, t, r, b, p); if (!cut) return
+            p.color = ink; p.strokeWidth = 1.2f * den; val y = (t + b) / 2f; c.drawLine(l + 3 * den, y, r - 3 * den, y, p)
+        }
     }
 }
 
@@ -215,6 +245,7 @@ class ParaEdit(ctx: Context, val host: DocEditorActivity) : androidx.appcompat.w
         if (spanFrom >= 0) drawSpan(canvas)        // bagian dari seleksi lintas paragraf
         super.onDraw(canvas)
         if (host.showMarks) drawMarks(canvas)
+        if (::para.isInitialized && (para.markIns != null || para.markDel != null)) drawEnd(canvas)
         drawCaret(canvas)
         EdPerf.paraDrawNs += System.nanoTime() - t; EdPerf.paraDraws++
     }
@@ -281,9 +312,17 @@ class ParaEdit(ctx: Context, val host: DocEditorActivity) : androidx.appcompat.w
         }
         val last = l.lineCount - 1
         // baris penuh: ¶ digeser masuk supaya tidak terpotong tepi kolom
-        if (last >= 0) put("¶", minOf(l.getPrimaryHorizontal(s.length), width - ox - marks.measureText("¶")).coerceAtLeast(0f), last)
+        if (last >= 0 && (!::para.isInitialized || para.markIns == null && para.markDel == null || host.revs.view != RevView.ALL)) put("¶", minOf(l.getPrimaryHorizontal(s.length), width - ox - marks.measureText("¶")).coerceAtLeast(0f), last)
     }
     private val marks by lazy { Paint(Paint.ANTI_ALIAS_FLAG) }
+
+    /** Akhir paragraf yang ditambahkan atau dihapus: ¶ bergaris bawah atau dicoret, berwarna penulisnya. */
+    private fun drawEnd(c: Canvas) {
+        val r = para.markDel ?: para.markIns ?: return; val l = layout ?: return; if (host.revs.view != RevView.ALL) return
+        val p = marks; p.textSize = paint.textSize * 0.9f; p.color = host.revs.ink(r); val ox = compoundPaddingLeft.toFloat(); val w = p.measureText("¶"); val ln = l.lineCount - 1; if (ln < 0) return
+        val x = ox + minOf(l.getPrimaryHorizontal(length()) + p.textSize * 0.12f, width - ox - w).coerceAtLeast(0f); val y = l.getLineBaseline(ln) + extendedPaddingTop.toFloat()
+        c.drawText("¶", x, y, p); p.strokeWidth = (p.textSize / 14f).coerceAtLeast(1f); val at = if (para.markDel != null) y - p.textSize * 0.32f else y + p.textSize * 0.14f; c.drawLine(x - w * 0.12f, at, x + w * 1.12f, at, p)
+    }
 
     // =========================================================================================
     // Kursor sendiri: garis aksen 2dp yang berkedip MEMUDAR (bukan hilang-muncul) dan MELUNCUR ke posisi baru saat
@@ -630,7 +669,7 @@ class ParaEdit(ctx: Context, val host: DocEditorActivity) : androidx.appcompat.w
                     // ketukan tunggal: pegangan kursor kaca muncul; mengetuk kursor yang sama = menu Tempel
                     SelectionKit.showCaret(this)
                     // di atas tautan / teks berkomentar: menunya langsung tampil
-                    tapped = if (f?.link != null || f?.cm != null) hit else -1
+                    tapped = if (f?.link != null || f?.cm != null || f?.tracked == true && host.revs.view == RevView.ALL) hit else -1
                     if (tapped >= 0 || focusedAtDown && selAtDown == selectionStart) showSelectionMenu()
                 }
             }
@@ -641,6 +680,7 @@ class ParaEdit(ctx: Context, val host: DocEditorActivity) : androidx.appcompat.w
 
     /** Huruf bertautan/berkomentar yang terakhir diketuk (menu kaca menampilkan tindakannya); -1 = bukan. */
     private var tapped = -1
+    private var hopFrom = 0
 
     /** Huruf tepat di bawah titik [x],[y]; nomor catatan (kecil) menerima ketukan sedikit di luar hurufnya. -1 = bukan teks. */
     private fun charAt(x: Float, y: Float): Int {
@@ -892,17 +932,24 @@ class ParaEdit(ctx: Context, val host: DocEditorActivity) : androidx.appcompat.w
     private var insCount = 0
     /** Paragraf ini memuat tautan, komentar, atau nomor catatan; jumlah nomor catatannya. */
     internal var marked = false; private set
+    /** Paragraf ini memuat huruf yang ditambahkan, dihapus, atau diganti formatnya secara terlacak. */
+    internal var revised = false; private set
     private var noteCount = 0
     /** Teks & format yang sedang digantikan (hanya bila [marked]). */
     private var cutText = ""
     private var cutFmts: Array<CharFmt>? = null
+    /** Kursor tepat sebelum isi berubah (-1 = seleksi): membedakan hapus mundur dari hapus maju. */
+    private var caretWas = -1
+    /** Paragraf ini memuat teks yang sedang disembunyikan ([HideSpan]). */
+    private var hides = false
     private var firstLineSpan: LeadingMarginSpan.Standard? = null
 
     private val watcher = object : TextWatcher {
         override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {
             if (suppress || !::para.isInitialized) return
             host.beforeEdit(this@ParaEdit)
-            cutFmts = if (marked && s != null) readFmts().copyOfRange(start, start + count) else null
+            caretWas = if (selectionStart == selectionEnd) selectionStart else -1
+            cutFmts = if ((marked || host.revs.on) && s != null) readFmts().copyOfRange(start, start + count) else null
             cutText = if (cutFmts != null) s!!.subSequence(start, start + count).toString() else ""
         }
 
@@ -915,7 +962,10 @@ class ParaEdit(ctx: Context, val host: DocEditorActivity) : androidx.appcompat.w
             if (suppress || !::para.isInitialized) return
             val was = marked       // dibaca sebelum dirapikan: teks berkomentar yang habis dihapus membuatnya tidak bertanda lagi
             val pd = host.pending?.takeIf { it.editor === this@ParaEdit && insCount > 0 }
-            if (pd != null || marked && insCount > 0) {
+            val track = host.revs.on && cutFmts != null
+            // teks yang dihapus orang lain tetapi sedang disembunyikan tidak boleh ikut hilang diam-diam
+            if (track || hides && cutFmts?.any { it.del != null } == true) retrack(e, if (track) host.revs.me() else null)
+            else if (pd != null || marked && insCount > 0) {
                 val f = readFmts()
                 val n = minOf(insCount, f.size - insStart)
                 if (pd != null) { for (k in insStart until insStart + n) f[k] = pd.fmt; host.pending = null }
@@ -936,6 +986,22 @@ class ParaEdit(ctx: Context, val host: DocEditorActivity) : androidx.appcompat.w
             if (stage == null && (was || marked || insCount > 0 && insCount == e.length && host.marks.any)) host.marks.refreshSoon()
             host.afterEdit(this@ParaEdit)
         }
+    }
+
+    /** Ubahan barusan dicatat sebagai perubahan terlacak milik [me]; null = hanya menjaga coretan yang sudah ada. */
+    private fun retrack(e: Editable, me: Rev?) {
+        val pd = host.pending?.takeIf { it.editor === this && insCount > 0 }; val cut = cutFmts ?: return
+        val f = readFmts(); val n = minOf(insCount, f.size - insStart)
+        if (pd != null) { for (k in insStart until insStart + n) f[k] = pd.fmt; host.pending = null }
+        MarkRules.mend(e, f, insStart, n, cutText, cut, host.marks.linkLook, pd?.fmt, host.marks.edge(this, false), host.marks.edge(this, true))
+        val back = caretWas > insStart; val x = RevRules.edit(e, f, insStart, n, cutText, cut, me, back)
+        val was = suppress; suppress = true
+        if (x.text.isNotEmpty()) e.insert(x.at, x.text)
+        setFmts(x.all); if (x.caret >= 0) setSelection(x.caret.coerceAtMost(e.length))
+        suppress = was
+        // yang terhapus barusan memang sudah dicoret dan tidak tampak: tombol hapusnya diteruskan ke huruf yang tampak
+        if (hides && back && x.count == 0 && x.text.isNotEmpty() && cut.all { it.del != null }) { var j = x.at; while (j > 0 && x.all[j - 1].del != null) j--; if (j > 0) { val to = j; post { text?.let { t -> if (to in 1..t.length) { setSelection(to); t.delete(if (to > 1 && t[to - 1].isLowSurrogate()) to - 2 else to - 1, to) } } } } else setSelection(0) }
+        insStart = x.from; insCount = x.count
     }
 
     init {
@@ -968,7 +1034,8 @@ class ParaEdit(ctx: Context, val host: DocEditorActivity) : androidx.appcompat.w
         setPadding(0, 0, 0, 0)
         highlightColor = 0x553B5BFF
         // huruf pengganti nomor catatan hanya boleh masuk lewat aplikasi: dari tempelan/keyboard ia tidak menunjuk apa pun
-        filters = arrayOf(android.text.InputFilter { src, a, b, _, _, _ ->
+        filters = arrayOf(android.text.InputFilter { src, a, b, d, s, z ->
+            if (!binding && !suppress && host.revs.locked) { host.revs.refuse(); return@InputFilter d.subSequence(s, z) }
             if (binding || suppress || (a until b).none { src[it] == NOTE_CHAR }) null
             else SpannableStringBuilder(src, a, b).also { sb -> for (k in sb.length - 1 downTo 0) if (sb[k] == NOTE_CHAR) sb.delete(k, k + 1) }
         })
@@ -1007,6 +1074,14 @@ class ParaEdit(ctx: Context, val host: DocEditorActivity) : androidx.appcompat.w
         return out
     }
 
+    /** Teks [from]..<[to] tanpa yang sudah dihapus secara terlacak. */
+    fun liveText(from: Int = 0, to: Int = length()): String {
+        val t = text ?: return ""; val z = to.coerceIn(0, t.length); val a = from.coerceIn(0, z); if (!revised) return t.substring(a, z)
+        val f = readFmts(); return buildString { for (k in a until z) if (f[k].del == null) append(t[k]) }
+    }
+    /** Teks untuk pencarian: huruf yang sudah dihapus diganti [NOTE_CHAR], yang dilewati [MarkRules.find]. */
+    fun findable(): String { val t = text?.toString().orEmpty(); if (!revised) return t; val f = readFmts(); return String(CharArray(t.length) { if (f[it].del != null) NOTE_CHAR else t[it] }) }
+
     /** Ganti semua span format dengan segmen-segmen dari [f]. */
     fun setFmts(f: Array<CharFmt>, keepEmpty: CharFmt? = null) {
         val e = text ?: return
@@ -1015,16 +1090,20 @@ class ParaEdit(ctx: Context, val host: DocEditorActivity) : androidx.appcompat.w
         if (!binding) { dirty = true; version++ }
         e.getSpans(0, e.length, FmtSpan::class.java).forEach { e.removeSpan(it) }
         if (noteCount > 0) e.getSpans(0, e.length, NoteSpan::class.java).forEach { e.removeSpan(it) }
+        if (hides) { e.getSpans(0, e.length, HideSpan::class.java).forEach { e.removeSpan(it) }; hides = false }
         if (stage != null) e.getSpans(0, e.length, android.text.style.ReplacementSpan::class.java).forEach { e.removeSpan(it) }
         var k = 0; var notes = 0; var flds = 0
-        marked = false; hasCm = false
+        marked = false; hasCm = false; revised = false
         val n = minOf(f.size, e.length)
         while (k < n) {
             val g = f[k]
             var j = k + 1
             while (j < n && f[j] == g) j++
-            if (g.link != null || g.cm != null || g.note != null || g.fld != null) { marked = true; if (g.cm != null) hasCm = true }
-            if (g.note != null) {
+            if (g.link != null || g.cm != null || g.note != null || g.fld != null || g.tracked) { marked = true; if (g.cm != null) hasCm = true; if (g.tracked) revised = true }
+            if (g.tracked && host.revs.hides(g)) {
+                hides = true; if (g.note != null) notes++
+                e.setSpan(FmtSpan(g, this), k, j, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE); e.setSpan(HideSpan(), k, j, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            } else if (g.note != null) {
                 notes++
                 e.setSpan(FmtSpan(g, this), k, k + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 e.setSpan(NoteSpan(g.note, this).also { it.contentDescription = host.marks.spoken(g.note) }, k, k + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
@@ -1124,6 +1203,11 @@ class ParaEdit(ctx: Context, val host: DocEditorActivity) : androidx.appcompat.w
         } else { lastSelA = selStart; lastSelB = selEnd }
         SelectionKit.refresh()       // pegangan mengikuti (seleksi lepas → pegangan seleksi tidak digambar)
         wakeCaret()
+        // kursor tidak pernah berhenti di tengah teks yang disembunyikan
+        if (hides && !suppress && !binding && selStart == selEnd) text?.let { t ->
+            t.getSpans(selStart, selStart, HideSpan::class.java).firstOrNull { t.getSpanStart(it) < selStart && t.getSpanEnd(it) > selStart }?.let { h -> val to = if (selStart > hopFrom) t.getSpanEnd(h) else t.getSpanStart(h); hopFrom = to; setSelection(to); return }
+        }
+        hopFrom = selStart
         if (::para.isInitialized && !suppress) {
             // hanya kursor yang sedang dipakai: paragraf yang baru DIBUAT saat dokumen dimuat bertahap juga lewat sini,
             // dan dulu dianggap "kursor pindah" sehingga halaman terus ditarik balik ke kursor
@@ -1162,6 +1246,13 @@ class ParaEdit(ctx: Context, val host: DocEditorActivity) : androidx.appcompat.w
             android.R.id.paste, android.R.id.pasteAsPlainText -> { host.spanPaste(); return true }
         }
         if (id == android.R.id.selectAll && host.selectAllFrom(this)) return true
+        // teks yang sudah dihapus tidak ikut tersalin
+        if (revised && (id == android.R.id.copy || id == android.R.id.cut)) {
+            val a = minOf(selectionStart, selectionEnd).coerceAtLeast(0); val b = maxOf(selectionStart, selectionEnd).coerceAtLeast(a); val t = DocMarksUi.plain(liveText(a, b))
+            if (t.isNotEmpty()) (context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("DepUp", t))
+            if (id == android.R.id.cut) text?.delete(a, b) else setSelection(b)
+            return true
+        }
         // nomor catatan tidak ikut tersalin sebagai huruf pengganti
         if ((noteCount > 0 || fldCount > 0) && (id == android.R.id.copy || id == android.R.id.cut)) {
             val a = minOf(selectionStart, selectionEnd); val b = maxOf(selectionStart, selectionEnd)
@@ -1523,7 +1614,10 @@ class PagedBox(ctx: Context) : android.widget.LinearLayout(ctx), VirtHost {
     var clear = false
     var spacing = SpaceRule()
     /** Letak keterangan "Pemisah Halaman" (tengahnya, px): di lembar yang ditinggalkan, supaya tidak memakan tempat di lembar barunya. */
-    private val cuts = ArrayList<Int>()
+    private class Cut(val y: Int, val by: View?)
+    private val cuts = ArrayList<Cut>()
+    /** Ganti halaman milik baris ini terlacak: warna penulisnya, dan apakah ia dihapus. */
+    val breakTone: MutableMap<View, Pair<Int, Boolean>> = java.util.WeakHashMap()
     fun seen(t: Float, b: Float) = cull.near(t, b)
     /** Lembar tempat tepi atas blok ke-[i] berada. */
     fun pageOf(i: Int): Int = if (i !in 0 until childCount) 0 else (tops.getOrElse(i) { 0 } / (pageH() + gap)).coerceIn(0, pages - 1)
@@ -1560,6 +1654,23 @@ class PagedBox(ctx: Context) : android.widget.LinearLayout(ctx), VirtHost {
     private val den = ctx.resources.displayMetrics.density
     private val ruleH = (9 * den).toInt()
     private val footPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    /** Blok yang memuat perubahan terlacak: bergaris tegak di margin kirinya. */
+    private val bars = java.util.IdentityHashMap<View, Long>()
+    private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    fun setBars(now: Collection<View>) {
+        val set = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<View, Boolean>()).also { it.addAll(now) }; if (set.size == bars.size && bars.keys.all { it in set }) return
+        val t = if (Motion.on() && isAttachedToWindow) android.os.SystemClock.uptimeMillis() else 0L; bars.keys.retainAll(set); for (v in set) if (v !in bars.keys) bars[v] = t; invalidate()
+    }
+    private fun drawBars(c: Canvas) {
+        val now = android.os.SystemClock.uptimeMillis(); val x = (paddingLeft - 9 * den).coerceAtLeast(3 * den); var more = false; barPaint.strokeWidth = 2 * den; barPaint.strokeCap = Paint.Cap.ROUND; barPaint.color = C.ERROR
+        for ((v, t0) in bars) {
+            if (v.parent !== this || v.visibility == GONE || !cull.near(v.top.toFloat(), v.bottom.toFloat())) continue
+            val f = ((now - t0) / 260f).coerceIn(0f, 1f); if (f < 1f) more = true; val e = Motion.STANDARD.getInterpolation(f); val m = (v.top + v.bottom) / 2f; val h = ((v.bottom - v.top) / 2f - 3 * den).coerceAtLeast(2 * den) * e
+            barPaint.alpha = (190 * e).toInt(); c.drawLine(x, m - h, x, m + h, barPaint)
+        }
+        if (more) postInvalidateOnAnimation()
+    }
 
     /** Percakapan komentar di margin: [y] = tengah baris yang dikomentari (dihitung [place]). */
     class Bubble(val root: Int, val tone: Int, val label: String, val done: Boolean) { var y = 0f; var s = 1f; var on = 0f; var seen = false }
@@ -1703,6 +1814,7 @@ class PagedBox(ctx: Context) : android.widget.LinearLayout(ctx), VirtHost {
         val t = System.nanoTime()
         cull.begin()
         super.dispatchDraw(canvas)
+        if (bars.isNotEmpty()) drawBars(canvas)
         if (bubbles.isNotEmpty()) {
             if (!placed) placeBubbles()
             for (b in bubbles) if (b.seen && cull.near(b.y - 40 * den, b.y + 40 * den)) drawBubble(canvas, b)
@@ -1719,11 +1831,11 @@ class PagedBox(ctx: Context) : android.widget.LinearLayout(ctx), VirtHost {
     fun pageH(w: Int = width): Int = Math.round(w * ratio)
 
     private val cutPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 10 * ctx.resources.displayMetrics.scaledDensity; textAlign = Paint.Align.CENTER; typeface = try { Fonts.body(ctx) } catch (_: Throwable) { Typeface.DEFAULT } }
-    private fun drawCut(c: Canvas, y: Float) {
+    private fun drawCut(c: Canvas, y: Float, tone: Pair<Int, Boolean>?) {
         val l = paddingLeft.toFloat(); val r = (width - paddingRight).toFloat(); val m = (l + r) / 2; val s = "Pemisah Halaman"; val half = cutPaint.measureText(s) / 2 + 8 * den; val t = maxOf(1f, den / 2)
-        cutPaint.color = 0xFFC9CDD3.toInt()
+        cutPaint.color = tone?.first ?: 0xFFC9CDD3.toInt()
         if (m - half > l) { c.drawRect(l, y - t / 2, m - half, y + t / 2, cutPaint); c.drawRect(m + half, y - t / 2, r, y + t / 2, cutPaint) }
-        cutPaint.color = 0xFF80868B.toInt(); c.drawText(s, m, y - (cutPaint.ascent() + cutPaint.descent()) / 2, cutPaint)
+        if (tone == null) cutPaint.color = 0xFF80868B.toInt(); cutPaint.isUnderlineText = tone?.second == false; cutPaint.isStrikeThruText = tone?.second == true; c.drawText(s, m, y - (cutPaint.ascent() + cutPaint.descent()) / 2, cutPaint)
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -1734,7 +1846,7 @@ class PagedBox(ctx: Context) : android.widget.LinearLayout(ctx), VirtHost {
         if (tops.size < childCount) tops = IntArray(childCount + 64)
         var page = 0
         var y = 0
-        var force = false; var marked = false
+        var force = false; var marked = false; var by: View? = null
         var sec = 0; var newSec = false
         var topPx = mTop; var botPx = mBottom
         /** Lembar [page] dibuka: bagiannya, nomornya, dan ruang untuk kop & kakinya. */
@@ -1808,12 +1920,12 @@ class PagedBox(ctx: Context) : android.widget.LinearLayout(ctx), VirtHost {
             // jarak sesudah paragraf boleh jatuh di luar area tulis: yang harus muat hanya tulisannya
             val full = if (parts != null) y + up + parts.least > limit() - foot else if (tall > bodyH) here.isNotEmpty() else y + up + tall + need > limit() - foot || own != null && head < wait.size
             if (!fresh && (force || !cut && (begins || full))) {
-                if (marked || begins) cuts.add(minOf(y + (10 * den).toInt(), limit() - foot + (6 * den).toInt()))
+                if (marked || begins) cuts.add(Cut(minOf(y + (10 * den).toInt(), limit() - foot + (6 * den).toInt()), if (marked) by else c))
                 meant = meant || begins
                 nextPage(); y = top(); tail = 0
             }
             tops[i] = y + lead()
-            if (cut) { tops[i] = maxOf(minOf(tops[i], limit() - foot - tall), top()); if (c is EdgeRow) cuts.add(tops[i] + tall / 2) }
+            if (cut) { tops[i] = maxOf(minOf(tops[i], limit() - foot - tall), top()); if (c is EdgeRow) cuts.add(Cut(tops[i] + tall / 2, c)) }
             // daftar isi yang tidak muat berlanjut di lembar berikutnya, baris demi baris
             y = tops[i] + if (parts != null) parts.split(limit() - foot - tops[i]) { val end = limit() - foot; nextPage(); intArrayOf(top() - end, limit() - top()) } else tall
             settle()
@@ -1821,7 +1933,7 @@ class PagedBox(ctx: Context) : android.widget.LinearLayout(ctx), VirtHost {
             y = minOf(y + lp.bottomMargin, limit())
             force = paged && c in breakAfter || cut
             // paragraf yang diakhiri ganti halaman: keterangannya di bawahnya (blok pemisah membawa keterangannya sendiri)
-            marked = force && c is EdgeRow && !cut
+            marked = force && c is EdgeRow && !cut; by = c
             if (hd != null && c in sectAfter) { sec++; newSec = true }
             if (own != null) wait.addAll(own)
             seat()
@@ -1878,7 +1990,7 @@ class PagedBox(ctx: Context) : android.widget.LinearLayout(ctx), VirtHost {
         if (shownFeet.isEmpty() && hd == null && cuts.isEmpty()) return
         passes++
         cull.begin()
-        for (y in cuts) if (cull.near(y - 12 * den, y + 12 * den)) drawCut(canvas, y.toFloat())
+        for (x in cuts) if (cull.near(x.y - 12 * den, x.y + 12 * den)) drawCut(canvas, x.y.toFloat(), x.by?.let { breakTone[it] })
         if (hd != null) for (p in 0 until minOf(pages, sheets.size)) { val t = (p * stride).toFloat(); if (cull.near(t, t + ph)) hd.draw(canvas, p, sheets[p], t) }
         if (shownFeet.isEmpty()) return
         footPaint.color = 0xFF3C4043.toInt()

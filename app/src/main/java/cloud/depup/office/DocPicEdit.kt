@@ -108,11 +108,15 @@ class PicView(ctx: Context) : ImageView(ctx) {
 
     init { scaleType = ScaleType.FIT_XY }
 
+    private var ink = 0; private var cut = false; private val wash by lazy { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG) }
+    /** Gambar ini ditambahkan ([cut] = dihapus) secara terlacak oleh penulis berwarna [ink]. */
+    fun mark(ink: Int, cut: Boolean) { this.ink = ink; this.cut = cut; invalidate() }
+
     override fun onDraw(c: Canvas) {
         val b = bitmap
-        if (b == null || look.plain) { super.onDraw(c); return }
-        r.set(0f, 0f, width.toFloat(), height.toFloat())
-        painter.draw(c, b, r, look, unit, inside = true)
+        if (b == null || look.plain) super.onDraw(c)
+        else { r.set(0f, 0f, width.toFloat(), height.toFloat()); painter.draw(c, b, r, look, unit, inside = true) }
+        if (ink != 0) MarkedRow.wash(c, wash, 0f, 0f, width.toFloat(), height.toFloat(), ink, cut, resources.displayMetrics.density)
     }
 }
 

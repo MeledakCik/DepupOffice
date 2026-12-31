@@ -1055,6 +1055,15 @@ def _():
     return unary_union([band, body.difference(squircle(9.7 + 2.2, 9.7 + 2.2, 21.4 - 2.2, 21.4 - 2.2, 0.7))])
 
 
+@icon("track")
+def _():
+    # baris tulisan yang satu dicoret, dengan garis penanda perubahan di tepinya
+    bar = line([(4.2, 4.6), (4.2, 19.4)], SW)
+    rows = [line([(9, 6), (20, 6)], SW), line([(9, 18), (15.5, 18)], SW)]
+    word = squircle(8.2, 9.4, 20.8, 14.6, 1.9)
+    return unary_union([bar, *rows, knock(word, line([(6.5, 12), (22.5, 12)], KW))])
+
+
 @icon("rules")
 def _():
     # format bersyarat: bilah data yang panjangnya mengikuti nilai, di dalam ubin lembar
