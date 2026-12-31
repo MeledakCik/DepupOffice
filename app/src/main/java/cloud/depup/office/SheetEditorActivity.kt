@@ -207,7 +207,7 @@ class SheetEditorActivity : AppCompatActivity() {
             val rh = org.json.JSONObject(); for ((k, v) in s.rowH.sizes) rh.put(k.toString(), v.toDouble())
             val mg = org.json.JSONArray(); for (m in s.merges) mg.put(org.json.JSONArray().put(m.top).put(m.left).put(m.bottom).put(m.right))
             val from = s.origin
-            val moved = s.objects.filter { o -> origin?.sheets?.firstOrNull { it.origin?.index == from?.index }?.objects?.contains(o) != true }
+            val moved = s.objects.filter { o -> o !in s.objectsFrom }
             arr.put(org.json.JSONObject().put("name", s.name).put("cols", s.cols).put("styles", styles).put("rows", rows)
                 .put("colW", cw).put("rowH", rh).put("merges", mg)
                 .put("units", SheetData.UNITS_VERSION).put("defW", s.colW.def.toDouble()).put("defH", s.rowH.def.toDouble())
@@ -292,7 +292,7 @@ class SheetEditorActivity : AppCompatActivity() {
             if (from != null && twin != null) {
                 s.origin = SheetOrigin(from.optInt(0), from.optString(1), from.optInt(2), from.optInt(3))
                 s.rowMap = LineMap.decode(o.optString("rowMap")); s.colMap = LineMap.decode(o.optString("colMap"))
-                s.tables = twin.tables; s.notes = twin.notes; s.arrays = twin.arrays; s.blanks = twin.blanks; s.hadFilter = twin.hadFilter
+                s.tables = twin.tables; s.notes = twin.notes; s.arrays = twin.arrays; s.objectsFrom = twin.objectsFrom; s.blanks = twin.blanks; s.hadFilter = twin.hadFilter
                 s.rulesFrom = twin.rulesFrom; if (rules == null) s.rules = SheetRules.mapped(twin.rulesFrom, s.rowMap, s.colMap, s.name)
                 // draf dari versi sebelum ada saringan & bekuan: pakai milik berkasnya bila letaknya belum bergeser
                 if (!o.has("filters") && s.rowMap.identity && s.colMap.identity) { s.freeze = twin.freeze; s.filters = twin.filters }

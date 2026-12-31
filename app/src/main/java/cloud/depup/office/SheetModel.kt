@@ -381,6 +381,8 @@ class SheetData(
     var rules: List<SheetRule> = emptyList()
     /** Format bersyarat seperti di berkas asalnya (koordinat berkas asal). */
     var rulesFrom: List<SheetRule> = emptyList()
+    /** Objek persis seperti saat dibaca; yang masih sama tidak perlu ditulis ke draf. */
+    var objectsFrom: List<SheetObject> = emptyList()
 
     /** Tabel dengan rentangnya sekarang. */
     class LiveTable(val t: SheetTable, val at: CellRange)
