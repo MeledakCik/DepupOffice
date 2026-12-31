@@ -23,8 +23,12 @@ data class SheetObject(
     /** Teks di dalam bentuk. */
     val text: String = "",
     /** Dihapus pengguna (dicatat, bukan dibuang dari daftar: yang tidak tercatat berarti tidak dikenal dan dibiarkan). */
-    val gone: Boolean = false
+    val gone: Boolean = false,
+    /** Isi grafik yang dibuat atau diubah di editor; null = masih persis seperti di berkas asalnya. */
+    val own: ChartBody? = null
 ) {
+    /** Dibuat di editor, belum ada di berkas asalnya. */
+    val made: Boolean get() = part == MADE
     /** Pengenal tetap objek ini di berkas asalnya. */
     val key: String = "$part#$index"
 
@@ -77,6 +81,12 @@ data class SheetObject(
         const val PX = 9525.0
         const val IMAGE = 0; const val CHART = 1; const val SHAPE = 2; const val OTHER = 3
         const val TWO_CELL = 0; const val ONE_CELL = 1; const val ABSOLUTE = 2
+        /** [part] objek yang dibuat di editor; [index]-nya nomor yang tidak pernah dipakai ulang selama berkasnya terbuka. */
+        const val MADE = "+"
+
+        /** Grafik baru berisi [body] di kotak [l],[t] seluas [w]×[h] (satuan lembar). */
+        fun chart(s: SheetData, id: Int, name: String, body: ChartBody, l: Double, t: Double, w: Double = 480.0, h: Double = 288.0) =
+            SheetObject(MADE, id, CHART, name, "", TWO_CELL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, null, own = body).placed(s, l, t, l + w, t + h)
 
         /** Posisi → (indeks, jarak EMU di dalamnya). */
         fun cellAt(a: Axis, p: Double): Pair<Int, Long> {

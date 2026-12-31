@@ -21,11 +21,12 @@ import kotlin.math.sqrt
  */
 internal class ChartScene private constructor(
     private val s: ChartSpec, private val goal: ChartData, private val was: ChartData?, private val t: Double, private val grow: Double,
-    private val w: Double, private val h: Double, private val m: TextMeter, private val focus: Scene.Spot?
+    private val w: Double, private val h: Double, private val m: TextMeter, private val focus: Scene.Spot?, private val still: Boolean
 ) {
     companion object {
-        fun build(s: ChartSpec, d: ChartData, w: Double, h: Double, m: TextMeter, grow: Double = 1.0, was: ChartData? = null, t: Double = 1.0, focus: Scene.Spot? = null): Scene =
-            ChartScene(s, d, was?.takeIf { t < 1.0 && d.near(it) }, t, grow, max(w, 1.0), max(h, 1.0), m, focus).run()
+        /** [still] = potongan yang disorot tidak ditarik keluar, hanya yang lain yang meredup (letaknya harus tetap seperti hasilnya). */
+        fun build(s: ChartSpec, d: ChartData, w: Double, h: Double, m: TextMeter, grow: Double = 1.0, was: ChartData? = null, t: Double = 1.0, focus: Scene.Spot? = null, still: Boolean = false): Scene =
+            ChartScene(s, d, was?.takeIf { t < 1.0 && d.near(it) }, t, grow, max(w, 1.0), max(h, 1.0), m, focus, still).run()
 
         private const val LINE = 1.22
         private const val LAG = 0.35
@@ -104,6 +105,7 @@ internal class ChartScene private constructor(
         val at = tt?.at; val left = at?.get(0)?.takeUnless { it.isNaN() }; val top = at?.get(1)?.takeUnless { it.isNaN() }?.let { it * h } ?: room.t
         val wd = lines.maxOf { wide(it, f) }; val cx = if (left != null) left * w + wd / 2 + 6 else w / 2
         lines.forEachIndexed { i, q -> text(q, cx, top + f.size * 0.9 + i * f.size * LINE, f, 1) }
+        sc.zones.add(Scene.Zone(Scene.TITLE, cx - wd / 2, top, cx + wd / 2, top + hh))
         if (tt?.over != true) room.t = max(room.t, top + hh + 5)
     }
 
@@ -142,6 +144,7 @@ internal class ChartScene private constructor(
             val y0 = at?.get(1)?.takeUnless { it.isNaN() }?.let { it * h } ?: if (lg.pos == "tr") room.t else room.t + (room.h - fit * lh) / 2
             val x0 = at?.get(0)?.takeUnless { it.isNaN() }?.let { it * w + 3 } ?: if (lg.pos == "l") room.l + 2 else room.r - ww - 2
             for (i in 0 until fit) draw(list[i], x0, y0 + lh * (i + 0.5), lim)
+            sc.zones.add(Scene.Zone(Scene.LEGEND, x0, y0, x0 + ww, y0 + lh * fit))
             if (!lg.over) if (lg.pos == "l") room.l = max(room.l, x0 + ww + 8) else room.r = min(room.r, x0 - 10)
             return
         }
@@ -155,6 +158,7 @@ internal class ChartScene private constructor(
         val y0 = at?.get(1)?.takeUnless { it.isNaN() }?.let { it * h } ?: if (lg.pos == "t") room.t else room.b - hh
         val left = at?.get(0)?.takeUnless { it.isNaN() }?.let { it * w } ?: room.l
         for (i in 0 until fit) { var x = left + (span - rows[i].sumOf { it.second } - sp * (rows[i].size - 1)) / 2; for ((k, q) in rows[i]) { draw(k, x, y0 + lh * (i + 0.5), lim); x += q + sp } }
+        rows.take(fit).maxOf { r -> r.sumOf { it.second } + sp * (r.size - 1) }.let { q -> sc.zones.add(Scene.Zone(Scene.LEGEND, left + (span - q) / 2, y0, left + (span + q) / 2, y0 + hh)) }
         if (!lg.over) if (lg.pos == "t") room.t = max(room.t, y0 + hh + 5) else room.b = min(room.b, y0 - 5)
     }
 
@@ -217,13 +221,13 @@ internal class ChartScene private constructor(
             var a = g.from - 90; val open = if (grow >= 1) 1.0 else ease(grow)
             for (i in v.indices) {
                 val full = v[i] / sum * 360; val sw = full * open; if (sw <= 0) { continue }
-                val mid = (a + sw / 2) * PI / 180; val out = (q.burst[i] ?: q.burst[-1] ?: 0.0) * r * open; val hit = focus != null && focus.series == k && focus.point == i
-                val ox = cx + cos(mid) * (out + if (hit) r * 0.045 else 0.0); val oy = cy + sin(mid) * (out + if (hit) r * 0.045 else 0.0)
+                val mid = (a + sw / 2) * PI / 180; val out = (q.burst[i] ?: q.burst[-1] ?: 0.0) * r * open; val hit = focus != null && focus.series == k && focus.point == i; val lift = if (hit && !still) r * 0.045 else 0.0
+                val ox = cx + cos(mid) * (out + lift); val oy = cy + sin(mid) * (out + lift)
                 val p = Outline()
                 if (sw >= 359.99) { p.oval(ox - ro, oy - ro, ox + ro, oy + ro); if (ri > 0) p.arc(ox, oy, ri, ri, 360.0, -360.0).close() }
                 else if (ri > 0) p.arc(ox, oy, ro, ro, a, sw).arc(ox, oy, ri, ri, a + sw, -sw, true).close()
                 else p.move(ox, oy).arc(ox, oy, ro, ro, a, sw, true).close()
-                sc.area(p, fill(q, i, g.vary), pen(q, i) ?: Pen((0xFF shl 24) or s.th[0], 1.0))
+                sc.area(p, fill(q, i, g.vary).let { if (still && focus != null && focus.point >= 0 && !hit) soft(it) else it }, pen(q, i) ?: Pen((0xFF shl 24) or s.th[0], 1.0))
                 val rm = if (ri > 0) (ri + ro) / 2 else ro * 0.62
                 sc.spots.add(Scene.Spot(k, i, ox + cos(mid) * rm - 3, oy + sin(mid) * rm - 3, ox + cos(mid) * rm + 3, oy + sin(mid) * rm + 3))
                 val lb = q.labels
@@ -259,7 +263,7 @@ internal class ChartScene private constructor(
         g.series.forEachIndexed { k, q ->
             val p = Outline(); var on = false; val v = d.v[k]
             for (i in 0 until n) { val a = v.getOrElse(i) { Double.NaN }; if (a.isNaN()) continue; val z = sp.at(a).coerceIn(0.0, 1.0) * open; if (on) p.line(px(i, z), py(i, z)) else p.move(px(i, z), py(i, z)); on = true; sc.spots.add(Scene.Spot(k, i, px(i, z), py(i, z), px(i, z), py(i, z))) }
-            if (on) sc.area(p.close(), if (g.radarFill) fill(q, -1, false) else null, if (g.radarFill) q.line else stroke(q))
+            if (on) sc.area(p.close(), if (g.radarFill) fill(q, -1, false).let { if (dim(k)) soft(it) else it } else null, if (g.radarFill) q.line else stroke(q).let { if (dim(k)) soft(it) else it })
             mark(q, g)?.let { mk -> for (i in 0 until n) { val a = v.getOrElse(i) { Double.NaN }; if (!a.isNaN()) { val z = sp.at(a).coerceIn(0.0, 1.0) * open; dot(mk, px(i, z), py(i, z), open, stroke(q).argb) } } }
         }
         if (!va.gone && va.labels != "none") for (k in sp.marks) { val q = sp.at(k); if (q in 0.0..1.001) text(num(va, k, d.fmt.firstOrNull()), cx - 5, cy - r * q + va.font.size * 0.32, va.font, 2) }
@@ -343,7 +347,7 @@ internal class ChartScene private constructor(
                 val len = if (x.up) b.h else b.w
                 fun of(dd: ChartData): Span {
                     val v = mine.flatMap { extent(it.first, dd, it.second) }
-                    if (mine.all { it.first.stack == ChartSpec.PERCENT }) { val z = range(x.a, listOf(v.min() * 0.95, 0.95), len, true, !x.up, x.code); return if (z.max > 1.0 && x.a.max == null) Span(z.min, 1.0, z.step, null) else z }
+                    if (mine.all { it.first.stack == ChartSpec.PERCENT }) { val z = range(x.a, listOf(v.min() * 0.95, 0.95), len, true, !x.up, x.code); return if (z.max > 1.0 && x.a.max == null && z.min < 1.0) Span(z.min, 1.0, z.step, null) else z }
                     return range(x.a, v, len, mine.any { it.first.stack != ChartSpec.PLAIN || it.first.type == ChartSpec.AREA }, !x.up, x.code)
                 }
                 x.span = was?.let { of(goal).mix(of(it), t) } ?: of(goal)
@@ -366,7 +370,8 @@ internal class ChartScene private constructor(
             val b = Box(box.l, box.t, box.r, box.b)
             // judul sumbu
             for (a in s.axes.values) if (!a.gone || a.title != null) a.title?.let { tt -> if (tt.over) return@let; val q = tt.font.size * LINE + 4; when (a.pos) { 'l' -> b.l += q; 'r' -> b.r -= q; 't' -> b.t += q; else -> b.b -= q } }
-            for (x in vals.values) if (x.a.unitName != null && !x.a.gone) if (x.up) b.t += x.a.font.size * 0.4
+            // satuan di ujung atas sumbunya butuh sebaris tempat, juga bila grafiknya tanpa judul
+            for (x in vals.values) if (x.a.unitName != null && !x.a.gone) if (x.up) b.t = max(b.t + x.a.font.size * 0.4, x.a.font.size * 1.9)
             for (x in vals.values) if (!x.a.gone && x.a.labels != "none") {
                 val f = x.a.font
                 if (x.up) { val q = x.span.marks.maxOf { wide(num(x.a, it, x.code), f) } + 9; if (onLeft(x.a)) b.l += q else b.r -= q; b.t = max(b.t, box.t + f.size * 0.45); b.b = min(b.b, box.b - f.size * 0.45) }
@@ -397,6 +402,9 @@ internal class ChartScene private constructor(
         }
         fun xPos(v: Double): Double { val q = xs2!!.at(v).let { if (xa.reverse) 1 - it else it }; return plot.l + q * plot.w }
 
+        // label sumbu bisa disentuh: di kiri (kanan) dan di bawah bidangnya
+        sc.zones.add(Scene.Zone(if (flat) Scene.CATS else Scene.VALUES, box.l, plot.t, plot.l - 2, plot.b)); sc.zones.add(Scene.Zone(if (flat) Scene.VALUES else Scene.CATS, plot.l, plot.b + 2, plot.r, box.b))
+        if (plot.r < box.r - 12) sc.zones.add(Scene.Zone(Scene.VALUES, plot.r + 2, plot.t, box.r, plot.b))
         // latar & garis bantu
         sc.area(Outline().rect(plot.l, plot.t, plot.r, plot.b), s.plotFill, s.plotLine)
         fun grid(x: Axis2, pen: Pen?, at: List<Double>) { for (v in at) { val p = vPos(x, v); if (x.up) { if (p in plot.t - 0.5..plot.b + 0.5) sc.line(plot.l, p, plot.r, p, pen) } else if (p in plot.l - 0.5..plot.r + 0.5) sc.line(p, plot.t, p, plot.b, pen) } }
@@ -568,7 +576,7 @@ internal class ChartScene private constructor(
                 val l = if (flat) min(p0, p1) else c0; val r = if (flat) max(p0, p1) else c0 + bw; val t0 = if (flat) c0 else min(p0, p1); val b0 = if (flat) c0 + bw else max(p0, p1)
                 val hit = focus != null && focus.series == first + k && focus.point == i
                 var ink = if (raw < 0 && q.invert && q.points[i] == null) Ink.of(0xFFFFFF) else fill(q, i, g.vary && s.series.size == 1)
-                if (focus != null && !hit) ink = soft(ink)
+                if (dim(first + k) || focus != null && focus.point >= 0 && !hit) ink = soft(ink)
                 if (r - l > 0.05 && b0 - t0 > 0.05) sc.area(Outline().rect(l, t0, r, b0), ink, pen(q, i) ?: if (raw < 0 && q.invert) Pen((fill(q, -1, false).argb), 1.0) else null)
                 sc.spots.add(Scene.Spot(first + k, i, l, t0, max(r, l + 1), max(b0, t0 + 1)))
                 if (lb != null) {
@@ -581,6 +589,9 @@ internal class ChartScene private constructor(
             }
         }
     }
+    /** Hanya satu seri yang disorot (titiknya tidak disebut) dan ini bukan serinya. */
+    private fun dim(si: Int) = focus != null && focus.point < 0 && focus.series != si
+    private fun soft(p: Pen) = Pen((((p.argb ushr 24) * 0.3).toInt() shl 24) or (p.argb and 0xFFFFFF), p.width, p.dash, p.round)
     private fun soft(i: Ink) = Ink((((i.argb ushr 24) * 0.38).toInt() shl 24) or (i.argb and 0xFFFFFF), i.at, i.colors?.map { (((it ushr 24) * 0.38).toInt() shl 24) or (it and 0xFFFFFF) }?.toIntArray(), i.angle, i.radial)
 
     /** Nilai tumpukan sampai seri ke-[k] (untuk garis & area). */
@@ -600,7 +611,7 @@ internal class ChartScene private constructor(
                 val p = Outline(); val edge = Outline(); val base = if (g.stack != ChartSpec.PLAIN && k > 0) pile[k - 1] else null; val z = vPos(x, zero)
                 for (i in v.indices) { val px = cPos(i); val py = vPos(x, v[i].nz()); if (i == 0) { p.move(px, py); edge.move(px, py) } else { p.line(px, py); edge.line(px, py) }; sc.spots.add(Scene.Spot(first + k, i, px, py, px, py)) }
                 if (base == null) p.line(cPos(v.size - 1), z).line(cPos(0), z) else for (i in v.indices.reversed()) p.line(cPos(i), vPos(x, base[i]))
-                sc.area(p.close(), fill(g.series[k], -1, false), null); sc.area(edge, null, g.series[k].line)
+                sc.area(p.close(), fill(g.series[k], -1, false).let { if (dim(first + k)) soft(it) else it }, null); sc.area(edge, null, g.series[k].line)
             }
         }
         for ((k, q) in g.series.withIndex()) q.labels?.let { lb -> val v = pile[k]; for (i in v.indices) { val a = d.v[first + k].getOrElse(i) { Double.NaN }; if (a.isNaN()) continue; val lo = if (k > 0 && g.stack != ChartSpec.PLAIN) vPos(x, pile[k - 1][i]) else vPos(x, zero); val y = (vPos(x, v[i]) + lo) / 2; notes.add { note(label(lb, first + k, i, a, Double.NaN), cPos(i), y + lb.font.size * 0.32, lb.font, 1) } } }
@@ -624,7 +635,7 @@ internal class ChartScene private constructor(
 
     /** Garis + penanda + label sebuah seri; larik kosong di [pts] = garis terputus. */
     private fun stringOf(q: ChartSeries2, g: ChartGroup, si: Int, pts: List<DoubleArray>, plot: Box, notes: MutableList<() -> Unit>, side: String, x: Axis2) {
-        val pen = if (q.line == null && g.type == ChartSpec.SCATTER && !g.marks && q.mark == null) Pen(ChartSpec.auto(q.index, s.th), 3.0, null, true) else stroke(q)
+        val pen = (if (q.line == null && g.type == ChartSpec.SCATTER && !g.marks && q.mark == null) Pen(ChartSpec.auto(q.index, s.th), 3.0, null, true) else stroke(q)).let { if (dim(si)) soft(it) else it }
         reveal(plot) {
             val o = Outline(); var prev: List<DoubleArray> = emptyList(); val runs = ArrayList<List<DoubleArray>>(); var cur = ArrayList<DoubleArray>()
             for (p in pts) if (p.isEmpty()) { if (cur.isNotEmpty()) runs.add(cur); cur = ArrayList() } else cur.add(p)
@@ -634,7 +645,7 @@ internal class ChartScene private constructor(
             // titik tunggal tanpa penanda tetap terlihat
             if (prev.size == 1 && runs.size == 1 && mark(q, g) == null && !pen.none) sc.area(Outline().oval(prev[0][0] - pen.width, prev[0][1] - pen.width, prev[0][0] + pen.width, prev[0][1] + pen.width), Ink(pen.argb))
         }
-        val mk = mark(q, g); val n = pts.size
+        val mk = mark(q, g)?.let { m -> if (dim(si)) ChartMark(m.kind, m.size, m.fill?.let { soft(it) }, m.line?.let { soft(it) }) else m }; val n = pts.size
         for ((j, p) in pts.withIndex()) {
             if (p.isEmpty()) continue
             val i = p[2].toInt(); val hit = focus != null && focus.series == si && focus.point == i
@@ -662,7 +673,7 @@ internal class ChartScene private constructor(
             val big = g.series.indices.maxOf { k -> d.size[first + k]?.filter { !it.isNaN() }?.maxOrNull() ?: 1.0 }; val rm = min(plot.w, plot.h) * 0.125 * g.bubble
             for ((k, q) in g.series.withIndex()) { val v = d.v[first + k]; val xv = xOf(d, first + k)
                 for (i in v.indices) { if (v[i].isNaN() || i >= xv.size || xv[i].isNaN()) continue; val z = d.size[first + k]?.getOrNull(i)?.nz() ?: big; if (z <= 0) continue
-                    val r = rm * sqrt(z / big) * step(i, v.size); val px = xPos(xv[i]); val py = vPos(x, v[i]); sc.area(Outline().oval(px - r, py - r, px + r, py + r), fill(q, i, g.vary && g.series.size == 1), pen(q, i)); sc.spots.add(Scene.Spot(first + k, i, px - r, py - r, px + r, py + r))
+                    val r = rm * sqrt(z / big) * step(i, v.size); val px = xPos(xv[i]); val py = vPos(x, v[i]); sc.area(Outline().oval(px - r, py - r, px + r, py + r), fill(q, i, g.vary && g.series.size == 1).let { if (dim(first + k)) soft(it) else it }, pen(q, i)); sc.spots.add(Scene.Spot(first + k, i, px - r, py - r, px + r, py + r))
                     q.labels?.let { lb -> notes.add { note(label(lb, first + k, i, v[i], Double.NaN), px, py + lb.font.size * 0.32, lb.font, 1) } } } }
             return
         }
