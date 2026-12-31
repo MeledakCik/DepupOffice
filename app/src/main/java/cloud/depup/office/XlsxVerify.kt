@@ -29,7 +29,7 @@ internal object XlsxVerify {
                     val o = s.origin?.let { old[it.index] }
                     if (o != null && s.rowMap.identity && s.colMap.identity) {
                         val b = Scan(was, o, null, null, null, currency).run(null)
-                        for (k in n.indices) if (n[k] + (if (k == TABLES) released[s] ?: 0 else 0) < b[k]) throw Bad("${m.name}: ${WHAT[k]} berkurang")
+                        for (k in n.indices) if (n[k] + (if (k == TABLES) released[s] ?: 0 else 0) < b[k] && !(k == RULES && s.rules != s.rulesFrom)) throw Bad("${m.name}: ${WHAT[k]} berkurang")
                     }
                 }
                 val lost = was.sheets.count { !it.loaded && it.kind != XlsxSheetMeta.MISSING } - pk.sheets.count { !it.loaded }
@@ -52,14 +52,14 @@ internal object XlsxVerify {
         }
     }
 
-    private const val TABLES = 4
+    private const val TABLES = 4; private const val RULES = 0
     private val WHAT = listOf("format bersyarat", "validasi data", "tautan", "sparkline", "tabel", "pemisah halaman", "rentang terproteksi", "objek", "pengaturan lembar")
 
     /** Satu lintasan mengalir atas sebuah lembar: menghitung isinya dan (bila [s] ada) mencocokkan tiap selnya. */
     private class Scan(val pk: XlsxPackage, val m: XlsxSheetMeta, val styles: StyleBook?, val cells: CellText?, val s: SheetData?, val currency: String, val spills: List<CellRange> = emptyList()) {
         fun run(inv: XlsxInventory?): IntArray {
             var filtered = false; var viewed = false; val n = IntArray(9); val k = CellRec(); val si = HashSet<String>(); var seen = 0L
-            var row = -1; var col = -1; var data = false; var defH = 15f; var merges: ArrayList<CellRange>? = null; val tables = ArrayList<String>()
+            var row = -1; var col = -1; var data = false; var defH = 15f; var merges: ArrayList<CellRange>? = null; val tables = ArrayList<String>(); val rules = styles?.let { RuleXml.Reader(it) }
             pk.open(m.path)!!.use { ins ->
                 val x = RawXml(RawXml.reader(ins))
                 while (true) {
@@ -87,7 +87,7 @@ internal object XlsxVerify {
                         "sheetFormatPr" -> x.attr("defaultRowHeight")?.toFloatOrNull()?.let { defH = it }
                         "mergeCells" -> merges = ArrayList()
                         "mergeCell" -> x.attr("ref")?.let { CellRec.range(it) }?.let { merges?.add(it) }
-                        "cfRule" -> { n[0]++; inv?.apply { rules++ } }
+                        "conditionalFormatting" -> if (x.kind == RawXml.OPEN) { val e = XmlEl.parse(x.element()); n[RULES] += e.els.count { it.local == "cfRule" }; if (e["sqref"] != null) rules?.main(e) else rules?.ext(e) }
                         "dataValidation" -> { n[1]++; inv?.apply { checks++ } }
                         "hyperlink" -> { n[2]++; inv?.apply { links++ } }
                         "sparkline" -> { n[3]++; inv?.apply { sparks++ } }
@@ -116,9 +116,21 @@ internal object XlsxVerify {
                 for (g in s.merges) if (!g.isSingle && g.norm() !in have) throw Bad("${m.name}: sel gabungan ${g.ref()}")
                 val rels = pk.rels(m.path)
                 for (id in tables) table(pk.doc(rels[id]?.target ?: throw Bad("${m.name}: tabel"))!!.root)
+                val kept = rules?.done().orEmpty(); check(kept, s.rules); inv?.apply { this.rules += kept.count() }
                 inv?.apply { this.tables += tables.size; objects(rels) }
             }
             return n
+        }
+
+        /** Format bersyarat di hasil = di editor: urutan, jenis, dan tempatnya; yang diubah pengguna juga isinya. */
+        private fun check(got: List<SheetRule>, want: List<SheetRule>) {
+            if (got.size != want.size) throw Bad("${m.name}: ${want.size} format bersyarat di editor, ${got.size} di berkas")
+            for ((i, a) in want.withIndex()) {
+                val b = got[i]
+                if (a.areas.toSet() != b.areas.toSet()) throw Bad("${m.name}: tempat format bersyarat ${i + 1} (${b.ref()})")
+                if (a.state == SheetRule.SAME) { if (a.kind != b.kind) throw Bad("${m.name}: jenis format bersyarat ${i + 1}") }
+                else if (!a.alike(b)) throw Bad("${m.name}: isi format bersyarat ${i + 1} (${a.ref()})")
+            }
         }
 
         private fun XlsxInventory.objects(rels: Map<String, XlsxPackage.Rel>) {

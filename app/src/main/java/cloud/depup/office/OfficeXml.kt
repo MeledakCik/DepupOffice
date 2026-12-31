@@ -221,6 +221,9 @@ class OPackage private constructor(private val zip: ZipFile?, private val eager:
         fun containsKey(p: String) = realName(p) != null
     }
 
+    /** Isi bagian [p] dibaca mengalir; null = tidak ada. */
+    fun open(p: String): java.io.InputStream? { val n = realName(p) ?: return null; return if (zip == null) ByteArrayInputStream(eager[n] ?: return null) else zip.getInputStream(entries[n] ?: return null) }
+
     /** [n] byte pertama bagian [p] (untuk mengenali jenis gambar tanpa mendekompresi seluruhnya). */
     fun head(p: String, n: Int): ByteArray? {
         val name = realName(p) ?: return null

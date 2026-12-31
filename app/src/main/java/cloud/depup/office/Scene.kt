@@ -165,7 +165,7 @@ internal class Scene(val w: Double, val h: Double) {
     }
 
     companion object {
-        fun num(v: Double): String { if (v.isNaN() || v.isInfinite()) return "0"; val r = Math.round(v * 100) / 100.0; return if (r == Math.rint(r) && abs(r) < 1e9) r.toLong().toString() else r.toString() }
+        internal fun num(v: Double): String { if (v.isNaN() || v.isInfinite()) return "0"; val r = Math.round(v * 100) / 100.0; return if (r == Math.rint(r) && abs(r) < 1e9) r.toLong().toString() else r.toString() }
         private fun StringBuilder.n(v: Double): StringBuilder = append(num(v))
         fun d(p: Outline): String {
             val sb = StringBuilder()

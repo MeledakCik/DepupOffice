@@ -47,6 +47,9 @@ internal class SheetPatch(
     private val filterAt = filter?.let { SheetFilters.range(sheet!!, it) }
     private val filtering get() = filterAt != null && filter!!.active
     private var prDone = sheet == null; private var viewDone = sheet == null; private var filterDone = sheet == null
+    /** Format bersyarat yang diubah pengguna; null = tidak ada yang perlu ditulis selain geseran letaknya. */
+    private val rules = sheet?.let { RulePatch(it, sh, styles) }?.takeIf { !it.idle }
+    private var rulesDone = rules == null; private var block = 0
 
     private fun autoFilter(): String = if (filterAt == null) "" else FilterXml.write(filter!!, filterAt, p, styles::dxf) { k, _ -> SheetFilters.bounds(sheet!!, calc, filter, k) }.toString()
 
@@ -59,22 +62,26 @@ internal class SheetPatch(
         }
         if (data && !filterDone && n !in BEFORE_FILTER) { filterDone = true; if (n != "autoFilter") w.write(autoFilter()) }
     }
+    /** Aturan baru ditulis sesudah aturan yang sudah ada, sebelum bagian berikutnya menurut skema. */
+    private fun rules(n: String, data: Boolean) { if (data && !rulesDone && n !in BEFORE_RULES) { rulesDone = true; w.write(rules!!.body(p)) } }
 
     fun write(x: RawXml, to: Writer) {
         w = to
-        var cols = false; var merges = sheet == null; var data = false; var open = false
+        var cols = false; var merges = sheet == null; var data = false; var open = false; var ext = rules == null
         while (true) {
             val t = x.next()
             if (t == RawXml.END) { if (!open) throw java.io.IOException("Lembar kosong"); break }
             if (!x.isOpen) {
                 if (t == RawXml.CLOSE) before("", data)
                 if (t == RawXml.CLOSE && !merges) { merges = true; mergeCells(null) }
+                if (t == RawXml.CLOSE) { rules("", data); if (!ext) { ext = true; rules!!.tail(null, p)?.let { w.append(it.toString()) } } }
                 w.write(x.buf, x.s, x.e - x.s); continue
             }
             if (!open) { open = true; p = x.prefix; w.write(x.buf, x.s, x.e - x.s); if (t == RawXml.EMPTY) throw java.io.IOException("Lembar kosong"); continue }
             val n = x.name
             before(n, data)
             if (data && !merges && n !in BEFORE_MERGES) { merges = true; mergeCells(if (n == "mergeCells") x.element() else null); if (n == "mergeCells") continue }
+            rules(n, data)
             when (n) {
                 "dimension" -> { val el = x.element(); if (sheet == null) w.write(el) else dimension(el) }
                 "sheetFormatPr" -> { x.attr("defaultRowHeight")?.toFloatOrNull()?.let { defRowHt = it }; SheetReader.defWidth(x)?.let { defCol = it }; w.write(x.element()) }
@@ -93,10 +100,14 @@ internal class SheetPatch(
                 }
                 "sheetData" -> { if (!cols) cols(null); data = true; sheetData(x) }
                 else -> {
-                    val el = x.element()
-                    if (!tail.touches(n)) { w.write(el); continue }
-                    val e = XmlEl.parse(el)
-                    if (tail.patch(e)) w.append(e.toString())
+                    val el = x.element(); val k = if (n == "conditionalFormatting") block++ else 0
+                    val own = rules != null && (n == "conditionalFormatting" || n == "extLst")
+                    if (!own && !tail.touches(n)) { w.write(el); continue }
+                    val e = XmlEl.parse(el); if (own && n == "extLst") rules!!.mark(e)
+                    val left = !tail.touches(n) || tail.patch(e)
+                    if (!own) { if (left) w.append(e.toString()) }
+                    else if (n == "extLst") { ext = true; rules!!.tail(if (left) e else null, p)?.let { w.append(it.toString()) } }
+                    else if (left && rules!!.main(e, k)) w.append(e.toString())
                 }
             }
         }
@@ -114,7 +125,8 @@ internal class SheetPatch(
         cols(null)
         w.write("<sheetData>"); fill(0, FormulaRefs.MAX_ROWS); w.write("</sheetData>" + autoFilter())
         mergeCells(null)
-        w.write("<pageMargins left=\"0.7\" right=\"0.7\" top=\"0.75\" bottom=\"0.75\" header=\"0.3\" footer=\"0.3\"/></worksheet>")
+        rules?.let { w.write(it.body("")) }
+        w.write("<pageMargins left=\"0.7\" right=\"0.7\" top=\"0.75\" bottom=\"0.75\" header=\"0.3\" footer=\"0.3\"/>" + (rules?.tail(null, "") ?: "") + "</worksheet>")
     }
 
     // ---------- kepala lembar ----------
@@ -472,6 +484,8 @@ internal class SheetPatch(
         val BEFORE_FILTER = setOf("sheetCalcPr", "sheetProtection", "protectedRanges", "scenarios")
         /** Bagian antara sheetData dan mergeCells menurut skema. */
         val BEFORE_MERGES = setOf("sheetCalcPr", "sheetProtection", "protectedRanges", "scenarios", "autoFilter", "sortState", "dataConsolidate", "customSheetViews")
+        /** Bagian antara sheetData dan bagian sesudah conditionalFormatting menurut skema. */
+        val BEFORE_RULES = BEFORE_MERGES + setOf("mergeCells", "phoneticPr", "conditionalFormatting")
     }
 }
 
@@ -534,14 +548,13 @@ internal class SheetTail(private val sh: Remap.Shift, private val remap: Remap, 
         return e.els.isNotEmpty()
     }
 
-    /** Rumus yang relatif terhadap sel kiri-atas [q]: bila sel itu dihapus, acuannya pindah ke sel pertama yang tersisa. */
+    /** Rumus yang relatif terhadap sudut kiri-atas seluruh rentang [q]: bila sel itu dihapus, acuannya pindah ke yang pertama tersisa. */
     private fun based(f: String, q: String): String {
         if (!moved) return remap.formula(f, sh)
-        val rs = q.trim().split(' ').mapNotNull { CellRec.range(it) }
-        val first = rs.firstOrNull() ?: return remap.formula(f, sh)
-        val a = rs.firstOrNull { sh.range(it) != null } ?: return remap.formula(f, sh)
-        val r = sh.rows.toOld(sh.rows.atOrAfter(a.top)); val c = sh.cols.toOld(sh.cols.atOrAfter(a.left))
-        return remap.formula(FormulaRefs.shiftBody(f, r - first.top, c - first.left), sh)
+        val rs = q.trim().split(' ').mapNotNull { CellRec.range(it) }; val now = rs.mapNotNull { sh.range(it) }
+        if (now.isEmpty()) return remap.formula(f, sh)
+        val r = sh.rows.toOld(now.minOf { it.top }); val c = sh.cols.toOld(now.minOf { it.left })
+        return remap.formula(FormulaRefs.slide(f, if (r < 0) 0 else r - rs.minOf { it.top }, if (c < 0) 0 else c - rs.minOf { it.left }), sh)
     }
 
     private fun near(ref: String): String? = CellRec.range(ref)?.let { CellRange.a1(sh.rows.atOrAfter(it.top), sh.cols.atOrAfter(it.left)) }
