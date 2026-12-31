@@ -280,6 +280,13 @@ object FormulaRefs {
         })
     }
 
+    /** [shiftBody] yang berputar di tepi lembar, seperti rujukan relatif di format bersyarat Excel (di atas baris 1 = baris terakhir). */
+    fun slide(f: String, dr: Int, dc: Int): String {
+        if (dr == 0 && dc == 0) return f
+        fun mv(x: Ref) { if (x.row >= 0 && !x.rowAbs) x.row = Math.floorMod(x.row + dr, MAX_ROWS); if (x.col >= 0 && !x.colAbs) x.col = Math.floorMod(x.col + dc, MAX_COLS) }
+        return rewrite(f, object : Visitor { override fun ref(p: Prefix?, a: Ref, b: Ref?): String { mv(a); b?.let { mv(it) }; return (p?.raw ?: "") + if (b == null) "$a" else "$a:$b" } })
+    }
+
     /**
      * Baris ([rows] = true) atau kolom disisipkan ([n] > 0) / dihapus ([n] < 0) di [at] pada lembar [sheet]: semua
      * rujukan (juga yang $) ke indeks ≥ [at] ikut bergeser; rentang menyusut/memanjang; rujukan ke bagian yang dihapus

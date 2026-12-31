@@ -86,6 +86,9 @@ open class BookEngine(
         else -> v.toString()
     }
 
+    /** Angka sel (r, c) dengan format angka [fmt] milik sebuah aturan format bersyarat. */
+    fun textAs(s: SheetData, r: Int, c: Int, fmt: String): String = when (val v = value(s, r, c)) { is Double -> show(v, CellNumFmt.GENERAL, fmt); else -> text(s, r, c) }
+
     /** Sel kosong yang ditempati hasil rumus di dekatnya (FILTER, SORT, …). */
     private fun spilled(s: SheetData, r: Int, c: Int, cell: SheetCell?): String {
         val v = value(s, r, c) ?: return ""

@@ -221,11 +221,13 @@ object SheetFilters {
             val d = numbers(s, en, g, c); val m = if (d.isEmpty()) 0.0 else d.sum() / d.size; val up = rule.type == "aboveAverage";
             { r -> (en.value(s, r, c) as? Double)?.let { if (up) it > m else it < m } == true }
         } else { val span = period(rule.type, today); { r -> (en.value(s, r, c) as? Double)?.let { v -> (v + en.dateBase).let { d -> span(d) } } == true } }
-        is FilterRule.Color -> { r -> color(s, r, c, rule.font) == rule.rgb and 0xFFFFFF or (if (rule.rgb == 0) 0 else 0xFF shl 24) }
+        is FilterRule.Color -> { val run = ruled(s, en); { r -> color(s, run, r, c, rule.font) == rule.rgb and 0xFFFFFF or (if (rule.rgb == 0) 0 else 0xFF shl 24) } }
         is FilterRule.Foreign -> { _ -> true }
     }
 
-    fun color(s: SheetData, r: Int, c: Int, font: Boolean): Int = s.look(r, c).let { if (font) it.color else it.fill }.let { if (it == 0) 0 else it or (0xFF shl 24) }
+    /** Warna isi (atau teks) yang tampak di sel, termasuk dari format bersyarat [run]. */
+    private fun color(s: SheetData, run: RuleRun?, r: Int, c: Int, font: Boolean): Int = s.look(r, c).let { st -> run?.at(r, c)?.on(st) ?: st }.let { if (font) it.color else it.fill }.let { if (it == 0) 0 else it or (0xFF shl 24) }
+    private fun ruled(s: SheetData, en: BookEngine): RuleRun? = if (s.rules.isEmpty()) null else RuleRun(en, s, true)
 
     private fun numbers(s: SheetData, en: BookEngine, g: CellRange, c: Int): DoubleArray { val d = Dbl(); for (r in g.top + 1..g.bottom) (en.value(s, r, c) as? Double)?.let { d.add(it) }; return d.done() }
 
@@ -258,7 +260,7 @@ object SheetFilters {
             else { _ -> true }
     }
     /** Awal & akhir (tidak termasuk) rentang waktu relatif terhadap hari ini. Minggu dimulai hari Minggu, seperti di Excel. */
-    private fun span(type: String, today: Double): Pair<Double, Double>? {
+    internal fun span(type: String, today: Double): Pair<Double, Double>? {
         val p = FormulaEngine.dateParts(today); val y = p[0]; val m = p[1]; val q = (m - 1) / 3
         fun days(a: Double, b: Double) = a to b
         fun months(from: Int, n: Int) = days(FormulaEngine.serial(y, from, 1), FormulaEngine.serial(y, from + n, 1))
@@ -269,7 +271,7 @@ object SheetFilters {
             "thisMonth" -> months(m, 1); "lastMonth" -> months(m - 1, 1); "nextMonth" -> months(m + 1, 1)
             "thisQuarter" -> months(q * 3 + 1, 3); "lastQuarter" -> months(q * 3 - 2, 3); "nextQuarter" -> months(q * 3 + 4, 3)
             "thisYear" -> months(1, 12); "lastYear" -> months(-11, 12); "nextYear" -> months(13, 12)
-            "yearToDate" -> days(FormulaEngine.serial(y, 1, 1), today + 1)
+            "yearToDate" -> days(FormulaEngine.serial(y, 1, 1), today + 1); "last7Days" -> days(today - 6, today + 1)
             else -> null
         }
     }
@@ -318,12 +320,12 @@ object SheetFilters {
         val c = g.left + k; val gone = hidden(s, en, f, today, k)
         class Bag(val label: String, val v: Any?) { var n = 0 }
         val texts = LinkedHashMap<String, Bag>(); val days = java.util.TreeMap<Int, IntArray>(); var blank = 0; var rows = 0; var num = 0; var txt = 0
-        val fills = LinkedHashMap<Int, Int>(); val fonts = LinkedHashMap<Int, Int>()
+        val fills = LinkedHashMap<Int, Int>(); val fonts = LinkedHashMap<Int, Int>(); val run = ruled(s, en)
         for (r in g.top + 1..g.bottom) {
             if (gone[r]) continue
             if (r and 1023 == 0 && stop()) break
             rows++
-            color(s, r, c, false).let { fills[it] = (fills[it] ?: 0) + 1 }; color(s, r, c, true).let { fonts[it] = (fonts[it] ?: 0) + 1 }
+            color(s, run, r, c, false).let { fills[it] = (fills[it] ?: 0) + 1 }; color(s, run, r, c, true).let { fonts[it] = (fonts[it] ?: 0) + 1 }
             val t = en.text(s, r, c); if (t.isBlank()) { blank++; continue }
             val v = en.value(s, r, c); val d = date(s, en, r, c, v)
             if (d != null) { days.getOrPut(floor(d).toInt()) { IntArray(1) }[0]++; continue }
