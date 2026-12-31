@@ -200,4 +200,11 @@ class DocxMarksTest {
         val js = page(file(target = "javascript:alert(1)")).html
         assertFalse(js.contains("javascript:")); assertTrue(js.contains("situs ini"))
     }
+
+    @Test fun searchingBackwardsNeverReturnsWhatLiesAhead() {
+        // nomor catatan tepat sebelum hasilnya: dulu hasil yang sama terus ditemukan lagi, dan "ganti semua" tidak pernah selesai
+        val t = "a${NOTE_CHAR}ab"; assertEquals(2..2, MarkRules.find(t, "a", t.length, true, last = true))
+        assertEquals(0..0, MarkRules.find(t, "a", 1, true, last = true)); assertEquals(null, MarkRules.find("${NOTE_CHAR}ab", "a", 0, true, last = true))
+        assertEquals(0..3, MarkRules.find(t, "aab", 0, true, last = true))
+    }
 }

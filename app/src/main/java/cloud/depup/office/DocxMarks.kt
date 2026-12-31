@@ -278,8 +278,9 @@ object MarkRules {
         }
         val sb = StringBuilder(t.length); val at = IntArray(t.length)
         var start = 0
-        for (k in t.indices) { if (k == from) start = sb.length; if (t[k] != NOTE_CHAR) { at[sb.length] = k; sb.append(t[k]) } }
-        if (from >= t.length) start = sb.length
+        // mencari mundur: huruf terakhir yang boleh menjadi awal hasilnya berada di [from] atau sebelumnya, tidak pernah sesudahnya
+        for (k in t.indices) { if (k == from && !last) start = sb.length; if (t[k] != NOTE_CHAR) { at[sb.length] = k; sb.append(t[k]) }; if (k == from && last) start = sb.length - 1 }
+        if (from >= t.length) start = sb.length; if (start < 0) return null
         val i = if (last) sb.lastIndexOf(q, start, ignoreCase = !matchCase) else sb.indexOf(q, start, ignoreCase = !matchCase)
         return if (i < 0) null else at[i]..at[i + q.length - 1]
     }
