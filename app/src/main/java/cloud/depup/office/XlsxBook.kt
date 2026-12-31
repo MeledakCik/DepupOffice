@@ -289,7 +289,7 @@ internal class StyleBook(xml: java.io.Reader?, private val theme: IntArray, raw:
 
     val numFmts = HashMap<Int, String>()
     private class Font(val bold: Boolean, val italic: Boolean, val underline: Boolean, val strike: Boolean, val size: Float, val color: Int, val name: String)
-    private val fonts = ArrayList<Font>(); private val fills = ArrayList<Int>(); private val borders = ArrayList<IntArray>(); private val dxfs = ArrayList<IntArray>()
+    private val fonts = ArrayList<Font>(); private val fills = ArrayList<Int>(); private val borders = ArrayList<IntArray>(); private val dxfs = ArrayList<IntArray>(); private val looks = ArrayList<RuleLook>()
     /** Gaya editor per indeks xf. */
     val xfs = ArrayList<CellStyle>()
     private var indexed = INDEXED
@@ -325,7 +325,7 @@ internal class StyleBook(xml: java.io.Reader?, private val theme: IntArray, raw:
             }
             if (raw) sections.add(Section(n, open, x.raw(), items))
         }
-        for ((n, e) in late) when (n) { "fonts" -> fonts.add(font(e)); "fills" -> fills.add(fill(e)); "dxfs" -> dxfs.add(dxf(e)); else -> borders.add(border(e)) }
+        for ((n, e) in late) when (n) { "fonts" -> fonts.add(font(e)); "fills" -> fills.add(fill(e)); "dxfs" -> { dxfs.add(dxf(e)); looks.add(lookOf(e)) }; else -> borders.add(border(e)) }
         for (e in xfEls) xfs.add(style(e))
         if (xfs.isEmpty()) xfs.add(CellStyle.DEFAULT)
     }
@@ -337,6 +337,24 @@ internal class StyleBook(xml: java.io.Reader?, private val theme: IntArray, raw:
     private fun dxf(e: XmlEl): IntArray {
         val f = e.child("fill")?.child("patternFill")
         return intArrayOf(if (f == null || f["patternType"] == "none") 0 else color(f.child("fgColor")) ?: color(f.child("bgColor")) ?: 0, e.child("font")?.child("color")?.let { color(it) } ?: 0)
+    }
+
+    /** Tampilan gaya diferensial ke-[i] untuk format bersyarat. */
+    fun look(i: Int): RuleLook = looks.getOrNull(i) ?: RuleLook.NONE
+    fun rgb(e: XmlEl): Int? = color(e)
+    /** Satu `dxf`: hanya yang disebut di sana yang diatur. Berbeda dari gaya sel, warna isi polosnya ada di `bgColor`. */
+    fun lookOf(e: XmlEl): RuleLook {
+        val f = e.child("font"); val b = e.child("border"); val p = e.child("fill")
+        fun on(n: String): Boolean? = f?.child(n)?.let { x -> x["val"].let { it == null || it == "1" || it == "true" } }
+        fun side(a: String, z: String): Int { val s = b?.child(a) ?: b?.child(z) ?: return RuleLook.KEEP; val k = Border.kindOf(s["style"]); return if (k == Border.NONE) RuleLook.KEEP else Border.of(k, (color(s.child("color")) ?: 0) and 0xFFFFFF) }
+        return RuleLook(p?.child("patternFill")?.let { pattern(it) } ?: p?.child("gradientFill")?.let { g -> g.all("color").mapNotNull { color(it) }.let { if (it.isEmpty()) 0 else RuleRun.mix(it.first(), it.last(), 0.5) } } ?: 0,
+            f?.child("color")?.let { color(it) ?: if (it.on("auto")) 0xFF shl 24 else 0 } ?: 0, on("b"), on("i"), f?.child("u")?.let { it["val"] != "none" }, on("strike"),
+            side("left", "start"), side("top", "top"), side("right", "end"), side("bottom", "bottom"), e.child("numFmt")?.get("formatCode").orEmpty())
+    }
+    private fun pattern(p: XmlEl): Int {
+        val bg = color(p.child("bgColor")); val fg = color(p.child("fgColor"))
+        val k = when (p["patternType"]) { null, "solid" -> return bg ?: fg ?: 0; "none" -> return 0; "gray0625" -> 0.0625; "gray125" -> 0.125; "lightGray", "lightHorizontal", "lightVertical", "lightDown", "lightUp", "lightGrid", "lightTrellis" -> 0.25; "darkGray" -> 0.75; else -> 0.5 }
+        return RuleRun.mix(bg ?: -1, fg ?: (0xFF shl 24), k)
     }
 
     private fun flag(e: XmlEl, n: String) = e.child(n)?.let { it["val"].let { v -> v != "0" && v != "false" } } == true
@@ -490,6 +508,7 @@ object XlsxBook {
             for (s in now) if (s.origin != null) s.extra?.let { e ->
                 t.add(e)
                 if (s.objects.any { it.gone }) for (o in s.objects) if (o.gone) when (o.kind) { SheetObject.IMAGE -> t.images--; SheetObject.CHART -> t.charts--; SheetObject.SHAPE -> t.shapes--; else -> t.others-- }
+                t.rules -= e.rules - s.rules.count { it.from != null }
                 if (s.notes.isNotEmpty() && !(s.rowMap.identity && s.colMap.identity)) t.notes -= s.notes.keys.count { k -> s.rowMap.toNew((k shr 32).toInt()) < 0 || s.colMap.toNew(k.toInt()) < 0 }
             }
         }
@@ -573,7 +592,7 @@ internal class SheetReader(
         // baris tersembunyi & tingginya yang asli: bila saringanlah yang menyembunyikannya, tingginya kembali saat saringan dilepas
         val hid = java.util.BitSet(); val hidH = HashMap<Int, Float>(); var filter: SheetFilter? = null; var viewed = false
         var maxCol = -1; var row = -1; var col = -1; var defRowHt = 15f; var count = 0      // jumlah baris sampai isi terakhir
-        val k = CellRec(); val tableIds = ArrayList<String>(); var drawing: String? = null
+        val k = CellRec(); val tableIds = ArrayList<String>(); var drawing: String? = null; val rules = RuleXml.Reader(styles)
         val x = RawXml(RawXml.reader(pk.open(m.path) ?: return))
         try {
             while (true) {
@@ -627,7 +646,7 @@ internal class SheetReader(
                     x.isName("tablePart") -> x.attr("r:id")?.let { tableIds.add(it) }
                     x.isName("drawing") -> drawing = x.attr("r:id")
                     x.isName("sheetView") -> { val v = XmlEl.parse(x.element()); if (!viewed) { viewed = true; sheet.freeze = FilterXml.freeze(v); if (!sheet.freeze.none) inv.freeze = true } }
-                    x.isName("cfRule") -> inv.rules++
+                    x.isName("conditionalFormatting") -> if (x.kind == RawXml.OPEN) { val e = XmlEl.parse(x.element()); if (e["sqref"] != null) rules.main(e) else rules.ext(e) }
                     x.isName("dataValidation") -> inv.checks++
                     x.isName("hyperlink") -> inv.links++
                     x.isName("autoFilter") -> { inv.filter = true; filter = FilterXml.read(XmlEl.parse(x.element()), styles::paint) }
@@ -668,6 +687,7 @@ internal class SheetReader(
         for ((c, w) in colW) if (c < sheet.cols + SPARE_COLS) sheet.colW.set(c, w)
         sheet.origin = SheetOrigin(m.index, m.name, count, sheet.cols)
         sheet.filters = filters; sheet.hadFilter = filter != null
+        sheet.rules = rules.done(); sheet.rulesFrom = sheet.rules; inv.rules += sheet.rules.size
         if (!hid.isEmpty && filters.any { it.active }) {
             val veil = java.util.BitSet()
             for (f in filters) if (f.active) SheetFilters.range(sheet, f)?.let { g -> var r = hid.nextSetBit(g.top + 1); while (r in 0..g.bottom) { veil.set(r); sheet.rowH.set(r, hidH[r]); r = hid.nextSetBit(r + 1) } }

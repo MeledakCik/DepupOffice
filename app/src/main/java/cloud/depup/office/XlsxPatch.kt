@@ -299,9 +299,12 @@ internal class StylePatch(private val sb: StyleBook, private val currency: Strin
                 else -> return 0
             }
         }
+        if (st.fmt.isNotEmpty() && code == XlsxHtml.BUILTIN[14] && code !in fmtIds) return 14      // tanggal pendek mengikuti wilayah pembukanya
+        return fmtId(code)
+    }
+    private fun fmtId(code: String): Int {
         fmtIds[code]?.let { return it }
         XlsxHtml.BUILTIN.entries.firstOrNull { it.value == code && it.key != 14 }?.let { return it.key }
-        if (st.fmt.isNotEmpty() && code == XlsxHtml.BUILTIN[14]) return 14      // tanggal pendek mengikuti wilayah pembukanya
         return nextFmt++.also { fmtIds[code] = it; extra.getOrPut("numFmts") { ArrayList() }.add(el("numFmt", "numFmtId" to it.toString(), "formatCode" to code).toString()) }
     }
 
@@ -311,6 +314,19 @@ internal class StylePatch(private val sb: StyleBook, private val currency: Strin
         val rgb = argb(c.rgb)
         return add("dxfs", if (c.font) "<${p}dxf><${p}font>" + (if (c.rgb == 0) "<${p}color auto=\"1\"/>" else "<${p}color rgb=\"$rgb\"/>") + "</${p}font></${p}dxf>"
             else if (c.rgb == 0) "<${p}dxf><${p}fill><${p}patternFill patternType=\"none\"/></${p}fill></${p}dxf>" else "<${p}dxf><${p}fill><${p}patternFill patternType=\"solid\"><${p}fgColor rgb=\"$rgb\"/><${p}bgColor rgb=\"$rgb\"/></${p}patternFill></${p}fill></${p}dxf>")
+    }
+    /** Gaya diferensial untuk format bersyarat; yang sama persis dipakai lagi. */
+    fun dxf(l: RuleLook): Int { for (i in items("dxfs").indices) if (sb.look(i) == l) return i; return ruled.getOrPut(l) { add("dxfs", dxfEl(l, p + "dxf").toString()) } }
+    private val ruled = HashMap<RuleLook, Int>()
+    fun dxfEl(l: RuleLook, name: String): XmlEl {
+        val e = XmlEl(name)
+        fun flag(n: String, on: Boolean?) = on?.let { v -> el(n).also { if (!v) it["val"] = "0" } }
+        val f = listOfNotNull(flag("b", l.bold), flag("i", l.italic), flag("strike", l.strike), l.underline?.let { v -> el("u").also { if (!v) it["val"] = "none" } }, if (l.color != 0) el("color", "rgb" to argb(l.color)) else null)
+        if (f.isNotEmpty()) e.kids.add(el("font").also { it.kids.addAll(f) })
+        if (l.fmt.isNotEmpty()) e.kids.add(el("numFmt", "numFmtId" to fmtId(l.fmt).toString(), "formatCode" to l.fmt))
+        if (l.fill != 0) e.kids.add(el("fill").also { x -> x.kids.add(el("patternFill").also { it.kids.add(el("bgColor", "rgb" to argb(l.fill))) }) })
+        if (l.edged) e.kids.add(el("border").also { x -> for ((n, b) in listOf("left" to l.bL, "right" to l.bR, "top" to l.bT, "bottom" to l.bB)) if (b != RuleLook.KEEP) x.kids.add(el(n, "style" to Border.nameOf(Border.kind(b))).also { it.kids.add(el("color", "rgb" to argb(Border.rgb(b)))) }) })
+        return e
     }
     /** Warna sebuah dxf di berkas asal. */
     fun paint(i: Int): IntArray = sb.paint(i)

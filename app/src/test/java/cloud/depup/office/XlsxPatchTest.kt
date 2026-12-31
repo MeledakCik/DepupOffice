@@ -79,7 +79,8 @@ class XlsxPatchTest {
         }
         assertEquals(emptyList<String>(), s.report.notes)
         val i = s.report.inventory
-        assertEquals(listOf(3, 2, 1, 2, 6, 2, 1, 3), listOf(i.charts, i.images, i.shapes, i.notes, i.rules, i.checks, i.tables, i.sparks))
+        // bilah data yang terbagi di badan lembar dan di perluasannya dihitung satu aturan
+        assertEquals(listOf(3, 2, 1, 2, 5, 2, 1, 3), listOf(i.charts, i.images, i.shapes, i.notes, i.rules, i.checks, i.tables, i.sparks))
         assertTrue(i.freeze && i.filter && i.page && i.protect)
         assertEquals(2, i.hiddenSheets); assertEquals(1, i.chartSheets)
     }
