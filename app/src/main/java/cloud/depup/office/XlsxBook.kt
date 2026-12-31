@@ -711,7 +711,7 @@ internal class SheetReader(
         val rels = pk.rels(path)
         val list = SheetObject.read(path, root) { id -> rels[id]?.takeIf { !it.external && pk.has(it.target) }?.target }.map { SheetObject.measured(it, sheet) }
         for (o in list) when (o.kind) { SheetObject.IMAGE -> inv.images++; SheetObject.CHART -> inv.charts++; SheetObject.SHAPE -> inv.shapes++; else -> inv.others++ }
-        sheet.objects = list
+        sheet.objects = list; sheet.objectsFrom = list
     }
 
     private fun notes(path: String, sheet: SheetData) {
