@@ -15,10 +15,13 @@ import kotlin.math.min
 /**
  * Isi yang melayang di atas kisi — gambar, grafik, bentuk: diuraikan di latar dari salinan berkas aslinya, digambar oleh
  * [ScenePaint]. Grafik mengikuti sel yang diedit: nilainya dibaca lagi hanya bila isi buku kerja berubah, lalu mengalir
- * dari bentuk lama ke bentuk baru. Semua anggota dipakai di thread UI; hanya [worker] yang menyentuh berkasnya.
+ * dari bentuk lama ke bentuk baru. Grafik yang dibuat atau diubah di editor ([SheetObject.own]) dibaca dari XML-nya sendiri.
+ * Semua anggota dipakai di thread UI; hanya [worker] yang menyentuh berkasnya.
+ *
+ * [feed] = pembaca nilai sel; true = untuk grafik buatan editor (rujukannya sudah memakai letak sekarang).
  */
-internal class SheetArt(private val ctx: Context, private val src: File, private val feed: () -> SheetFeed, private val changed: () -> Unit) {
-    class Item(val chart: ChartSpec?, val anchor: XmlEl?, private val rel: Map<String, String>, val title: String, val note: String) {
+internal class SheetArt(private val ctx: Context, private val src: File, private val tint: IntArray, private val feed: (Boolean) -> SheetFeed, private val changed: () -> Unit) {
+    class Item(val chart: ChartSpec?, val anchor: XmlEl?, private val rel: Map<String, String>, val title: String, val note: String, val body: ChartBody? = null) {
         var scene: Scene? = null; var w = 0.0; var h = 0.0
         var data: ChartData? = null; var was: ChartData? = null; var flow = 0L
         /** Isi buku kerja saat datanya dibaca; −1 = belum. */
@@ -26,17 +29,23 @@ internal class SheetArt(private val ctx: Context, private val src: File, private
         /** Mulai tumbuh; 0 = belum pernah tampil, −1 = tidak dianimasikan. */
         var born = 0L
         var live = false
+        /** Rupa sebelum isinya diganti; memudar di bawah yang baru sejak [turned]. */
+        var old: Scene? = null; var turned = 0L
         fun part(id: String) = rel[id]
     }
     private class Pic(val bmp: Bitmap, val px: Int, val at: Long)
 
     private val items = HashMap<String, Item>()
+    /** Grafik yang dibuat atau diubah di editor. */
+    private val mine = HashMap<String, Item>()
+    /** Isi yang terakhir digambar untuk tiap objek. */
+    private val shown = HashMap<String, Item>()
     private val paint by lazy { ScenePaint(ctx) }
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor { r -> Thread(null, r, "depup-objek", 2L * 1024 * 1024).apply { isDaemon = true; priority = Thread.NORM_PRIORITY - 1 } }
     private var pkg: XlsxPackage? = null
     @Volatile private var closed = false
-    private var stamp = 0; private var fed: SheetFeed? = null
+    private var stamp = 0; private val fed = arrayOfNulls<SheetFeed>(2)
 
     private val pics = object : android.util.LruCache<String, Pic>(Perf.bitmapCacheBytes() / 2) { override fun sizeOf(k: String, v: Pic) = v.bmp.allocationByteCount }
     private val waiting = HashSet<String>(); private val broken = HashSet<String>()
@@ -47,10 +56,10 @@ internal class SheetArt(private val ctx: Context, private val src: File, private
     init { Perf.onTrim(trim) }
 
     fun load(objects: List<SheetObject>) {
-        val parts = objects.groupBy { it.part }; if (parts.isEmpty()) { loaded = true; return }
+        val parts = objects.filter { !it.made }.groupBy { it.part }; if (parts.isEmpty()) { loaded = true; return }
         later {
             val pk = pkg ?: XlsxPackage(src).also { pkg = it }
-            val th = XlsxBook.theme(pk); val warm = ScenePaint(ctx)
+            val th = tint; val warm = ScenePaint(ctx)
             for ((part, list) in parts) {
                 if (closed) return@later
                 val out = HashMap<String, Item>()
@@ -63,7 +72,7 @@ internal class SheetArt(private val ctx: Context, private val src: File, private
                         Item(spec, null, rel, spec?.let { ChartData.of(it) { null }.title } ?: o.name, spec?.kindName ?: "Grafik ini tampil utuh di Excel")
                     } else Item(null, anchors.getOrNull(o.index)?.second, rel, o.alt.ifEmpty { o.name }, "")
                 } catch (_: Exception) { Item(null, null, rel, o.name, "Tampil utuh di Excel") }
-                main.post { if (!closed) { theme = th; items.putAll(out); changed() } }
+                main.post { if (!closed) { items.putAll(out); changed() } }
             }
             main.post { loaded = true }
         }
@@ -75,19 +84,40 @@ internal class SheetArt(private val ctx: Context, private val src: File, private
         if (closed) return
         closed = true; Perf.removeTrim(trim); main.removeCallbacksAndMessages(null)
         try { worker.execute { try { pkg?.close() } catch (_: Exception) {} } } catch (_: Exception) {}
-        worker.shutdown(); items.clear(); pics.evictAll()
+        worker.shutdown(); items.clear(); mine.clear(); shown.clear(); pics.evictAll()
     }
 
     /** Isi sel berubah: grafik membaca ulang nilainya saat digambar berikutnya. */
-    fun stale() { stamp++; fed = null }
+    fun stale() { stamp++; fed.fill(null) }
 
-    fun item(o: SheetObject): Item? = items[key(o)]
-    fun data(o: SheetObject): ChartData? { val it = items[key(o)] ?: return null; it.chart?.let { s -> read(it, s, 0L) }; return it.data }
+    fun item(o: SheetObject): Item? {
+        val k = key(o); val own = o.own ?: return items[k]
+        mine[k]?.takeIf { it.body == own }?.let { return it }
+        val s = own.spec(tint); return Item(s, null, emptyMap(), o.name, s?.kindName ?: "Grafik ini tampil utuh di Excel", own).also { mine[k] = it }
+    }
+    fun data(o: SheetObject): ChartData? { val it = item(o) ?: return null; it.chart?.let { s -> read(it, s, 0L) }; return it.data }
+    /** Data grafik berisi [s] yang belum dipasang di lembar (pratinjau di layar pembuatnya). */
+    fun data(s: ChartSpec): ChartData = try { ChartData.of(s, fresh(true).feed(s.visOnly)) } catch (_: Exception) { ChartData.of(s) { null } }
+    val colors get() = tint
+    /** Tidak perlu tumbuh saat tampil: sudah diperlihatkan oleh layar pembuatnya. */
+    fun settle(o: SheetObject) { item(o)?.let { it.born = -1L; it.old = null; shown[key(o)] = it } }
+
+    /** Isi grafik [o] yang siap disunting, dibaca di latar bila masih milik berkasnya; null = tidak bisa disunting di sini. */
+    fun body(o: SheetObject, then: (ChartBody?) -> Unit) {
+        o.own?.let { then(it); return }
+        val m = o.media; if (m == null || items[key(o)]?.chart == null) { then(null); return }
+        later {
+            val root = try { (pkg ?: XlsxPackage(src).also { pkg = it }).doc(m)?.root } catch (_: Exception) { null }
+            main.post { if (!closed) then(root?.let { r -> val f = feed(false); val now = fresh(true); try { ChartBody.adopt(r, f::place) { x -> now.areas(x) != null } } catch (_: Exception) { null } }) }
+        }
+    }
+
+    private fun fresh(own: Boolean): SheetFeed { val i = if (own) 1 else 0; return fed[i] ?: feed(own).also { fed[i] = it } }
 
     private fun read(it: Item, s: ChartSpec, now: Long) {
         if (it.stamp == stamp && it.data != null) return
         it.stamp = stamp
-        val f = fed ?: feed().also { x -> fed = x }
+        val f = fresh(it.body != null)
         val d = try { ChartData.of(s, f.feed(s.visOnly)) } catch (_: Exception) { ChartData.of(s) { null } }
         val old = it.data
         if (old != null && d.same(old)) return
@@ -103,7 +133,16 @@ internal class SheetArt(private val ctx: Context, private val src: File, private
      * tumbuh. true = masih bergerak, minta frame berikutnya.
      */
     fun draw(c: Canvas, o: SheetObject, box: RectF, unit: Float, calm: Boolean, now: Long): Boolean {
-        val it = items[key(o)]
+        val it = item(o); val k = key(o); val was = shown[k]
+        if (it != null && was !== it) {
+            shown[k] = it
+            // isinya diganti: jenis lain tumbuh dari awal, ubahan kecil cukup memudar; nilai yang sebentuk mengalir
+            if (was != null) {
+                val same = was.chart?.kindName == it.chart?.kindName; val move = Motion.on() && calm
+                it.old = if (move) was.scene else null; it.turned = now; it.born = if (same || !move) -1L else now; it.scene = null
+                if (same && move && it.chart != null) { read(it, it.chart, 0L); val a = was.data; val b = it.data; if (a != null && b != null && b.near(a) && !b.v.indices.all { i -> b.v[i].contentEquals(a.v[i]) }) { it.was = a; it.flow = now } }
+            }
+        }
         val w = max(0.01, (box.width() / unit).toDouble()); val h = max(0.01, (box.height() / unit).toDouble())
         var moving = false
         val sc: Scene? = if (it == null) card(w, h, "", "") else if (it.chart != null) {
@@ -115,19 +154,20 @@ internal class SheetArt(private val ctx: Context, private val src: File, private
             if (t >= 1) it.was = null
             it.scene
         } else {
-            if (it.scene == null || abs(it.w - w) > 0.5 || abs(it.h - h) > 0.5) { it.scene = it.anchor?.let { a -> SheetShape.scene(a, w, h, th(), paint) { id -> it.part(id) } } ?: card(w, h, it.title, it.note); it.w = w; it.h = h }
+            if (it.scene == null || abs(it.w - w) > 0.5 || abs(it.h - h) > 0.5) { it.scene = it.anchor?.let { a -> SheetShape.scene(a, w, h, tint, paint) { id -> it.part(id) } } ?: card(w, h, it.title, it.note); it.w = w; it.h = h }
             it.scene
         }
         if (sc == null) return moving
         fading = false; fades = true
-        c.save(); c.translate(box.left, box.top); c.scale(unit, unit)
-        paint.draw(c, sc) { p -> bitmap(p, unit) }
+        val turn = it?.old?.let { _ -> (now - it.turned) / TURN.toFloat() } ?: 1f
+        if (turn >= 1f) it?.old = null
+        c.save(); c.translate(box.left, box.top)
+        it?.old?.let { q -> c.save(); c.scale(box.width() / q.w.toFloat(), box.height() / q.h.toFloat()); paint.draw(c, q) { null }; c.restore(); c.saveLayerAlpha(0f, 0f, box.width(), box.height(), (turn.coerceIn(0f, 1f) * 255).toInt()); moving = true }
+        c.scale(unit, unit); paint.draw(c, sc) { p -> bitmap(p, unit) }
+        if (it?.old != null) c.restore()
         c.restore(); fades = false
         return moving || fading
     }
-
-    private var theme: IntArray? = null
-    private fun th(): IntArray = theme ?: items.values.firstNotNullOfOrNull { it.chart?.th } ?: StyleBook.theme(null)
 
     /** Kartu pengganti: isi yang belum dimuat atau yang hanya bisa ditampilkan Excel. */
     private fun card(w: Double, h: Double, title: String, note: String): Scene {
@@ -185,14 +225,15 @@ internal class SheetArt(private val ctx: Context, private val src: File, private
 
     /** Gambar vektor baru milik pemanggil (aman dipakai thread lain); null = belum dimuat / tidak bisa digambar. */
     fun scene(o: SheetObject, w: Double, h: Double): Scene? {
-        val it = items[key(o)] ?: return null
+        val it = item(o) ?: return null
         it.chart?.let { s -> read(it, s, 0L); return ChartScene.build(s, it.data!!, w, h, paint) }
-        return it.anchor?.let { a -> SheetShape.scene(a, w, h, th(), paint) { id -> it.part(id) } }
+        return it.anchor?.let { a -> SheetShape.scene(a, w, h, tint, paint) { id -> it.part(id) } }
     }
 
     companion object {
         fun key(o: SheetObject) = o.key
         const val GROW = 820L
         const val FLOW = 420L
+        const val TURN = 240L
     }
 }

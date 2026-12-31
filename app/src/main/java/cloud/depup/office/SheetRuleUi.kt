@@ -2,7 +2,6 @@ package cloud.depup.office
 
 import android.annotation.SuppressLint
 import android.app.Dialog
-import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.os.Bundle
@@ -16,16 +15,12 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
-import androidx.activity.BackEventCompat
-import androidx.activity.ComponentDialog
-import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -72,11 +67,7 @@ internal class SheetRuleUi(private val act: AppCompatActivity, private val host:
     private var dialog: Dialog? = null
     private var out: () -> Unit = {}
     private lateinit var body: LinearLayout
-    private lateinit var pane: FrameLayout
-    private lateinit var title: TextView
-    private lateinit var note: TextView
-    private lateinit var badge: ImageView
-    private lateinit var arrow: ImageView
+    private val pages = SheetPages(act) { out() }
     private val ground get() = if (C.dark) 0xFF121214.toInt() else C.BG
 
     // ================= BUKA & TUTUP =================
@@ -105,22 +96,15 @@ internal class SheetRuleUi(private val act: AppCompatActivity, private val host:
         val h = min((act.resources.displayMetrics.heightPixels * 0.52f).toInt(), act.dp(470)).coerceAtLeast(act.dp(240))
         val d = act.sheet(0.16f) { b, dismiss ->
             body = b; out = dismiss
-            act.sheetHeader(b, R.drawable.ic_rules, C.TEAL, C.TEAL_BG, "Format bersyarat", " ", dismiss)
-            val head = b.getChildAt(b.childCount - 1) as LinearLayout; val box = head.getChildAt(0) as FrameLayout; val words = head.getChildAt(1) as LinearLayout
-            title = words.getChildAt(0) as TextView; title.maxLines = 1; title.ellipsize = TextUtils.TruncateAt.END; note = tail(words); badge = box.getChildAt(0) as ImageView
-            arrow = act.icon(R.drawable.ic_back, C.TEAL, 22).apply { alpha = 0f; box.addView(this, FrameLayout.LayoutParams(act.dp(22), act.dp(22), Gravity.CENTER)) }
-            box.setOnClickListener { if (stack.size > 1) pop() }; box.isClickable = false; box.isFocusable = false
-            pane = FrameLayout(act); b.addView(pane, LinearLayout.LayoutParams(-1, h))
+            pages.head(b, R.drawable.ic_rules, "Format bersyarat", dismiss); b.addView(pages.pane, LinearLayout.LayoutParams(-1, h))
         }
         dialog = d
         d.setOnDismissListener { gone = true; turn++; job.shutdownNow(); host.trial(null, false); host.closed() }
-        fitPane(d, body, pane) { h }
-        (d as? ComponentDialog)?.let { it.onBackPressedDispatcher.addCallback(it, back) }
+        fitPane(d, body, pages.pane) { h }
+        pages.attach(d)
         body.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> ui.removeCallbacks(cover); ui.post(cover) }
-        push(gallery())
+        pages.push(gallery())
     }
-    private fun tail(v: LinearLayout): TextView = (if (v.childCount > 1) v.getChildAt(1) as TextView else act.tv("", 13f, C.MUTED).also { v.add(it, top = 2) }).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
-
     private var covered = Int.MIN_VALUE
     private val cover = Runnable { cover() }
     /** Kisi menggeser rentangnya ke bagian yang masih tampak di atas lembar ini. */
@@ -130,52 +114,14 @@ internal class SheetRuleUi(private val act: AppCompatActivity, private val host:
         covered = y; host.covered(y, (draft?.areas ?: host.targets[0].areas).firstOrNull())
     }
 
-    // ================= HALAMAN =================
-
-    /** Satu halaman di dalam lembar; [back] dijalankan saat halaman di atasnya ditutup. */
-    private class Page(val view: View, val name: String, val note: () -> String, val back: () -> Unit = {})
-    private val stack = ArrayList<Page>()
-
-    private val back = object : OnBackPressedCallback(false) {
-        override fun handleOnBackProgressed(e: BackEventCompat) {
-            val w = pane.width.toFloat(); val p = stack.last().view; val q = stack[stack.size - 2].view; q.visibility = View.VISIBLE
-            p.animate().cancel(); q.animate().cancel(); p.translationX = w * 0.32f * e.progress; q.translationX = -w * UNDER * (1f - 0.4f * e.progress)
-        }
-        override fun handleOnBackCancelled() { slide(stack.last().view, 0f, Motion.MED); slide(stack[stack.size - 2].view, -pane.width * UNDER, Motion.MED) }
-        override fun handleOnBackPressed() = pop()
-    }
-    private fun slide(v: View, x: Float, ms: Long, then: () -> Unit = {}) { if (!Motion.on()) { v.translationX = x; then(); return }; v.animate().translationX(x).setStartDelay(0).setDuration(ms).setInterpolator(Motion.ENTER).withEndAction(then).start() }
-
-    private fun push(p: Page) {
-        val old = stack.lastOrNull(); stack.add(p); hideKeys(); pane.addView(p.view, FrameLayout.LayoutParams(-1, -1)); header(p)
-        if (old == null) return
-        old.view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        if (Motion.on()) p.view.translationX = pane.width.toFloat()
-        slide(p.view, 0f, Motion.SLOW); slide(old.view, -pane.width * UNDER, Motion.SLOW) { if (stack.lastOrNull() !== old) old.view.visibility = View.INVISIBLE }
-    }
-    private fun pop() {
-        if (stack.size < 2) { out(); return }
-        val p = stack.removeAt(stack.size - 1); val q = stack.last(); hideKeys()
-        q.view.animate().cancel(); q.view.visibility = View.VISIBLE; q.view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO; q.back(); header(q)
-        slide(q.view, 0f, Motion.MED + 60L); slide(p.view, pane.width.toFloat(), Motion.MED + 60L) { pane.removeView(p.view) }
-    }
-    /** Judul berganti bersama halamannya; ikonnya berputar menjadi panah kembali. */
-    private fun header(p: Page) {
-        val deep = stack.size > 1; val box = badge.parent as View; back.isEnabled = deep
-        title.morphText(p.name); note.morphText(p.note())
-        fun turn(v: View, on: Boolean, r: Float) { if (!Motion.on() || stack.size == 1 && !on) { v.alpha = if (on) 1f else 0f; v.rotation = 0f; return }; v.animate().alpha(if (on) 1f else 0f).rotation(if (on) 0f else r).setDuration(Motion.MED).setInterpolator(Motion.STANDARD).start() }
-        turn(badge, !deep, 90f); if (deep && arrow.alpha == 0f) arrow.rotation = -90f; turn(arrow, deep, -90f)
-        box.isClickable = deep; box.isFocusable = deep; box.contentDescription = if (deep) "Kembali" else null; box.importantForAccessibility = if (deep) View.IMPORTANT_FOR_ACCESSIBILITY_YES else View.IMPORTANT_FOR_ACCESSIBILITY_NO
-    }
-
     // ================= GALERI =================
 
     private lateinit var home: LinearLayout
     private var shownRules: List<SheetRule>? = null
 
-    private fun gallery(): Page {
+    private fun gallery(): SheetPages.Page {
         val roll = PaneScroll(act); home = act.vbox().apply { setPadding(0, act.dp(2), 0, act.dp(22)) }; roll.addView(home); fill(false)
-        return Page(roll, "Format bersyarat", { place(host.targets[0]) }) { host.trial(null, false); draft = null; was = null; if (shownRules !== s.rules) fill(true) }
+        return SheetPages.Page(roll, "Format bersyarat", { place(host.targets[0]) }) { host.trial(null, false); draft = null; was = null; if (shownRules !== s.rules) fill(true) }
     }
     private fun place(t: RuleMaker.Target) = t.label + RuleMaker.ref(t.areas).let { if (t.label.endsWith(it) || t.label.startsWith("Sel ")) "" else " · $it" }
 
@@ -227,18 +173,12 @@ internal class SheetRuleUi(private val act: AppCompatActivity, private val host:
         val a = target(false).areas; var n = 0
         fun tiles(name: String, l: List<Pair<String, SheetRule>>) {
             home.label(name, if (home.childCount == 0) 4 else 18)
-            home.wide(rolling(l.map { (w, r) -> val t = RuleThumb(act, art, r, 14, true); t.play(160L + n++ * 34L); PickTile(act, t, 72, 52, w) { begin(r) } }), 8)
+            home.wide(act.rolling(l.map { (w, r) -> val t = RuleThumb(act, art, r, 14, true); t.play(160L + n++ * 34L); PickTile(act, t, 72, 52, w) { begin(r) } }), 8)
         }
         tiles("Bilah data", RuleMaker.BARS.mapIndexed { i, c -> "Bilah data ${RuleMaker.BAR_NAMES[i]}" to RuleMaker.bar(a, c) })
         tiles("Skala warna", RuleMaker.SCALES.mapIndexed { i, l -> "Skala warna ${RuleMaker.SCALE_NAMES[i].lowercase()}" to RuleMaker.scale(a, l) })
         tiles("Set ikon", COMMON.map { "Set ikon ${RuleGlyphs.of(it)?.label}" to RuleMaker.icons(a, it) })
     }
-    /** Deretan yang digulir mendatar sampai ke tepi lembar. */
-    private fun rolling(l: List<View>, gap: Int = 8): HorizontalScrollView = HorizontalScrollView(act).apply {
-        isHorizontalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER; clipToPadding = false
-        addView(act.hbox().apply { setPadding(act.dp(16), 0, act.dp(16 - gap).coerceAtLeast(0), 0); clipChildren = false; for (v in l) addView(v, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = act.dp(gap) }) })
-    }
-
     /** Syarat ya/tidak: tiap kartu mencontohkan artinya dalam tabel kecil. */
     private fun marks(text: Boolean) {
         home.label("Sorot sel", if (home.childCount == 0) 4 else 18)
@@ -291,7 +231,7 @@ internal class SheetRuleUi(private val act: AppCompatActivity, private val host:
     private fun edit(r: SheetRule) = read(r.areas) { facts = it; begin(r, r) }
 
     private fun begin(r: SheetRule, from: SheetRule? = null) {
-        if (gone || stack.size > 2) return
+        if (gone || pages.depth > 2) return
         draft = r; was = from; span = null; for (i in raw.indices) raw[i] = r.args.getOrNull(i)?.let { typed(it) }.orEmpty()
         val v = act.vbox().apply { setBackgroundColor(ground); isClickable = true }
         strip = RuleStrip(act, host); v.addView(strip, LinearLayout.LayoutParams(-1, act.dp(50)).apply { setMargins(act.dp(20), act.dp(2), act.dp(20), act.dp(4)) })
@@ -302,11 +242,11 @@ internal class SheetRuleUi(private val act: AppCompatActivity, private val host:
         }
         if (!r.kind.graded) looks()
         where()
-        if (!r.kind.graded) form.side(act.switchRow("Berhenti di sini", "Aturan di bawahnya tidak diperiksa lagi untuk sel yang memenuhi syarat ini", r.stop) { x -> change { it.copy(stop = x) } }, 18)
+        if (!r.kind.graded) form.side(act.switchRow("Berhenti di sini", "Aturan di bawahnya tidak diperiksa lagi untuk sel yang memenuhi syarat ini", r.stop, C.TEAL) { x -> change { it.copy(stop = x) } }, 18)
         val foot = act.hbox().apply { setPadding(act.dp(12), act.dp(8), act.dp(12), act.dp(16)) }
         if (from != null) foot.add(act.btn("Hapus", false, C.TEXT, R.drawable.ic_trash) { drop(from) }, w = ViewGroup.LayoutParams.WRAP_CONTENT, side = 4)
         applyBox = act.btn("Terapkan", true, C.TEAL) { done() }; apply = (applyBox as ViewGroup).getChildAt(0) as TextView; foot.add(applyBox, w = 0, weight = 1f, side = 4); v.add(foot)
-        push(Page(v, nameOf(r), { placeNow() }))
+        pages.push(SheetPages.Page(v, nameOf(r), { placeNow() }))
         changed(true); cover(true)
     }
     /** Judul halaman mengikuti syarat yang sedang dipilih. */
@@ -332,7 +272,7 @@ internal class SheetRuleUi(private val act: AppCompatActivity, private val host:
     private fun changed(wave: Boolean = false, wait: Long = 0L) {
         if (gone) return
         val d = draft ?: return; val r = ready(); val old = was; val l = if (r != null) RuleMaker.put(s.rules, r, old?.id ?: 0) else if (old != null) s.rules.filter { it.id != old.id } else s.rules
-        host.trial(l, wave); facts?.let { strip.show(it.sample(d, today)) }; count(r, l, wait); title.morphText(nameOf(d))
+        host.trial(l, wave); facts?.let { strip.show(it.sample(d, today)) }; count(r, l, wait); pages.rename(nameOf(d))
     }
 
     private fun count(r: SheetRule?, l: List<SheetRule>, wait: Long) {
@@ -359,7 +299,7 @@ internal class SheetRuleUi(private val act: AppCompatActivity, private val host:
     }
     private fun drop(r: SheetRule) { host.commit("Hapus format bersyarat", s.rules.filter { it.id != r.id }); leave() }
     /** Dibuka dari daftar aturan: kembali ke sana; selain itu lembarnya ditutup supaya hasilnya terlihat. */
-    private fun leave() { if (stack.size > 2) pop() else out() }
+    private fun leave() { if (pages.depth > 2) pages.pop() else out() }
 
     // ---------- potongan formulir ----------
 
@@ -367,21 +307,9 @@ internal class SheetRuleUi(private val act: AppCompatActivity, private val host:
     private fun LinearLayout.wide(v: View, top: Int = 0) = addView(v, LinearLayout.LayoutParams(-1, -2).apply { topMargin = act.dp(top) })
     private fun LinearLayout.label(t: String, top: Int) = side(act.tv(t, 13f, C.MUTED, true).apply { markHeading() }, top)
 
-    /** Deretan pilihan berupa kapsul; yang terpilih berwarna dan digulir ke tengah. */
-    private inner class Chips(private val labels: List<String>, private var on: Int, flow: Boolean = false, private val pick: (Int) -> Unit) {
-        private val chips = labels.mapIndexed { i, w ->
-            act.tv(w, 13.5f, C.TEXT, true).apply { gravity = Gravity.CENTER; minHeight = act.dp(40); setPadding(act.dp(14), 0, act.dp(14), 0); isClickable = true; isFocusable = true; maxLines = 1; setOnClickListener { haptic(this); hideKeys(); set(i); pick(i) }; springPress(0.94f) }
-        }
-        val view: View = if (flow) FlowRow(act, act.dp(8), act.dp(8)).also { f -> chips.forEach { f.addView(it) } } else rolling(chips).also { r -> r.onceLaid { center(r, false) } }
-        init { paint() }
-        fun set(i: Int) { on = i; paint(); (view as? HorizontalScrollView)?.let { center(it, true) } }
-        private fun paint() { chips.forEachIndexed { i, t -> val x = i == on; t.fillTo(if (x) C.TEAL else C.SURFACE, 100); t.setTextColor(if (x) C.ON_TEAL else C.TEXT); t.isSelected = x; t.contentDescription = labels[i] + if (x) ", dipilih" else "" } }
-        private fun center(r: HorizontalScrollView, smooth: Boolean) { val v = chips.getOrNull(on) ?: return; val x = (v.left - (r.width - v.width) / 2).coerceAtLeast(0); if (smooth && Motion.on()) r.smoothScrollTo(x, 0) else r.scrollTo(x, 0) }
-    }
-    /** Saran yang langsung mengisi kotaknya. */
-    private fun hints(l: List<Pair<String, () -> Unit>>): View = rolling(l.map { (w, go) ->
-        act.tv(w, 13f, C.TEAL, true).apply { gravity = Gravity.CENTER; minHeight = act.dp(36); maxWidth = act.dp(180); maxLines = 1; ellipsize = TextUtils.TruncateAt.END; setPadding(act.dp(13), 0, act.dp(13), 0); background = act.rippleBg(100, C.TEAL_SOFT); isClickable = true; isFocusable = true; contentDescription = "Isi dengan $w"; setOnClickListener { haptic(this); go() }; springPress(0.94f) }
-    }, 6)
+    @Suppress("FunctionName")
+    private fun Chips(labels: List<String>, on: Int, flow: Boolean = false, pick: (Int) -> Unit) = ChipRow(act, labels, on, flow, { hideKeys() }, pick)
+    private fun hints(l: List<Pair<String, () -> Unit>>) = act.hintRow(l)
     private fun warning() = act.tv("", 13f, C.ERROR).apply { visibility = View.GONE; accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
     private fun TextView.say(w: String?) { if (w != null && text.toString() != w) text = w; showIf(w != null) }
     private fun menu(p: View, l: List<String>, pick: (Int) -> Unit) { val m = android.widget.PopupMenu(act, p); l.forEachIndexed { i, w -> m.menu.add(0, i, i, w) }; m.setOnMenuItemClickListener { pick(it.itemId); true }; m.show() }
@@ -451,7 +379,7 @@ internal class SheetRuleUi(private val act: AppCompatActivity, private val host:
 
     private fun average() {
         form.side(act.sheetSegments(listOf("Di atas", "Di bawah"), if (draft!!.low) 1 else 0) { i -> change { it.copy(low = i == 1) } })
-        val same = act.switchRow("Termasuk yang tepat sama", "Nilai yang sama dengan rata-rata ikut tersorot", draft!!.equal) { x -> change { it.copy(equal = x) } }
+        val same = act.switchRow("Termasuk yang tepat sama", "Nilai yang sama dengan rata-rata ikut tersorot", draft!!.equal, C.TEAL) { x -> change { it.copy(equal = x) } }
         form.side(act.stepRow("Jarak dari rata-rata", "Dalam simpangan baku; 0 = tepat dari rata-ratanya", draft!!.dev, 0, 3, { "$it" }) { n -> change { it.copy(dev = n) }; same.showIf(n == 0) }, 10)
         form.side(same, 8); if (draft!!.dev > 0) same.visibility = View.GONE
     }
@@ -476,7 +404,7 @@ internal class SheetRuleUi(private val act: AppCompatActivity, private val host:
         fun pick(l: RuleLook) { change { it.copy(look = l) }; paint() }
         for ((n, l) in RuleMaker.LOOKS) tiles.add(PickTile(act, RuleThumb(act, art, SheetRule(RuleKind.FILLED, emptyList(), l), 14, true), 54, 46, "Gaya $n") { pick(l) })
         val more = PickTile(act, ImageView(act).apply { setImageResource(R.drawable.ic_palette); setColorFilter(C.TEXT); scaleType = ImageView.ScaleType.CENTER_INSIDE; setPadding(act.dp(12), act.dp(12), act.dp(12), act.dp(12)) }, 54, 46, "Atur gaya sendiri") { own.showIf(own.visibility != View.VISIBLE) }
-        form.wide(rolling(tiles + more), 8)
+        form.wide(act.rolling(tiles + more), 8)
         own = custom { pick(it) }; own.visibility = View.GONE; form.side(own, 10)
         paint = { val x = draft!!.look; tiles.forEachIndexed { i, t -> t.on = RuleMaker.LOOKS[i].second == x }; more.on = tiles.none { it.on }; redraw() }; paint()
         if (more.on) own.visibility = View.VISIBLE
@@ -513,7 +441,7 @@ internal class SheetRuleUi(private val act: AppCompatActivity, private val host:
         val tiles = ArrayList<Pair<PickTile, SheetRule>>(); fun paint() { for ((t, r) in tiles) t.on = on(r) }
         for ((n, r) in l) tiles.add(PickTile(act, RuleThumb(act, art, r, 14, true), w, h, n) { pick(r); paint() } to r)
         val v = tiles.map { it.first }
-        val roll = rolling(if (rows == 1) v + more else v.chunked(rows).map { c -> act.vbox().apply { for (t in c) addView(t, LinearLayout.LayoutParams(-2, -2).apply { if (childCount > 0) topMargin = act.dp(8) }) } })
+        val roll = act.rolling(if (rows == 1) v + more else v.chunked(rows).map { c -> act.vbox().apply { for (t in c) addView(t, LinearLayout.LayoutParams(-2, -2).apply { if (childCount > 0) topMargin = act.dp(8) }) } })
         form.wide(roll); paint()
         // yang terpilih langsung tampak, walau letaknya di ujung deretan
         roll.onceLaid { v.firstOrNull { it.on }?.let { t -> val x = t.left + (if (rows == 1) 0 else (t.parent as View).left); roll.scrollTo((x - (roll.width - t.width) / 2).coerceAtLeast(0), 0) } }
@@ -530,7 +458,7 @@ internal class SheetRuleUi(private val act: AppCompatActivity, private val host:
         val a = draft!!.areas
         val paint = presets(RuleMaker.SCALES.mapIndexed { i, l -> "Skala warna ${RuleMaker.SCALE_NAMES[i].lowercase()}" to RuleMaker.scale(a, l) }, { it.colors == draft!!.colors }) { r -> tones(r.colors); mid?.invoke() }
         points(18, "Titik warna"); repaint = paint
-        val sw = act.switchRow("Warna tengah", "Tiga warna, dengan warna ketiga di antara keduanya", draft!!.colors.size > 2) { x -> val c = draft!!.colors; tones(if (x) listOf(c[0], 0xFFFFEB84.toInt(), c.last()) else listOf(c[0], c.last())); paint() }
+        val sw = act.switchRow("Warna tengah", "Tiga warna, dengan warna ketiga di antara keduanya", draft!!.colors.size > 2, C.TEAL) { x -> val c = draft!!.colors; tones(if (x) listOf(c[0], 0xFFFFEB84.toInt(), c.last()) else listOf(c[0], c.last())); paint() }
         val knob = (sw as ViewGroup).getChildAt(1) as android.widget.CompoundButton; mid = { knob.isChecked = draft!!.colors.size > 2 }; form.side(sw, 10)
     }
     private var mid: (() -> Unit)? = null
@@ -545,7 +473,7 @@ internal class SheetRuleUi(private val act: AppCompatActivity, private val host:
         val tint = presets(RuleMaker.BARS.mapIndexed { i, c -> "Bilah ${RuleMaker.BAR_NAMES[i]}" to RuleMaker.bar(a, c) }, { it.bar!!.color == draft!!.bar!!.color }, more = listOf(pick)) { r -> put { it.copy(color = r.bar!!.color, border = if (it.border != 0) r.bar.color else 0) }; pick.on = false }
         repaint = { tint(); pick.on = RuleMaker.BARS.none { it == draft!!.bar!!.color } }; repaint()
         form.side(act.sheetSegments(listOf("Gradasi", "Polos"), if (draft!!.bar!!.gradient) 0 else 1) { i -> put { it.copy(gradient = i == 0) } }, 12)
-        form.side(act.switchRow("Hanya bilahnya", "Angkanya disembunyikan, isinya tetap ada", !draft!!.show) { x -> change { it.copy(show = !x) } }, 10)
+        form.side(act.switchRow("Hanya bilahnya", "Angkanya disembunyikan, isinya tetap ada", !draft!!.show, C.TEAL) { x -> change { it.copy(show = !x) } }, 10)
         points(18, "Panjang bilah")
         form.label("Nilai negatif", 18)
         own.addView(tint("Warna negatif", { draft!!.bar!!.negative }, null, all) { c -> put { it.copy(negative = c, old = false) }; all.forEach { it() } }, LinearLayout.LayoutParams(-1, -2)); all.forEach { it() }; form.side(own, 8)
@@ -558,8 +486,8 @@ internal class SheetRuleUi(private val act: AppCompatActivity, private val host:
     private fun icons() {
         val a = draft!!.areas
         val paint = presets(RuleGlyphs.sets.map { "Set ikon ${it.label}" to RuleMaker.icons(a, it.name) }, { draft!!.glyphs == null && it.icons == draft!!.icons }, rows = 2) { r -> change { d -> d.copy(icons = r.icons, glyphs = null, points = if (r.points.size == d.points.size) d.points else r.points) }; fillPoints(true) }; repaint = paint
-        form.side(act.switchRow("Balik urutannya", "Ikon untuk nilai tertinggi dipakai untuk yang terendah", draft!!.reverse) { x -> change { it.copy(reverse = x) }; fillPoints(true) }, 12)
-        form.side(act.switchRow("Hanya ikonnya", "Angkanya disembunyikan, isinya tetap ada", !draft!!.show) { x -> change { it.copy(show = !x) } }, 8)
+        form.side(act.switchRow("Balik urutannya", "Ikon untuk nilai tertinggi dipakai untuk yang terendah", draft!!.reverse, C.TEAL) { x -> change { it.copy(reverse = x) }; fillPoints(true) }, 12)
+        form.side(act.switchRow("Hanya ikonnya", "Angkanya disembunyikan, isinya tetap ada", !draft!!.show, C.TEAL) { x -> change { it.copy(show = !x) } }, 8)
         points(18, "Batas tiap ikon")
     }
 
@@ -633,7 +561,7 @@ internal class SheetRuleUi(private val act: AppCompatActivity, private val host:
     private fun move(areas: List<CellRange>, row: CellRange?) {
         val d = draft ?: return; span = row
         if (areas != d.areas) { draft = SheetRules.placed(d, areas); if (d.kind == RuleKind.FORMULA) { formulaBox?.fillWith(draft!!.args.firstOrNull()?.takeIf { it.isNotEmpty() }?.let { "=$it" }.orEmpty()); formulaNote?.text = tip() } }
-        note.morphText(placeNow()); changed(true); cover(true); read(areas) { facts = it; changed() }
+        pages.say(placeNow()); changed(true); cover(true); read(areas) { facts = it; changed() }
     }
 
     // ================= SEMUA ATURAN =================
@@ -649,10 +577,10 @@ internal class SheetRuleUi(private val act: AppCompatActivity, private val host:
         list = RecyclerView(act).apply { layoutManager = LinearLayoutManager(act); adapter = Rules { none.showIf(rows.isEmpty()) }; clipToPadding = false; setPadding(act.dp(16), act.dp(2), act.dp(16), act.dp(20)); overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS; ownScroll() }
         (list.itemAnimator as? androidx.recyclerview.widget.DefaultItemAnimator)?.apply { removeDuration = Motion.FAST; moveDuration = Motion.MED; supportsChangeAnimations = false }; if (!Motion.on()) list.itemAnimator = null
         v.addView(list, FrameLayout.LayoutParams(-1, -1)); drag.attachToRecyclerView(list)
-        push(Page(v, "Semua aturan", { if (rows.isEmpty()) "Lembar ${s.name}" else "${rows.size} aturan · yang teratas didahulukan" }) { host.trial(null, false); draft = null; was = null; rows = ArrayList(s.rules); list.adapter!!.notifyDataSetChanged(); none.showIf(rows.isEmpty()) })
+        pages.push(SheetPages.Page(v, "Semua aturan", { if (rows.isEmpty()) "Lembar ${s.name}" else "${rows.size} aturan · yang teratas didahulukan" }) { host.trial(null, false); draft = null; was = null; rows = ArrayList(s.rules); list.adapter!!.notifyDataSetChanged(); none.showIf(rows.isEmpty()) })
     }
     /** Simpan urutan atau isi daftar yang baru. */
-    private fun keep(label: String) { host.commit(label, ArrayList(rows)); note.morphText(stack.last().note()) }
+    private fun keep(label: String) { host.commit(label, ArrayList(rows)); pages.say(pages.top.note()) }
     private fun shift(from: Int, to: Int) { if (from !in rows.indices || to !in rows.indices) return; rows.add(to, rows.removeAt(from)); list.adapter!!.notifyItemMoved(from, to) }
 
     private var held = -1
@@ -693,15 +621,10 @@ internal class SheetRuleUi(private val act: AppCompatActivity, private val host:
         private fun say(h: Line, i: Int) = "Aturan ${i + 1} dari ${rows.size}: ${h.name.text}, di ${h.place.text}. Ubah"
     }
 
-    // ================= PAPAN KETIK =================
-
-    private fun imm() = act.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-    private fun hideKeys() { val v = dialog?.currentFocus ?: return; imm().hideSoftInputFromWindow(v.windowToken, 0); v.clearFocus() }
-    private fun keys(e: EditText) { e.requestFocus(); e.post { imm().restartInput(e); imm().showSoftInput(e, 0) } }
+    private fun hideKeys() = pages.hideKeys()
+    private fun keys(e: EditText) = pages.keys(e)
 
     private companion object {
-        /** Halaman di bawahnya bergeser sejauh ini saat yang baru menutupinya. */
-        const val UNDER = 0.22f
         const val TEXT = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         const val BAR_SHORT = -2; const val BAR_LONG = -3
         val COMMON = listOf("3Arrows", "3TrafficLights1", "3Symbols", "3Triangles", "3Flags", "3Stars", "5Rating", "5Quarters")

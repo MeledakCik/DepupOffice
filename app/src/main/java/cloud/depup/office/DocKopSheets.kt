@@ -85,12 +85,12 @@ internal fun Context.stepRow(title: String, sub: String, value: Int, min: Int, m
 }
 
 /** Sakelar sebaris penuh: seluruh barisnya bisa diketuk dan dibacakan sebagai satu sakelar. */
-internal fun Context.switchRow(title: String, sub: String, checked: Boolean, onChange: (Boolean) -> Unit): View {
+internal fun Context.switchRow(title: String, sub: String, checked: Boolean, tint: Int = C.ACCENT, onChange: (Boolean) -> Unit): View {
     val sw = androidx.appcompat.widget.SwitchCompat(this).apply {
         isChecked = checked
         val st = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
-        trackTintList = ColorStateList(st, intArrayOf((C.PRIMARY and 0x00FFFFFF) or 0x66000000, C.LINE_STRONG))
-        thumbTintList = ColorStateList(st, intArrayOf(C.ACCENT, C.BG))
+        trackTintList = ColorStateList(st, intArrayOf(((if (tint == C.ACCENT) C.PRIMARY else tint) and 0x00FFFFFF) or 0x66000000, C.LINE_STRONG))
+        thumbTintList = ColorStateList(st, intArrayOf(tint, C.BG))
         isClickable = false; isFocusable = false; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
     return hbox().apply {
