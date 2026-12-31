@@ -85,6 +85,8 @@ object DocxProtect {
 
     /** Proteksi aktif di settings.xml (null = tidak ada / tidak ditegakkan). */
     class Prot(private val attrs: Map<String, String>) {
+        /** Bukan dikunci: boleh disunting asal perubahannya dilacak (lihat [DocxDocument.trackingForced]). */
+        val tracksOnly get() = attrs["edit"] == "trackedChanges"
         val hasPassword get() = attrs.containsKey("hash") || attrs.containsKey("hashValue")
 
         /** Cocokkan password (bentuk lama cryptAlgorithmSid & bentuk baru algorithmName). Tanpa hash = tanpa password. */

@@ -596,18 +596,26 @@ internal object KopXml {
         "hyphenationZone", "doNotHyphenateCaps", "showEnvelope", "summaryLength", "clickAndTypeStyle", "defaultTableStyle")
 
     /** settings.xml [xml] (null = belum ada) dengan kop genap berbeda dinyalakan atau dimatikan; yang lain tidak disentuh. */
-    fun settings(xml: String?, on: Boolean): String {
-        if (xml == null) return "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:settings xmlns:w=\"${AnnoXml.NS_W}\">${if (on) "<w:evenAndOddHeaders/>" else ""}</w:settings>"
+    fun settings(xml: String?, on: Boolean): String = flag(xml, "evenAndOddHeaders", on, BEFORE)
+    /** settings.xml [xml] dengan pelacakan perubahan dinyalakan atau dimatikan. */
+    fun tracking(xml: String?, on: Boolean): String = flag(xml, "trackRevisions", on, EARLIER)
+    private val EARLIER = BEFORE.takeWhile { it != "trackRevisions" }.toSet()
+    fun has(xml: String, name: String) = Regex("<(?:\\w+:)?$name\\b([^>]*)>").find(xml)?.let { m -> Regex("\\bval=[\"']([^\"']*)").find(m.groupValues[1])?.groupValues?.get(1).let { it == null || !Fmt.isOff(it) } } == true
+    /** Berkas yang hanya boleh diubah dengan perubahan terlacak. */
+    fun tracksOnly(xml: String) = Regex("<(?:\\w+:)?documentProtection\\b([^>]*)>").find(xml)?.groupValues?.get(1)?.let { a -> a.contains(Regex("\\bedit=[\"']trackedChanges[\"']")) && Regex("\\benforcement=[\"']([^\"']*)").find(a)?.groupValues?.get(1).let { it != null && !Fmt.isOff(it) } } == true
+
+    private fun flag(xml: String?, name: String, on: Boolean, before: Set<String>): String {
+        if (xml == null) return "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:settings xmlns:w=\"${AnnoXml.NS_W}\">${if (on) "<w:$name/>" else ""}</w:settings>"
         val toks = XmlLite.tokenize(xml); val w = mainPrefix(toks)
-        val me = "<${Fmt.q(w, "evenAndOddHeaders")}/>"
+        val me = "<${Fmt.q(w, name)}/>"
         val sb = StringBuilder(xml.length + 40); var depth = 0; var skip = -1; var done = !on
         for (t in toks) {
             val l = XmlLite.local(t.name)
             if (skip >= 0) { if (t.kind == XTok.START) depth++ else if (t.kind == XTok.END) { depth--; if (depth == skip) skip = -1 }; continue }
             when (t.kind) {
                 XTok.START, XTok.EMPTY -> {
-                    if (depth == 1 && l == "evenAndOddHeaders") { if (t.kind == XTok.START) { skip = depth; depth++ }; continue }
-                    if (depth == 1 && !done && l !in BEFORE) { sb.append(me); done = true }
+                    if (depth == 1 && l == name) { if (t.kind == XTok.START) { skip = depth; depth++ }; continue }
+                    if (depth == 1 && !done && l !in before) { sb.append(me); done = true }
                     if (depth == 0 && t.kind == XTok.EMPTY && !done) { sb.append(t.raw.removeSuffix("/>").trimEnd()).append('>').append(me).append("</").append(t.name).append('>'); done = true; continue }
                     if (t.kind == XTok.START) depth++
                 }
