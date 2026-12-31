@@ -63,19 +63,27 @@ object SheetOps {
     fun rename(book: List<SheetData>, s: SheetData, name: String): List<FormulaChange> {
         val old = s.name; s.name = name
         for (t in book) t.rules = SheetRules.followed(t.rules) { FormulaRefs.renamed(it, old, name) }
+        charts(book) { FormulaRefs.renamed(it, old, name) }
         return rewrite(book) { _, f -> FormulaRefs.renamed(f, old, name) }
     }
 
     /** Lembar [name] sudah dikeluarkan dari [book]: rujukan ke sana menjadi #REF! seperti di Excel. */
     fun dropped(book: List<SheetData>, name: String): List<FormulaChange> {
         for (t in book) t.rules = SheetRules.followed(t.rules) { FormulaRefs.renamed(it, name, null) }
+        charts(book) { FormulaRefs.renamed(it, name, null) }
         return rewrite(book) { _, f -> FormulaRefs.renamed(f, name, null) }
     }
 
     private fun shifted(book: List<SheetData>, s: SheetData, rows: Boolean, at: Int, n: Int): List<FormulaChange> {
         for (t in book) if (t !== s) t.rules = SheetRules.followed(t.rules) { FormulaRefs.structural(it, rows, at, n, s.name, false) }
+        charts(book) { FormulaRefs.structural(it, rows, at, n, s.name, false) }
         // indeks yang sama untuk semua rumus: sekali hitung per teks rumus (kolom rumus yang disalin ke bawah tetap berbeda-beda)
         return rewrite(book) { t, f -> if (t !== s && f.indexOf('!') < 0) f else FormulaRefs.structural(f, rows, at, n, s.name, t === s) }
+    }
+
+    /** Rujukan data grafik buatan editor mengikuti selnya; grafik asli yang belum disentuh digeser saat dibaca dan disimpan. */
+    private fun charts(book: List<SheetData>, f: (String) -> String) {
+        for (t in book) if (t.objects.any { it.own != null }) t.objects = t.objects.map { o -> val b = o.own?.refs { f("=$it").substring(1) }; if (b == null || b === o.own) o else o.copy(own = b) }
     }
 
     private inline fun rewrite(book: List<SheetData>, f: (SheetData, String) -> String): List<FormulaChange> {
@@ -119,6 +127,8 @@ object SheetOps {
         })
         t.colW.copyFrom(s.colW); t.rowH.copyFrom(s.rowH); t.merges.addAll(s.merges); t.hidden = s.hidden
         t.rules = s.rules.map { it.copy(from = null, state = SheetRule.CHANGED) }
+        // grafik buatan editor berdiri sendiri; yang tadinya milik berkas asal menjadi grafik baru
+        t.objects = s.objects.filter { !it.gone && it.own != null }.let { l -> var n = l.filter { it.made }.maxOfOrNull { it.index } ?: 0; l.map { if (it.made) it else it.copy(part = SheetObject.MADE, index = ++n, media = null) } }
         // tabelnya menjadi sel biasa; saringan pertamanya menjadi saringan lembar
         t.freeze = s.freeze; t.filters = s.filters.sortedBy { it.table != null }.mapNotNull { f -> SheetFilters.range(s, f)?.let { f.copy(at = it, table = null) } }.take(1)
         val live = t.filters.firstOrNull()?.at; s.rowH.veil?.let { v -> t.rowH.veil = java.util.BitSet().also { b -> if (live != null) for (r in live.top + 1..live.bottom) if (v[r]) b.set(r) } }

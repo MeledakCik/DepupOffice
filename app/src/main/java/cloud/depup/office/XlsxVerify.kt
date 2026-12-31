@@ -134,9 +134,11 @@ internal object XlsxVerify {
         }
 
         private fun XlsxInventory.objects(rels: Map<String, XlsxPackage.Rel>) {
-            val s = s!!
+            val s = s!!; val own = s.objects.filter { !it.gone }.mapNotNull { it.own }.map { refs(XmlEl.parse(it.xml)) }.toMutableList()
             for (r in rels.values) if (r.isA("drawing")) {
                 val got = SheetObject.read(r.target, pk.doc(r.target)!!.root) { null }
+                // tiap grafik yang dibuat atau diubah di editor harus ada, dengan data yang sama
+                if (own.isNotEmpty()) for (p in pk.rels(r.target).values) if (p.isA("chart")) own.remove(refs(pk.doc(p.target)!!.root))
                 for (o in got) when (o.kind) { SheetObject.IMAGE -> images++; SheetObject.CHART -> charts++; SheetObject.SHAPE -> shapes++; else -> others++ }
                 val part = s.objects.filter { it.part == r.target }
                 if (part.isNotEmpty() && got.size < part.count { !it.gone }) throw Bad("${m.name}: gambar/grafik berkurang")
@@ -145,7 +147,10 @@ internal object XlsxVerify {
                 val want = s.notes.keys.count { k -> s.rowMap.toNew((k shr 32).toInt()) >= 0 && s.colMap.toNew(k.toInt()) >= 0 }
                 if (list.size < want) throw Bad("${m.name}: komentar berkurang")
             }
+            if (own.isNotEmpty()) throw Bad("${m.name}: ${own.size} grafik tidak tersimpan")
         }
+        /** Jenis dan rujukan data sebuah grafik. */
+        private fun refs(root: XmlEl): List<String> = root.child("chart")?.child("plotArea")?.els.orEmpty().filter { it.local.endsWith("Chart") }.flatMap { g -> listOf(g.local) + g.els.filter { it.local == "ser" }.flatMap { s -> s.all("f").map { it.text } } }
 
         private fun table(t: XmlEl) {
             val at = t["ref"]?.let { CellRec.range(it) } ?: throw Bad("tabel"); val cols = t.child("tableColumns")?.els.orEmpty()
