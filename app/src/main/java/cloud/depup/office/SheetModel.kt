@@ -377,6 +377,10 @@ class SheetData(
     var filters: List<SheetFilter> = emptyList()
     /** Berkas asalnya punya saringan lembar. */
     var hadFilter = false
+    /** Format bersyarat; yang pertama paling utama. */
+    var rules: List<SheetRule> = emptyList()
+    /** Format bersyarat seperti di berkas asalnya (koordinat berkas asal). */
+    var rulesFrom: List<SheetRule> = emptyList()
 
     /** Tabel dengan rentangnya sekarang. */
     class LiveTable(val t: SheetTable, val at: CellRange)

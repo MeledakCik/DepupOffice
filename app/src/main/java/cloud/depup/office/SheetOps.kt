@@ -55,20 +55,25 @@ object SheetOps {
      * pemanggil menerapkan ulang saringannya ([SheetFilters.apply]).
      */
     private fun shiftView(s: SheetData, rows: Boolean, at: Int, n: Int) {
-        s.freeze = s.freeze.shifted(rows, at, n)
+        s.freeze = s.freeze.shifted(rows, at, n); s.rules = SheetRules.shifted(s.rules, rows, at, n, s.name)
         if (s.filters.isNotEmpty()) s.filters = s.filters.mapNotNull { f -> SheetFilters.range(s, f)?.let { f.copy(at = it).shifted(rows, at, n) } }
     }
 
     /** Lembar berganti nama: rujukan antar lembar ikut berganti. */
     fun rename(book: List<SheetData>, s: SheetData, name: String): List<FormulaChange> {
         val old = s.name; s.name = name
+        for (t in book) t.rules = SheetRules.followed(t.rules) { FormulaRefs.renamed(it, old, name) }
         return rewrite(book) { _, f -> FormulaRefs.renamed(f, old, name) }
     }
 
     /** Lembar [name] sudah dikeluarkan dari [book]: rujukan ke sana menjadi #REF! seperti di Excel. */
-    fun dropped(book: List<SheetData>, name: String): List<FormulaChange> = rewrite(book) { _, f -> FormulaRefs.renamed(f, name, null) }
+    fun dropped(book: List<SheetData>, name: String): List<FormulaChange> {
+        for (t in book) t.rules = SheetRules.followed(t.rules) { FormulaRefs.renamed(it, name, null) }
+        return rewrite(book) { _, f -> FormulaRefs.renamed(f, name, null) }
+    }
 
     private fun shifted(book: List<SheetData>, s: SheetData, rows: Boolean, at: Int, n: Int): List<FormulaChange> {
+        for (t in book) if (t !== s) t.rules = SheetRules.followed(t.rules) { FormulaRefs.structural(it, rows, at, n, s.name, false) }
         // indeks yang sama untuk semua rumus: sekali hitung per teks rumus (kolom rumus yang disalin ke bawah tetap berbeda-beda)
         return rewrite(book) { t, f -> if (t !== s && f.indexOf('!') < 0) f else FormulaRefs.structural(f, rows, at, n, s.name, t === s) }
     }
@@ -113,6 +118,7 @@ object SheetOps {
             SheetCell(text, s.look(r, c)).also { if (k != null && (k.kind == FxKeep.TEXT || v is String) && text.isNotEmpty()) it.keep = FxKeep(text, text, FxKeep.TEXT) }
         })
         t.colW.copyFrom(s.colW); t.rowH.copyFrom(s.rowH); t.merges.addAll(s.merges); t.hidden = s.hidden
+        t.rules = s.rules.map { it.copy(from = null, state = SheetRule.CHANGED) }
         // tabelnya menjadi sel biasa; saringan pertamanya menjadi saringan lembar
         t.freeze = s.freeze; t.filters = s.filters.sortedBy { it.table != null }.mapNotNull { f -> SheetFilters.range(s, f)?.let { f.copy(at = it, table = null) } }.take(1)
         val live = t.filters.firstOrNull()?.at; s.rowH.veil?.let { v -> t.rowH.veil = java.util.BitSet().also { b -> if (live != null) for (r in live.top + 1..live.bottom) if (v[r]) b.set(r) } }
