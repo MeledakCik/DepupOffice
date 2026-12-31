@@ -130,7 +130,8 @@ class ChartEditTest {
         val f = File.createTempFile("asal", ".xlsx"); XlsxPatch.create(f, listOf(t), book(listOf(t))); val was = zip(f)
         val b = XlsxBook.read(f)!!; val q = b.sheets[0]; val o = q.objects[0]; val body = ChartBody.adopt(XmlEl.parse(String(was["xl/charts/chart1.xml"]!!)), { it }, { true }).edit { it.shape(ChartKind.BAR); it.title = "Ganti" }
         q.objects = listOf(o.copy(own = body), q.objects[1]); val out = File.createTempFile("hasil", ".xlsx"); XlsxPatch.save(f, out, b.sheets, book(b.sheets)); val now = zip(out)
-        assertEquals("tidak ada bagian yang bertambah atau hilang", was.keys, now.keys); for (n in was.keys) if (n != "xl/charts/chart1.xml") assertArrayEquals(n, was[n], now[n])
+        assertEquals("tidak ada bagian yang bertambah atau hilang", was.keys, now.keys); // docProps/core.xml memuat waktu simpannya
+        for (n in was.keys) if (n != "xl/charts/chart1.xml" && n != "docProps/core.xml") assertArrayEquals(n, was[n], now[n])
         val d = ChartDoc(XmlEl.parse(String(now["xl/charts/chart1.xml"]!!))); assertEquals(ChartKind.BAR, d.kind); assertEquals("Ganti", d.title); assertTrue(String(now["xl/charts/chart1.xml"]!!).contains("<c:v>7600000</c:v>"))
     }
 
